@@ -58,6 +58,7 @@ import (
 
 	"github.com/acoseac/1-bit-bridge/internal/atomicwrite"
 	"github.com/acoseac/1-bit-bridge/internal/fsutil"
+	"github.com/acoseac/1-bit-bridge/internal/integrity"
 	"github.com/acoseac/1-bit-bridge/internal/manifest"
 	"github.com/acoseac/1-bit-bridge/internal/transcode"
 )
@@ -192,7 +193,11 @@ func variantsMoveCmd(ctx context.Context, args []string, stdout, stderr io.Write
 				(v.SidecarPath), (newPath))
 			continue
 		}
-		if err := moveOneVariant(ctx, store, v, newPath); err != nil {
+		v, err := adoptTreeMovedByHand(ctx, store, v, *to, newPath)
+		if err == nil {
+			err = moveOneVariant(ctx, store, v, newPath)
+		}
+		if err != nil {
 			fmt.Fprintf(stderr, "%s: %v\n",
 				(v.SidecarPath), err)
 			failed++
@@ -238,6 +243,23 @@ var linkSidecar = os.Link
 // update. Nil in production. The suite runs a watcher tick here.
 var moveBeforeRowUpdate func()
 
+// adoptTreeMovedByHand returns v as its row is once it names the copy that
+// stands below toDir under the layout before (integrity.LocateSidecar), and v
+// itself when there is none. An owner can move the whole tree and run this
+// command afterwards: the files are then in folders named as the library's, and
+// newPath can name another one (backlog B1829).
+func adoptTreeMovedByHand(ctx context.Context, store *manifest.Store, v manifest.VariantRow, toDir, newPath string) (manifest.VariantRow, error) {
+	loc := integrity.LocateSidecar(toDir, integritySnapshotsFromRows([]manifest.VariantRow{v})[0])
+	if loc.Verdict != integrity.SidecarRelocated || loc.Canonical == newPath {
+		return v, nil
+	}
+	if err := store.UpdateVariantSidecarPath(ctx, v.SourcePath, v.VariantID, v.SidecarPath, loc.Canonical); err != nil {
+		return v, err
+	}
+	v.SidecarPath = loc.Canonical
+	return v, nil
+}
+
 // moveOneVariant places the sidecar at newPath and then records that
 // path. The destination name exists before the row moves, and the
 // source name is removed only after the row points at the destination,
@@ -254,12 +276,27 @@ var moveBeforeRowUpdate func()
 // A crash after the update leaves the extra name for the orphan sweep.
 // A source already gone with the destination present (a crash of an
 // older rename) updates the row and removes nothing.
+//
+// A render may put its copy at newPath while the command runs. The row's
+// update refuses then, but it comes after the file step, and the row would
+// describe the new copy over the old one's bytes. So the row is read again
+// just before a copy takes the final name (backlog B1829).
 func moveOneVariant(ctx context.Context, store *manifest.Store, v manifest.VariantRow, newPath string) error {
+	rowUnchanged := func() error {
+		row, err := store.GetVariant(ctx, v.SourcePath, v.VariantID)
+		if err != nil {
+			return fmt.Errorf("read the row again: %w", err)
+		}
+		if row == nil || row.SidecarPath != v.SidecarPath {
+			return manifest.ErrVariantChanged
+		}
+		return nil
+	}
 	srcInfo, err := os.Stat(v.SidecarPath)
 	if err != nil {
 		if os.IsNotExist(err) {
 			if _, derr := os.Stat(newPath); derr == nil {
-				return store.UpdateVariantSidecarPath(ctx, v.SourcePath, v.VariantID, newPath)
+				return store.UpdateVariantSidecarPath(ctx, v.SourcePath, v.VariantID, v.SidecarPath, newPath)
 			}
 			return errors.New("source sidecar missing on disk")
 		}
@@ -280,13 +317,13 @@ func moveOneVariant(ctx context.Context, store *manifest.Store, v manifest.Varia
 	switch {
 	case err == nil && os.SameFile(srcInfo, dstInfo):
 	case err == nil:
-		if err := copyAndFsync(v.SidecarPath, newPath); err != nil {
+		if err := copyAndFsync(v.SidecarPath, newPath, rowUnchanged); err != nil {
 			return fmt.Errorf("copy: %w", err)
 		}
 		removeSource = true
 	case os.IsNotExist(err):
 		if err := linkSidecar(v.SidecarPath, newPath); err != nil {
-			if err := copyAndFsync(v.SidecarPath, newPath); err != nil {
+			if err := copyAndFsync(v.SidecarPath, newPath, rowUnchanged); err != nil {
 				return fmt.Errorf("copy: %w", err)
 			}
 		}
@@ -298,7 +335,7 @@ func moveOneVariant(ctx context.Context, store *manifest.Store, v manifest.Varia
 	if moveBeforeRowUpdate != nil {
 		moveBeforeRowUpdate()
 	}
-	if err := store.UpdateVariantSidecarPath(ctx, v.SourcePath, v.VariantID, newPath); err != nil {
+	if err := store.UpdateVariantSidecarPath(ctx, v.SourcePath, v.VariantID, v.SidecarPath, newPath); err != nil {
 		return err
 	}
 	if !removeSource {
@@ -317,6 +354,9 @@ func moveOneVariant(ctx context.Context, store *manifest.Store, v manifest.Varia
 // an inode another name still points at, and the final name never holds
 // a partial copy.
 //
+// mayReplace is asked once the copy is whole, just before the rename. Its
+// error leaves dst as it is and is returned.
+//
 // Close's error is checked. A deferred Close remains for the paths that
 // return before that, and a deferred Remove drops the temp unless the
 // rename has landed. Close on an already-closed file is a no-op.
@@ -325,7 +365,7 @@ func moveOneVariant(ctx context.Context, store *manifest.Store, v manifest.Varia
 // it keeps src's owner, as a rename would have. A new file is created
 // 0644, as before; a file being replaced keeps that file's permission
 // bits on the new inode.
-func copyAndFsync(src, dst string) error {
+func copyAndFsync(src, dst string, mayReplace func() error) error {
 	in, err := os.Open(src)
 	if err != nil {
 		return err
@@ -362,6 +402,9 @@ func copyAndFsync(src, dst string) error {
 	}
 	if err := out.Close(); err != nil {
 		return fmt.Errorf("close destination: %w", err)
+	}
+	if err := mayReplace(); err != nil {
+		return err
 	}
 	if err := atomicwrite.RenameWithRetry(tmp, dst); err != nil {
 		return err

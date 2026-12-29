@@ -137,8 +137,8 @@ const orphanRefusalExamples = 3
 // (configured via `cfg.Integrity.OrphanSidecarSweepIntervalSec`) and
 // unlinks renditions (ConsiderVariantSidecar) whose path is NOT present in
 // the current `track_variants` snapshot — neither as a row's recorded
-// `sidecar_path` nor as its canonical path under the tree being walked
-// (KnownSidecarSet). The forward half of the operator-triggered
+// `sidecar_path` nor as its canonical or previous path under the tree being
+// walked (KnownSidecarSet). The forward half of the operator-triggered
 // `bridge upscale --gc` sweep, which `VariantWatcher` (in variants.go)
 // does NOT cover — that type handles the REVERSE direction (rows whose
 // sidecar file disappeared on disk).
@@ -530,15 +530,17 @@ func (s *OrphanSidecarSweeper) tick(ctx context.Context) int {
 		}
 		return 0
 	}
-	// The known-set keys are KnownSidecarKey's (cleaned, composed,
-	// case-folded), so a case or normalization delta between the DB
-	// SidecarPath and the on-disk WalkDir path can't misclassify a live
-	// sidecar as orphan (and unlink it): a case-insensitive FS (CodeRabbit
-	// on PR #477), or an HFS+ volume handing back the name decomposed
-	// (backlog B206).
+	// The known-set keys are KnownSidecarKey's (cleaned, each name without its
+	// final dots and spaces, composed, case-folded), so a delta of one of
+	// those kinds between the DB SidecarPath and the on-disk WalkDir path
+	// can't misclassify a live sidecar as orphan (and unlink it): a
+	// case-insensitive FS (#477), an HFS+ volume handing back
+	// the name decomposed (backlog B206), or a FAT32 or exFAT drive that
+	// stored `R.E.M.` as `R.E.M` (backlog B1829).
 	//
-	// Both spellings of every row go in: the recorded path AND the canonical
-	// one under the tree being walked (KnownSidecarSet). A relocated catalog
+	// Every path a row's file may have goes in: the recorded one AND, under
+	// the tree being walked, the canonical one and the one before it
+	// (KnownSidecarSet, which asks previousSidecarPath). A relocated catalog
 	// — rows still naming the old host's directory, files at their
 	// source-mirrored places under this one — is then fully known, and the
 	// reverse sweep (VariantWatcher) adopts the rows at its own pace while
@@ -1134,29 +1136,31 @@ const (
 // KnownSidecarSet is the forward sweeps' "this file has a row" set:
 // every row's recorded `sidecar_path` AND its canonical path under
 // `variantsDir` (CanonicalSidecarPath — empty, and skipped, for a row
-// with no source identity), each keyed by KnownSidecarKey, the spelling
-// TakeSidecarInventory looks every walked file up in. Shared by
-// OrphanSidecarSweeper, `bridge upscale --gc` and `bridge doctor`'s
-// variants-index, so they cannot disagree about which files a relocated
-// catalog owns.
+// with no source identity) AND its previous one (previousSidecarPath, empty
+// for most rows): the paths LocateSidecar looks at, so that no sweep unlinks
+// a file before its row has been pointed at it. Each is keyed by
+// KnownSidecarKey, the spelling TakeSidecarInventory looks every walked file
+// up in. Shared by OrphanSidecarSweeper, `bridge upscale --gc` and `bridge
+// doctor`'s variants-index, so they cannot disagree about which files a
+// relocated catalog owns.
 func KnownSidecarSet(variantsDir string, rows []VariantSnapshot) map[string]struct{} {
 	known := make(map[string]struct{}, 2*len(rows))
 	for _, r := range rows {
-		if r.SidecarPath != "" {
-			known[KnownSidecarKey(r.SidecarPath)] = struct{}{}
-		}
-		if c := CanonicalSidecarPath(variantsDir, r); c != "" {
-			known[KnownSidecarKey(c)] = struct{}{}
+		for _, path := range []string{r.SidecarPath, CanonicalSidecarPath(variantsDir, r), previousSidecarPath(variantsDir, r)} {
+			if path != "" {
+				known[KnownSidecarKey(path)] = struct{}{}
+			}
 		}
 	}
 	return known
 }
 
 // KnownSidecarKey is the one spelling a forward sweep compares a path in:
-// cleaned, composed (NFC) and lowercased. KnownSidecarSet keys every row
-// by it, TakeSidecarInventory looks every file it walks up by it, and
-// `bridge analyze --gc` keys its waveform rows by it, so none of them can
-// read a file its row names as an orphan to unlink.
+// cleaned, each name in it without the dots and spaces at its end, composed
+// (NFC) and lowercased. KnownSidecarSet keys every row by it,
+// TakeSidecarInventory looks every file it walks up by it, and `bridge
+// analyze --gc` keys its waveform rows by it, so none of them can read a file
+// its row names as an orphan to unlink.
 //
 // Lowercased, because on a case-insensitive filesystem (APFS, NTFS by
 // default) the walk hands back the name as the directory holds it, which
@@ -1184,11 +1188,21 @@ func KnownSidecarSet(variantsDir string, rows []VariantSnapshot) map[string]stru
 // is then one. manifest.NFCCompose is the composer `unicode_lower` calls,
 // never a second copy.
 //
-// Both folds only make MORE files known, never fewer, which is the safe
+// Without the dots and spaces at a name's end, because a drive can hold the
+// name without them: on Linux FAT32 and exFAT store `R.E.M.` as `R.E.M` and
+// open it under either name, so the row named the folder as the bridge had
+// written it, the walk handed it back as the drive held it, and the sweeps
+// unlinked every live rendition of that artist (backlog B1829). The layout
+// gives no folder such an ending now (transcode.VariantSidecarPath), but a row
+// keeps the path it was written with, and a waveform's folders keep the
+// library's names. A name of dots and spaces only is left alone, `..` among
+// them: without them it would be no name at all.
+//
+// All three folds only make MORE files known, never fewer, which is the safe
 // direction for a sweep that unlinks what is not known: on a filesystem
 // that looks a name up by its bytes (ext4, and NTFS for normalization), a
-// file whose name differs from a row's only by case or by normalization is
-// kept, though no row's path opens it.
+// file whose name differs from a row's only by case, by normalization or by
+// such an ending is kept, though no row's path opens it.
 // That costs at most a file a sweep would have removed (the reverse sweep
 // reaps such a row, after which its file is an orphan again); reading a
 // live file as an orphan costs the rendition. Nothing else reads the keys:
@@ -1205,5 +1219,11 @@ func KnownSidecarKey(path string) string {
 	if path == "" {
 		return ""
 	}
-	return strings.ToLower(manifest.NFCCompose(filepath.Clean(path)))
+	names := strings.Split(filepath.Clean(path), string(filepath.Separator))
+	for i, name := range names {
+		if kept := strings.TrimRight(name, ". "); kept != "" {
+			names[i] = kept
+		}
+	}
+	return strings.ToLower(manifest.NFCCompose(strings.Join(names, string(filepath.Separator))))
 }

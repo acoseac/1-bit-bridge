@@ -386,7 +386,7 @@ func TakeSidecarInventory(ctx context.Context, root string, known map[string]str
 // configured directory. But a row keeps the path its file was written to, and
 // an owner can put a link to a volume in the place of the folder on it that the
 // setting named: such a row names the file by the path the walk visits, and by
-// neither of the two spellings KnownSidecarSet derives. That path is asked
+// none of the paths KnownSidecarSet derives. That path is asked
 // second, so it can only make more files known.
 func sidecarIsKnown(known map[string]struct{}, reported, path string) bool {
 	if _, ok := known[KnownSidecarKey(reported)]; ok {
@@ -398,11 +398,12 @@ func sidecarIsKnown(known map[string]struct{}, reported, path string) bool {
 
 // reportedSidecarPath is path, which the walk visited below walkRoot, as the
 // inventory reports it: under root, the configured directory, and not under the
-// one it resolves to. KnownSidecarSet keys on the recorded sidecar_path and on
-// CanonicalSidecarPath(variantsDir, …), as a rule both in the configured
-// spelling, so emitting resolved paths would miss every one of them and
-// classify an entire healthy tree as orphans (sidecarIsKnown has the exception). Each listed file keeps its walked path too, and that
-// is the one a sweep unlinks (see SidecarInventory.OrphanWalkedPaths).
+// one it resolves to. KnownSidecarSet keys on the recorded sidecar_path, on
+// CanonicalSidecarPath(variantsDir, …) and on previousSidecarPath, as a rule
+// all in the configured spelling, so emitting resolved paths would miss every
+// one of them and classify an entire healthy tree as orphans (sidecarIsKnown
+// has the exception). Each listed file keeps its walked path too, and that is
+// the one a sweep unlinks (see SidecarInventory.OrphanWalkedPaths).
 //
 // fsutil.PathUnder makes the name, never a cut of walkRoot off path as text: a
 // drive's root ends in a separator (`D:\`), and the cut took it along. So with

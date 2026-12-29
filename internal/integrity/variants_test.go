@@ -63,13 +63,13 @@ func (f *fakeDeleter) DeleteVariantIfUnchanged(r VariantSnapshot) error {
 	return nil
 }
 
-func (f *fakeDeleter) AdoptVariantSidecar(sourcePath, variantID, newSidecarPath string) error {
+func (f *fakeDeleter) AdoptVariantSidecar(r VariantSnapshot, newSidecarPath string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.adoptErr != nil {
 		return f.adoptErr
 	}
-	f.adoptions = append(f.adoptions, sourcePath+"|"+variantID+"|"+newSidecarPath)
+	f.adoptions = append(f.adoptions, r.SourcePath+"|"+r.VariantID+"|"+newSidecarPath)
 	return nil
 }
 

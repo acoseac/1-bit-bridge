@@ -2,7 +2,6 @@ package manifest
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -39,7 +38,7 @@ func TestUpdateVariantSidecarPathRoundTrip(t *testing.T) {
 	}
 
 	newPath := "/new/path/Track.upscaled-v2-176400-24.flac"
-	if err := s.UpdateVariantSidecarPath(ctx, v.SourcePath, v.VariantID, newPath); err != nil {
+	if err := s.UpdateVariantSidecarPath(ctx, v.SourcePath, v.VariantID, v.SidecarPath, newPath); err != nil {
 		t.Fatal(err)
 	}
 
@@ -124,20 +123,55 @@ func TestCountVariantsNotUnderPrefix(t *testing.T) {
 	}
 }
 
-// TestUpdateVariantSidecarPathMissingRow returns sql.ErrNoRows
-// wrapped so callers can distinguish "row not found" from a transient
-// driver error. The CLI move pipeline relies on this to skip
-// orphan-in-DB-only rows with a warning.
+// TestUpdateVariantSidecarPathMissingRow returns ErrVariantChanged
+// wrapped, as for a row another writer changed, so callers can tell a row
+// that is not there any more from a driver error.
 func TestUpdateVariantSidecarPathMissingRow(t *testing.T) {
 	s := openTestStore(t)
 	defer s.Close()
 	ctx := context.Background()
-	err := s.UpdateVariantSidecarPath(ctx, "Album/Missing.flac", "upscaled-v2-176400-24", "/new/path.flac")
-	if err == nil {
-		t.Fatalf("expected error for missing row, got nil")
+	err := s.UpdateVariantSidecarPath(ctx, "Album/Missing.flac", "upscaled-v2-176400-24", "/old/path.flac", "/new/path.flac")
+	if !errors.Is(err, ErrVariantChanged) {
+		t.Errorf("expected ErrVariantChanged wrapped, got %v", err)
 	}
-	// The helper wraps sql.ErrNoRows so callers can branch on it.
-	if !errors.Is(err, sql.ErrNoRows) {
-		t.Errorf("expected sql.ErrNoRows wrapped, got %v", err)
+}
+
+// TestUpdateVariantSidecarPathKeepsARowThatNamesAnotherPath: a render recorded
+// its copy after the caller read the row. The update writes nothing, and the
+// parent's indexed_at stays; from the path the row names now it lands, and
+// moves indexed_at no more than before.
+func TestUpdateVariantSidecarPathKeepsARowThatNamesAnotherPath(t *testing.T) {
+	ctx := context.Background()
+	s := openTempStore(t)
+	listed := listedVariant(t, s)
+	rendered := listed
+	rendered.SidecarPath = "/srv/renders/Music/A/1.flac.upscaled-v2-176400-24.flac"
+	rendered.SizeBytes, rendered.CreatedAt = 120, listed.CreatedAt+1
+	if err := s.UpsertVariant(ctx, rendered); err != nil {
+		t.Fatal(err)
+	}
+	want, err := s.GetVariant(ctx, listed.SourcePath, listed.VariantID)
+	if err != nil || want == nil {
+		t.Fatalf("the rendered row: %v, %v", want, err)
+	}
+	before := parentIndexedAt(t, s)
+	// A clock that would move indexed_at if the update bumped it.
+	s.now = func() time.Time { return time.Unix(0, before+time.Hour.Nanoseconds()) }
+
+	const found = "/mnt/copies/Music/A/1.flac.upscaled-v2-176400-24.flac"
+	if err := s.UpdateVariantSidecarPath(ctx, listed.SourcePath, listed.VariantID, listed.SidecarPath, found); !errors.Is(err, ErrVariantChanged) {
+		t.Errorf("the update of a row that names another path answered %v, want ErrVariantChanged", err)
+	}
+	if got, err := s.GetVariant(ctx, listed.SourcePath, listed.VariantID); err != nil || got == nil || *got != *want {
+		t.Errorf("the row is %+v (%v), want it as the render left it: %+v", got, err, want)
+	}
+	if err := s.UpdateVariantSidecarPath(ctx, listed.SourcePath, listed.VariantID, rendered.SidecarPath, found); err != nil {
+		t.Errorf("the update from the path the row names answered %v", err)
+	}
+	if got, err := s.GetVariant(ctx, listed.SourcePath, listed.VariantID); err != nil || got == nil || got.SidecarPath != found {
+		t.Errorf("the row is %+v (%v), want it at %s", got, err, found)
+	}
+	if after := parentIndexedAt(t, s); after != before {
+		t.Errorf("indexed_at moved from %d to %d on updates of a path", before, after)
 	}
 }

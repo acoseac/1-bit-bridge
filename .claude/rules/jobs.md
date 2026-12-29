@@ -145,7 +145,8 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
 - **`artwork --gc` collects the portraits of artists no track row names** (2026-10-14, backlog B85) **never from the name** → History-rules-jobs.md
 - **A sidecar walk passes over, at the WALK, every directory a library walk skips (`manifest.ShouldSkipDir`) but lost+found, by its NAME before it lists it** (2026-10-02, backlog B207) → History-rules-jobs.md
 - **The artwork cache's three walks pass over the same directories, and over every other dot-named one, those a library walk enters included: no folder in this cache mirrors an album's, and these walks delete files** (2026-10-14, backlog B260) → History-rules-jobs.md
-- **…and a forward sweep compares a walked file with its rows in ONE spelling, `integrity.KnownSidecarKey`: cleaned, NFC-composed, THEN lowercased** (2026-10-02, backlog B206) → History-rules-jobs.md
+- **…and a forward sweep compares a walked file with its rows in ONE spelling, `integrity.KnownSidecarKey`: cleaned, each name without the dots and spaces at its end (2026-12-29, backlog B1829), NFC-composed, THEN lowercased** (2026-10-02, backlog B206) → History-rules-jobs.md
+- **Every folder of a copy's path has a name that a FAT32 or exFAT drive takes, from `transcode.VariantSidecarPath` alone, and a copy under the layout before it is looked for and kept only while its row doesn't record the new one** (2026-12-29, backlog B1829) **Don't build a copy's path anywhere else.** **Don't hash the changed name.** **Don't let a name that ends like a changed one through as it is.** **Never point a row at a copy once it names another path than the one that was read.** → History-rules-jobs.md
 - **No server-side transcoding in a request path, ever.** Conversion for a
   client is offline; `/v1/download` serves bit-exact via `http.ServeContent`.
   The DSD → PCM renditions (PR #863) are conversion in exactly that sense, a

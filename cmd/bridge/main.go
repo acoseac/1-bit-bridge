@@ -166,7 +166,7 @@ func (a *variantStoreAdapter) LookupVariant(ctx context.Context, sourcePath, var
 	// bytes are there. A failed adoption is logged and the watcher's next
 	// tick tries again; it is never a reason to hand serveVariant the
 	// stale path and have it reap a row whose file exists.
-	if err := a.store.UpdateVariantSidecarPath(ctx, v.SourcePath, v.VariantID, loc.Canonical); err != nil {
+	if err := a.store.UpdateVariantSidecarPath(ctx, v.SourcePath, v.VariantID, v.SidecarPath, loc.Canonical); err != nil {
 		logger.Warn("variant lookup: adopting relocated sidecar failed; serving it anyway",
 			slog.String("source_path", v.SourcePath),
 			slog.String("variant_id", v.VariantID),
@@ -749,7 +749,7 @@ func (a *variantDeleterAdapter) LocateVariantSidecar(v api.VariantSummary) api.V
 	})
 	switch loc.Verdict {
 	case integrity.SidecarRelocated:
-		// The canonical path is BUILT from dir, so it is under it by
+		// The path found is BUILT from dir, so it is under it by
 		// construction rather than by comparison.
 		return api.VariantSidecarLocation{Placement: api.VariantSidecarRelocated, Path: loc.Canonical, WithinStore: true}
 	case integrity.SidecarMismatched:
@@ -947,8 +947,8 @@ func (a *integrityVariantReconcilerAdapter) DeleteVariantIfUnchanged(r integrity
 	})
 }
 
-func (a *integrityVariantReconcilerAdapter) AdoptVariantSidecar(sourcePath, variantID, newSidecarPath string) error {
-	return a.store.UpdateVariantSidecarPath(a.ctx(), sourcePath, variantID, newSidecarPath)
+func (a *integrityVariantReconcilerAdapter) AdoptVariantSidecar(r integrity.VariantSnapshot, newSidecarPath string) error {
+	return a.store.UpdateVariantSidecarPath(a.ctx(), r.SourcePath, r.VariantID, r.SidecarPath, newSidecarPath)
 }
 
 // integritySidecarListerAdapter implements integrity.SidecarLister on

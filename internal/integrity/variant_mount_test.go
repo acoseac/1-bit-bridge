@@ -37,11 +37,11 @@ type mountHooks struct {
 
 // AdoptVariantSidecar records the adoption and then runs the source
 // path's hook, on the tick's own goroutine.
-func (m *mountHooks) AdoptVariantSidecar(sourcePath, variantID, newSidecarPath string) error {
-	if err := m.fakeDeleter.AdoptVariantSidecar(sourcePath, variantID, newSidecarPath); err != nil {
+func (m *mountHooks) AdoptVariantSidecar(r VariantSnapshot, newSidecarPath string) error {
+	if err := m.fakeDeleter.AdoptVariantSidecar(r, newSidecarPath); err != nil {
 		return err
 	}
-	if hook := m.onAdopt[sourcePath]; hook != nil {
+	if hook := m.onAdopt[r.SourcePath]; hook != nil {
 		hook()
 	}
 	return nil
