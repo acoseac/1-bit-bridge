@@ -31,16 +31,23 @@ func holdCatalogBuilds(t *testing.T, srv *Server) (builds *atomic.Int64, held <-
 // end. letGo frees a build the test holds, which the loop's end waits for.
 func startWarming(t *testing.T, srv *Server, letGo func()) (stop func(), ended <-chan struct{}) {
 	t.Helper()
+	return runUntilStopped(t, srv.KeepCatalogWarm, letGo)
+}
+
+// runUntilStopped runs a loop that ends with its context, until stop or the
+// test's end. letGo frees what the test holds and the loop's end waits for.
+func runUntilStopped(t *testing.T, run func(context.Context), letGo func()) (stop func(), ended <-chan struct{}) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		srv.KeepCatalogWarm(ctx)
+		run(ctx)
 	}()
 	t.Cleanup(func() {
 		cancel()
 		letGo()
-		waitClosed(t, done, "the end of the warming")
+		waitClosed(t, done, "the end of the loop")
 	})
 	return cancel, done
 }

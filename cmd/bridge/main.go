@@ -7252,13 +7252,17 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 	// Build the player's library snapshot ahead of its readers, now and
 	// after each full scan the loop above hears of. Without this the first
 	// person to open the console after a restart or a scan pays the whole
-	// fold synchronously. Joined to bgWriters so the fold cannot still be
-	// streaming the store after Store.Close.
-	bgWriters.Add(1)
-	go func() {
-		defer bgWriters.Done()
-		adminSrv.KeepCatalogWarm(scanCtx)
-	}()
+	// fold synchronously. Each time it stands, a worker of its own makes the
+	// album covers' missing 500 px copies: a first pass takes minutes, which
+	// the next build must not wait for. Both are joined to bgWriters so
+	// neither can still be reading the store after Store.Close.
+	for _, ahead := range []func(context.Context){adminSrv.KeepCatalogWarm, adminSrv.RunCoversAhead} {
+		bgWriters.Add(1)
+		go func() {
+			defer bgWriters.Done()
+			ahead(scanCtx)
+		}()
+	}
 
 	adminCtx, adminCancel := context.WithCancel(context.Background())
 	defer adminCancel()

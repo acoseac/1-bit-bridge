@@ -373,6 +373,8 @@ const catalogWarmBuilds = 3
 // through refreshCatalogAsync: a build behind an old snapshot is waited for
 // here, since nothing waits for a refresher begun after the console's own stop
 // has asked WaitForCatalogRefresh.
+//
+// It ends by asking for the albums' covers (RunCoversAhead).
 func (s *Server) WarmLibraryCatalog(ctx context.Context) {
 	start, asked := time.Now(), s.catalogEpoch.Load()
 	// First of all what a scan that found nothing needs, before any build: the
@@ -399,6 +401,7 @@ func (s *Server) WarmLibraryCatalog(ctx context.Context) {
 				"took", time.Since(start).Round(time.Millisecond))
 		}
 	}
+	s.askCovers()
 }
 
 // WaitForCatalogRefresh drains any in-flight background refresh. Called
