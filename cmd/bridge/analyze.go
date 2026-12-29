@@ -321,7 +321,7 @@ func runAnalyzeGC(ctx context.Context, stdout, stderr io.Writer, store analysisR
 	// Key on integrity.KnownSidecarKey (the clean path, composed and
 	// lowercased), the key the inventory looks every walked file up by, so
 	// a case difference between the DB-recorded path and the on-disk path
-	// (case-insensitive macOS / Windows filesystems; Gemini on #395), a
+	// (case-insensitive macOS / Windows filesystems; #395), a
 	// normalization one (an HFS+ volume hands every name back decomposed;
 	// backlog B206), or a folder stored without its final dots (FAT32 and
 	// exFAT on Linux; backlog B1829), can't make `--gc` delete a live

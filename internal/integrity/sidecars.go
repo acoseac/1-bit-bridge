@@ -534,7 +534,7 @@ func (s *OrphanSidecarSweeper) tick(ctx context.Context) int {
 	// final dots and spaces, composed, case-folded), so a delta of one of
 	// those kinds between the DB SidecarPath and the on-disk WalkDir path
 	// can't misclassify a live sidecar as orphan (and unlink it): a
-	// case-insensitive FS (CodeRabbit on PR #477), an HFS+ volume handing back
+	// case-insensitive FS (#477), an HFS+ volume handing back
 	// the name decomposed (backlog B206), or a FAT32 or exFAT drive that
 	// stored `R.E.M.` as `R.E.M` (backlog B1829).
 	//
