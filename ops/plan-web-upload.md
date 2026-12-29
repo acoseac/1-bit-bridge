@@ -476,12 +476,15 @@ a running budget, the `minFreeBytes` shape from auto-optimize. **A probe error
 fails closed**: no free-space reading means no way to honour the floor, and a
 refused upload costs a retry while a wrong guess fills the volume.
 
-**Quota stays out of the bridge.** `POST /api/upload/sessions` accepts an optional
-`maxSessionBytes` that the cloud control plane populates; if the declared total
-plus already-staged bytes exceeds it, session creation is refused with `413`. That
-is a request-scoped ceiling, not per-root disk accounting — the bridge never tries
-to learn what a tenant is "allowed" to have. Mid-stream, dropping below
-`minFreeBytes` fails with `507`.
+**Quota stays out of the bridge, but for one number.** `POST /api/upload/sessions`
+accepts an optional `maxSessionBytes` that the cloud control plane populates; if the
+declared total plus already-staged bytes exceeds it, session creation is refused with
+`413`. That is a request-scoped ceiling, not per-root disk accounting. Mid-stream,
+dropping below `minFreeBytes` fails with `507`. What a library may hold in all is the
+number in the file `upload.libraryLimitFile` names, off unless set, since 2026-12-29
+(B2004): an upload that would take the library over it is refused with `507` too, at
+its create and again, whole and with its session kept, at its commit
+(`internal/upload/limit.go`, the record in `ops/engineering-log/2026-12/`).
 
 **The sweeper walks the directory, not the session list.** A crash mid-commit, or a
 manifest that fails to parse, orphans files that a state-driven sweeper would never
@@ -751,7 +754,8 @@ leverage for the cloud product. Worth its own plan.
 4. **Quota** — `maxSessionBytes` supplied per-session by the control plane, `413`
    on refusal; `minFreeBytes` / `507` for disk exhaustion. This satisfies both
    passes: it is a request-scoped ceiling the caller supplies, not per-root
-   accounting the bridge maintains.
+   accounting the bridge maintains. (A limit for the whole library, which its
+   host keeps in a file, came in December 2026, B2004; see **Quota** above.)
 
 ## Resolved (third pass)
 

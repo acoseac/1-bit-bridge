@@ -1,0 +1,70 @@
+## 2026-12-29 — B2004: a size limit for a library that somebody else hosts (`upload.libraryLimitFile`)
+
+Whoever runs a bridge for another person could bound that library only with a filesystem quota. The bridge cannot tell a
+quota from a full disk, a quota cannot be set below what is there already, and not every store has one. Now
+`upload.libraryLimitFile` names a file with one number in it, the bytes the library may hold. An upload that would take
+the library over it is refused as it is declared, and again before its commit adds the first file. The setting is off
+unless it names a file, and then nothing is read, walked, locked or held.
+
+The hazard was the end of a transfer. A person sends an album for an hour and the limit is reached meanwhile. `Commit`
+removes its session and answers 200 even where files failed, so the wrong place for the check loses the upload.
+
+### What was rejected
+
+- **A refusal file by file, in `commitOne`.** It ends the session, and what was sent is gone. The question is asked once
+  for the whole commit, beside the refusal for a library that is not mounted, which keeps the session.
+- **A hook in the trash and in a restore, to keep a running total true.** Each new way to add or remove a file would have
+  to remember it. A kept count may only say yes instead: what does not fit by it is counted from the disk before it is
+  refused. The price is one walk for each refusal.
+- **A count that is only ever kept.** One made while a commit runs may have passed a folder before that commit's file
+  landed there, and would be short for two minutes. It answers its own question and is dropped.
+- **No limit, or the last good number, for a file that is missing or malformed.** The first opens the library over a typing
+  mistake, the second hides it until the next restart. Uploads that add bytes wait, and the log says why.
+- **The sizes in the catalog.** They leave out the trash and every file no scan knows, and both take the host's room.
+- **The commits' turn as one more key of the lock that sessions take.** Those keys are ids a client sends, so a name of
+  the bridge's own among them could be asked for from outside. The turn is a lock of its own.
+- **The guard before the look at a root.** A volume that goes in between leaves no folder, and the root would pass for one
+  its first upload makes, holding nothing. The look comes first, and a root is looked at again once it is walked.
+
+### Two things the code needed for it
+
+- `Manager.hold` did nothing without a staging folder, so a sweep or an abandon could have taken a session away while its
+  commit waited for its turn. With a limit set the commit holds it.
+- A walk that asks what to leave out only below a root counts the bridge's own files where a root is the data directory
+  itself. The count asks it of the root as well.
+
+### How it was checked
+
+The tests in `internal/upload/limit_test.go` were written first and run on code that had the option and called nothing:
+16 of 19 failed, the other three being there against refusing too much. The console's half runs the real handlers, and the
+shipped page under node: after a 507 and after a 503 at the commit the upload is on the page's list, the sentence is
+shown, and Try again finishes the same session with nothing sent twice. The page's script needed no change. One test goes
+through a real serve, into a library folder its first upload makes.
+
+Each break below was made alone on a copy built in through `go test -overlay`, and turned its test red:
+
+| Break | Test |
+|---|---|
+| a missing file read as no limit | `TestALimitFileThatHoldsNoNumberTakesNoUpload` |
+| the commit's question asked in the loop, file by file | `TestALimitLoweredBeforeTheCommitKeepsTheUpload` |
+| commits not one at a time | `TestTwoUploadsThatFitOnlyOneAtATime` |
+| a refusal from the kept count | `TestAnEmptiedTrashIsRoomAtOnce` |
+| a failed walk read as zero | `TestALibraryThatCannotBeReadWholeTakesNoUpload` |
+| a root that is the data directory counted | `TestWhatCountsTowardsTheLimit` |
+| a count kept that a commit ran beside | `TestACountACommitRanBesideIsNotKept` |
+| no hold without a staging folder | `TestACommitThatWaitsItsTurnKeepsItsSession` |
+| a root counted without asking its guard | `TestALibraryWhoseVolumeIsAwayIsNoRoomForAnother` |
+| no 503 of its own in the console | `TestALibraryThatTakesNoMoreSaysSoAtACreateAndAtACommit` |
+| serve hands the manager no file | `TestAPublicBridgesFirstUploadIntoARootNotMadeYetIsHeldToTheLibrarysLimit` |
+
+### What a count costs
+
+A made-up library of 25,000 files in 2,000 folders on ext4: 113 ms for the first count of a process and 111 ms in the
+median of fifty more (98 to 142 ms), all with the tree in the kernel's memory (no block came from the disk). A yes from
+the kept count takes 12 µs. A count from a cold disk was not measured, since dropping the kernel's caches takes root.
+
+### Left open
+
+- Creates that do not fit by the kept count each walk for themselves; there is no shared walk.
+- A volume mounted at a folder below a root, and not configured as a root, is unknown to the root guard. While it is away
+  its files are missing from the count and read as room.

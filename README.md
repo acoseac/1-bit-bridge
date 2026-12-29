@@ -156,6 +156,24 @@ The library's disk then gets each file once, at the end of the upload. The bridg
 - **Choose a folder the system does not empty at a restart**, or an interrupted upload cannot be carried on.
 - **Going back to an older version:** a bridge from before this setting does not start with a `bridge.yaml` that holds it. Take it out first. The variable needs no such step.
 
+## Limiting the size of a library you host
+
+If you run a bridge for somebody else, you can set how many bytes their library may hold. Write the number into a file, name that file in `bridge.yaml`, or in the `BRIDGE_UPLOAD_LIBRARY_LIMIT_FILE` variable, and restart the bridge:
+
+```yaml
+upload:
+  libraryLimitFile: /srv/bridge/library-limit
+```
+
+The file holds one whole number and nothing else, for example `500000000000` for 500 GB. An upload in the console that would take the library over it is refused before anything is sent, and the bridge asks again before it adds what was sent to the library.
+
+- **What counts:** every file in the library's folders, all of them together, the trash and files the bridge does not list included. Uploads still on their way, the bridge's own data and what a link inside a library folder leads to do not count.
+- **To change the number**, write a new file beside the old one and rename it over it. The next upload goes by it, without a restart. In a container, mount the folder that holds the file, since a file mounted by itself stays the old one after such a rename.
+- **What people see:** "Your library is full. Free up space or remove something, then try again." If that comes at the end of an upload, nothing that was sent is lost: once there is room, **Try again** adds the files. Emptying the trash makes room at once.
+- **The limit only pauses uploads.** It removes nothing, also where the number is below what the library holds already, and playback, downloads and files you copy into the folders yourself go on.
+- **Without a number, uploads wait.** While the file is missing or holds anything else, or a library folder cannot be read, the page says "The library can't take more files just now. Try again shortly." and the bridge's log says why.
+- **Going back to an older version** is as for `upload.stagingDir` above.
+
 ## Upgrading a bridge whose TLS pair a variable chose
 
 If `BRIDGE_TLS_CERT_PATH` or `BRIDGE_TLS_KEY_PATH` chose the pair your bridge serves now, write both paths into `bridge.yaml` before you upgrade, or the new release refuses to start rather than serve another pair:

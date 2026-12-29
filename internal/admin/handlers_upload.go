@@ -181,7 +181,8 @@ func writeUploadError(w http.ResponseWriter, err error) {
 			// need to, because "your library is full" is true of both and
 			// actionable in a way "insufficient free space" is not. On a
 			// hosted library the quota IS the library's size, so the old
-			// wording described a machine the reader has no access to. The
+			// wording described a machine the reader has no access to. It is
+			// true of the limit upload.libraryLimitFile sets as well. The
 			// folder upload.stagingDir names is a disk the operator chose, so
 			// its own sentence says which one is full.
 			"message":          msg,

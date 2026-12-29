@@ -798,7 +798,8 @@
   and synced there. On a network share, a slow disk or a mounted object store
   that is where an upload's time goes. The setting is off unless an operator
   names a folder. Without it a commit is the rename it was, nothing is held
-  (`hold`), no mark is made or asked for, and no other place is looked at.
+  (`hold`; since B2004 a library with a limit, the next bullet, holds its
+  commits too), no mark is made or asked for, and no other place is looked at.
   Three things changed for such a bridge too: a root whose folder cannot be
   read hides no session in another (`findSession`), a session's manifest and a
   chunk's progress go only into a folder that is there
@@ -970,6 +971,91 @@
   `TestAFileInACopysWayStays`, `TestACopyThatFailedIsNotSynced`,
   `TestACopyIsNeverAFileThatIsThere` and `TestACommitCrossesRealDisks` pin
   it.)
+
+- **With `upload.libraryLimitFile` set, an upload that would take the library
+  over the number in that file is refused at its create and again, whole and
+  before its first file, at its commit, which keeps its session; every regular
+  file under every configured root counts, trash and files no scan knows
+  included, but for each root's own `.bridge-upload`, the data directory and a
+  nested root's second time; a count kept for two minutes may only say yes; and
+  commits run one at a time, each holding its session** (2026-12-29, backlog
+  B2004). Whoever runs a bridge for somebody else could bound the library only
+  with a filesystem quota, which reads as a full disk, cannot be set below what
+  is there already, and which not every store has. The setting is off unless it
+  names a file, and then `checkLimit`, `hold` and `moved` return at once:
+  nothing is read, walked, locked or held.
+
+  **The commit is refused whole.** A commit ends its session whatever became of
+  its files, so refusing one file in `commitOne` would throw away what was an
+  hour on its way. `Commit` asks once, after its other whole refusals and before
+  its first file, and leaves the session, its parts and its manifest as they
+  were. The page shows the sentence with Try again, which commits the same
+  session with nothing sent twice; its script needed no change for that.
+
+  **What an upload adds** (`growth`): each file's declared size, less the
+  regular file it replaces where the session overwrites, and nothing for a file
+  that is there already where it does not, since the commit skips that one. So a
+  killed commit is finished at an exact fit. An upload that adds nothing is
+  taken over the limit or not, whatever the file says.
+
+  **What the library holds** (`countLibrary`) is read from the disk, not from
+  the catalog, which knows neither the trash nor the files no scan takes. A root
+  is looked at first and the root guard asked after, by a path under it: the
+  other way round, a volume that goes in between would pass for a root not made
+  yet. Once walked it is looked at again (`fsutil.DirStillIs`), since a volume
+  that goes during the walk can leave an empty folder and no error. A root its
+  first upload makes holds nothing. Whatever else cannot be read, but for what
+  vanished below a root meanwhile, leaves no number: what is missing from a
+  count would pass for room.
+
+  **A kept count may only say yes.** It belongs to its list of roots and grows
+  by a commit's whole declared sizes as that commit begins, so it is never under
+  what is there. What does not fit by it is counted again before it is refused:
+  an emptied trash is room at once, and neither the trash nor a restore has to
+  tell anybody. A count that a commit ran or ended beside answers its own
+  question and is not kept, since it may have passed a folder before a file
+  landed there (`moves`, odd while a commit adds).
+
+  **The answers.** A full library is the 507 of a full disk, in the same words,
+  with the room left under the limit and what the upload adds as its numbers. A
+  limit or a library that cannot be read is 503 `storage_unavailable` in fixed
+  words, the file, the place and the reason in the log. It pauses uploads and
+  never stops a start.
+
+  **Left as they are.** A file moved to the trash between a commit's question
+  and its rename is there twice, so the library can end over the limit by that
+  commit's files, and the next upload that adds bytes is refused. The small
+  record beside a trashed file counts, and nothing foresees it. A file the
+  library holds under another path is charged at the first create, as the disk
+  check charges it. **Don't refuse a file of a commit that has begun, refuse
+  from a kept count, keep a count a commit ran beside, take a missing or
+  malformed limit file for no limit or for the last one, take a failed walk for
+  zero, count a root without asking its guard, name the limit's file or a path
+  in an answer, or read, count or hold anything while the setting is off.**
+  (`TestWithNoLimitFileNothingIsReadCountedOrHeld`,
+  `TestALimitFileThatHoldsNoNumberTakesNoUpload`,
+  `TestALimitIsReadAsItsHostWritesIt`,
+  `TestALibraryIsFilledToItsLimitAndNotPastIt`,
+  `TestWhatCountsTowardsTheLimit`,
+  `TestALinkIsFollowedAtARootAndNotBelowOne`,
+  `TestARootInsideAnotherCountsOnce`,
+  `TestALibraryThatCannotBeReadWholeTakesNoUpload`,
+  `TestALibraryWhoseVolumeIsAwayIsNoRoomForAnother`,
+  `TestWhatIsRemovedAsTheLibraryIsCountedIsNoFault`,
+  `TestARootNotMadeYetHoldsNothing`,
+  `TestAKeptCountSavesACountOfTheLibrary`,
+  `TestALimitLoweredBeforeTheCommitKeepsTheUpload`,
+  `TestTwoUploadsThatFitOnlyOneAtATime`,
+  `TestACountACommitRanBesideIsNotKept`,
+  `TestACommitThatWaitsItsTurnKeepsItsSession`,
+  `TestAnOverwriteIsChargedForWhatItAdds`,
+  `TestAFileThatIsThereAlreadyCostsNothing`,
+  `TestAnEmptiedTrashIsRoomAtOnce`,
+  `TestALibraryThatTakesNoMoreSaysSoAtACreateAndAtACommit`,
+  `TestTheUploadPageKeepsAnUploadTheLibraryHasNoRoomFor` (under node, where
+  node is installed) and cmd/bridge's
+  `TestAPublicBridgesFirstUploadIntoARootNotMadeYetIsHeldToTheLibrarysLimit`
+  pin it.)
 
 - **An upload may name a dot-named folder where a scan walks it ("...And
   Justice for All", ".38 Special") and no other: each folder of its path is
