@@ -5358,10 +5358,12 @@ variables) and `TestTheConsoleTakesAFolderBesideTheOutputFolders`.
   so written into the file, and a release from before the setting refuses a
   file that names it. `KeepFiledSwitches` puts the leaf back as the file
   writes it, a relative folder as a relative one, where the writer left it as
-  loaded. This leaf alone: the other variables such a writer saves are an
-  older matter. The folder the file names is then the one the next start may
-  use, so `library add` asks for it as well, resolved beside the file as the
-  load does it, under the lock and before the wipe.
+  loaded. This leaf, and since B2004 `upload.libraryLimitFile`, which such a
+  release refuses in the file just as it does this one: the other variables
+  such a writer saves are an older matter. The folder `upload.stagingDir`
+  names in the file is then the one the next start may use, so `library add`
+  asks for it as well, resolved beside the file as the load does it, under the
+  lock and before the wipe.
 
   Accepted: the settings check refuses a parent that is not there, so an update
   waits while that disk is away. Where the folder's parent is the mount point
