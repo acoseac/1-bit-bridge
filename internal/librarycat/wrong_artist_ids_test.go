@@ -71,6 +71,14 @@ func TestWrongArtistIDsListsWhatTheCatalogLeavesOut(t *testing.T) {
 			false,
 		},
 		{
+			// The first credit holds the album artist's whole name, so its vote is no
+			// doubtful one and counts. The lead credit's is, and is left out.
+			"a first credit that may be the album artist",
+			aria("Obscure Soprano feat. Karajan; Obscure Soprano"),
+			[]Row{karajans},
+			false,
+		},
+		{
 			"the album artist's own tracks carry two ids",
 			aria("Obscure Soprano"),
 			[]Row{karajans, {Path: "K/Overtures/2.flac", Album: "Overtures", AlbumArtist: "Karajan", Artist: "Karajan", ArtistMBID: guestArtistID, IndexedAt: 13}},

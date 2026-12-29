@@ -76,13 +76,14 @@ func (m *fakeMusicBrainz) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := strings.TrimSuffix(strings.TrimPrefix(query, `artist:"`), `"`)
-	m.mu.Lock()
-	m.searched = append(m.searched, name)
-	id, status, hook := m.ids[name], m.status, m.onSearch
-	m.mu.Unlock()
+	var hook func()
+	m.set(func() { m.searched, hook = append(m.searched, name), m.onSearch })
 	if hook != nil {
 		hook()
 	}
+	var id string
+	var status int
+	m.set(func() { id, status = m.ids[name], m.status })
 	switch {
 	case r.Context().Err() != nil:
 		panic(http.ErrAbortHandler)
@@ -317,6 +318,13 @@ func (r *storedIDs) wantLines(counts ...string) {
 	}
 }
 
+func (r *storedIDs) wantNoFailure() {
+	r.t.Helper()
+	if got := r.log.Failures(); len(got) != 0 {
+		r.t.Errorf("logged %q, want no failure", got)
+	}
+}
+
 // TestAStoredIDOfTheAlbumArtistsIsTakenOff: two finished tracks of a soprano on an
 // album of Karajan's hold his id, as his own track does, and MusicBrainz knows no
 // such soprano. Her tracks lose the id and with it the portrait lookup kept for
@@ -502,6 +510,28 @@ func (r *storedIDs) exec(statement string) {
 	}
 }
 
+// TestFailuresApartEndNoPass: two failures, an answer and two failures more are no
+// sign that MusicBrainz is down, so every performer is asked for.
+func TestFailuresApartEndNoPass(t *testing.T) {
+	r := newStoredIDs(t)
+	names, tracks := choir(5)
+	r.finished(karajanID, append(tracks, song(overture, "Karajan"))...)
+	r.mb.set(func() {
+		r.mb.onSearch = func() {
+			r.mb.set(func() {
+				r.mb.status = http.StatusServiceUnavailable
+				if len(r.mb.searched) == 3 {
+					r.mb.status = 0
+				}
+			})
+		}
+	})
+	r.turn()
+	r.wantSearched(names...)
+	r.wantPass(1, false)
+	r.wantLines("listed=5 another=0 cleared=1 confirmed=0 left=4")
+}
+
 // TestAListThatFailsIsMadeAgainAfterAnHour: a list that cannot be made says
 // nothing about the library, so it sets no mark.
 func TestAListThatFailsIsMadeAgainAfterAnHour(t *testing.T) {
@@ -612,9 +642,7 @@ func TestAStopLeavesTheRowsAndThePassGoesOnAfterIt(t *testing.T) {
 				r.wantUnmoved(before, aria2, tenorAria, overture)
 				r.wantSearched(tc.searched...)
 				r.wantPass(1, false)
-				if got := r.log.Failures(); len(got) != 0 {
-					t.Errorf("logged %q, want no failure", got)
-				}
+				r.wantNoFailure()
 
 				r.onList = nil
 				r.mb.set(func() { r.mb.onSearch = nil })
@@ -647,6 +675,7 @@ func TestARowRewrittenDuringItsSearchIsNotStamped(t *testing.T) {
 	r.wantIDs(map[string]string{aria1: "queued " + karajanID, overture: karajanID})
 	r.wantSearched(soprano)
 	r.wantPass(1, false)
+	r.wantNoFailure()
 
 	r.mb.set(func() { r.mb.onSearch = nil })
 	r.after(time.Hour)
@@ -687,6 +716,7 @@ func TestARowThatMovedSinceTheListIsNotLookedUp(t *testing.T) {
 			r.wantUnmoved(moved, aria1, overture)
 			r.wantSearched()
 			r.wantPass(1, false)
+			r.wantNoFailure()
 
 			r.onList = nil
 			r.after(time.Hour)
@@ -731,6 +761,7 @@ func TestARowQueuedAgainDuringItsSearchStaysQueued(t *testing.T) {
 			}
 			r.wantSearched(soprano)
 			r.wantPass(1, false)
+			r.wantNoFailure()
 		})
 	}
 }
@@ -768,23 +799,38 @@ func TestThePassWaitsForAScanAndForNewFiles(t *testing.T) {
 
 // TestAScanThrowsTheListAway: a turn takes twenty rows. A scan that has begun by
 // the next one stops the pass, which goes on after the scan, at once and with a
-// new list.
+// new list. So does a look for new files that failed: Run then waits long enough
+// for a scan to come and go.
 func TestAScanThrowsTheListAway(t *testing.T) {
-	r := newStoredIDs(t)
-	names, tracks := choir(25)
-	r.finished(karajanID, append(tracks, song(overture, "Karajan"))...)
-	r.turn()
-	r.wantSearched(names[:20]...)
-	r.wantPass(1, false)
-	r.scanning.Store(true)
-	r.turn()
-	r.wantSearched(names[:20]...)
-	r.wantPass(1, false)
-	r.scanning.Store(false)
-	r.turn()
-	r.wantSearched(names...)
-	r.wantPass(2, true)
-	r.wantLines("listed=25 another=0 cleared=20 confirmed=0 left=5", "listed=5 another=0 cleared=5 confirmed=0 left=0")
+	for _, tc := range []struct {
+		name         string
+		begins, ends func(*storedIDs)
+	}{
+		{"a scan", func(r *storedIDs) { r.scanning.Store(true) }, func(r *storedIDs) { r.scanning.Store(false) }},
+		{
+			"a failed look for new files",
+			func(r *storedIDs) { r.exec(`ALTER TABLE tracks RENAME TO away`) },
+			func(r *storedIDs) { r.exec(`ALTER TABLE away RENAME TO tracks`) },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newStoredIDs(t)
+			names, tracks := choir(25)
+			r.finished(karajanID, append(tracks, song(overture, "Karajan"))...)
+			r.turn()
+			r.wantSearched(names[:20]...)
+			r.wantPass(1, false)
+			tc.begins(r)
+			r.turn()
+			r.wantSearched(names[:20]...)
+			r.wantPass(1, false)
+			tc.ends(r)
+			r.turn()
+			r.wantSearched(names...)
+			r.wantPass(2, true)
+			r.wantLines("listed=25 another=0 cleared=20 confirmed=0 left=5", "listed=5 another=0 cleared=5 confirmed=0 left=0")
+		})
+	}
 }
 
 // TestAnOrdinaryRowThrowsTheListAway: a new track of Karajan's own arrives once
