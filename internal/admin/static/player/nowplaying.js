@@ -223,8 +223,10 @@ export function mount() {
   // room for is reached by laying the bar's own nodes out again, in rows,
   // never by a second set of controls; it asks neither the console nor this
   // browser anything. The three zones, which hold every button, and the empty
-  // strip do not draw it.
-  refs.more = iconButton("More controls", "more", () => setMore(!bar.classList.contains("npbar-more")), "small");
+  // strip do not draw it. A browser may focus no button a click presses, so the
+  // focus can stand on what this hides (B1995): a short window's rows leave out
+  // the button that opens Now Playing.
+  refs.more = iconButton("More controls", "more", () => keepFocus(() => setMore(!bar.classList.contains("npbar-more"))), "small");
   refs.more.classList.add("np-more");
   refs.more.setAttribute("aria-expanded", "false");
   refs.more.setAttribute("aria-controls", "nowplaying");

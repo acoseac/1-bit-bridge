@@ -747,6 +747,12 @@ body.has-player-bar { --az-foot: var(--player-bottom-inset); }
    * clip. */
   position: fixed; left: var(--npbar-left, 0px); right: 0; bottom: 0; z-index: 40;
   overflow: hidden;
+  /* app.css's spacing scale, which is in rem, at the pixels it has at a 16px
+   * root, for the bar, every node in it and Now Playing (B1995): the layouts
+   * turn at widths in px and the buttons are px, so with the browser's font set
+   * larger the padding and the gaps grew into the controls' room, and at 32px
+   * the clip cut 26px of Mute off the end of a 1220px window's bar. */
+  --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px; --space-5: 24px; --space-6: 32px;
   min-height: var(--bar-h); padding: 8px var(--space-4) calc(8px + env(safe-area-inset-bottom, 0px));
   /* What the zones hold comes before their symmetry (B1995): the words keep
    * 180px with the cover, the extras never less than they hold, the centre
