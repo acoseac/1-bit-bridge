@@ -41,8 +41,8 @@ byebye, waits for the poll, and only then withdraws. The wait is two seconds of
 Update (`endpointUpdateTimeout`) and one of a write under way
 (`ssdpBurstDeadline`), inside serve's five. A pinned listener is given no
 function and no poll: it follows no other lease. A start that finds no usable
-network still leaves DLNA off until a restart. Tests ask for each reading
-(`EndpointPasses`) and never wait for the clock.
+network is made again (B1981, the next four paragraphs). Tests ask for each
+reading (`EndpointPasses`) and never wait for the clock.
 `TestTheMediaServerAnnouncesTheAddressItsHostMovesTo`,
 `TestTheMediaServerFollowsAnAdapterThatComesAndGoes`,
 `TestTheMediaServerAnnouncesNothingUntilAnAddressComesBack`,
@@ -53,6 +53,80 @@ network still leaves DLNA off until a restart. Tests ask for each reading
 `TestAStopEndsTheMediaServersPassUnderWay` and, in internal/dlna,
 `TestASetHoldingARefusedURLChangesNothing` and
 `TestAStopDuringAReadingLeavesItUnused` pin it.
+
+**A MediaServer whose network comes after serve is started once it is there, by
+the same call: `startDLNAIfEnabled` alone decides, at the start and then every 30
+seconds until the server runs, and answers running, off, no network yet or did
+not start** (2026-12-28, backlog B1981). Serve made that call once, so a bridge
+that started before its computer had an address served its library to no player
+until it was restarted, while Settings said that the server was on. *Off* is
+what the gate refuses, public mode and a hosted tenant among it, and is final.
+*No network yet* is every way out between the gate and `NewServer`: the
+interfaces could not be listed, none is eligible, none holds the address
+`dlna.listenAddress` names, or no URL can be dialled. *Did not start* is a
+`NewServer` or a `Start` that failed. The first attempt is made where it always
+was, before serve listens. Where it ends in one of the last two,
+`keepTryingDLNA` makes the others (`dlnaRetryInterval`, as often as the running
+server reads its host) on one goroutine, one after another. A miss may repeat
+without a limit. Ten failed starts in a run of the bridge are final
+(`dlnaStartAttempts`): an address that has just appeared can refuse a bind for a
+moment, and a port another program holds must not be tried for ever.
+
+A private address `dlna.listenAddress` names is looked for on the interfaces, as
+the public one already was: with another interface up, its bind would fail at
+every attempt and use them all up. What is served, and to whom, is as it was. An
+attempt says why it found no network only where the last attempt had another
+reason or was a failed start, and the reason is the way out it took, never the
+error's text. A later attempt
+gathers its endpoints without a line, and says what it skips or leaves out only
+once it goes on to `NewServer`. A start that serve's own stop cut short did not
+fail: it writes no line and is not counted.
+
+`tryDLNA`, in `runServe`, is the one function for an attempt and what follows
+it: the OpenHome player's hosts, the console's artwork, the search for players
+and its snapshotter, then `/v1/health`'s flag. A later attempt runs beside
+requests, so the API holds both in atomics, and a health response loads the flag
+once for the four features it decides: loaded at each, one response could show
+some of them. The flag is set last, since the search's feature needs both: set
+first, responses named three of the four until the search had started. The
+server lives on serve's context, and only the wait between attempts has one of
+its own. The teardown cancels that one and joins the goroutine before it reads
+who owns the server and the search. Read earlier, or stopped by a defer of its
+own, what a late attempt started was never stopped. An attempt under way
+finishes first, and the withdrawal's budget begins after the join. `Start` gives
+its bind eight seconds (`bindTimeout`), since a host name in
+`dlna.listenAddress` was looked up with no limit of its own, and closes its
+listener itself where the registration fails, which `Shutdown` does only for one
+that `Serve` has taken.
+
+The import from other MediaServers still looks for a network once, as serve
+starts. A MediaServer that starts later has no proxy for what an earlier run
+imported, so the ContentDirectory lists such a track only where a file of its own
+is at its path, which the file route falls back to
+(`manifestLibraryAdapter.noProxy`): a player told to play another got a 404. The
+same holds where the import was switched off and its rows are still there. The
+check asks for the file (`ResolveChecked`), since with one library root `Resolve`
+answers every path.
+
+**Don't retry what the gate refuses, count a miss among the ten failed starts,
+judge an interface or an address anywhere but there, wire a late start apart
+from the first one's `tryDLNA`, write a line for a miss whose reason is the last
+one's, give an attempt the wait's context, read who owns the server or the
+search before the wait is joined, load `/v1/health`'s DLNA flag more than once a
+response, set it before the rest of a late start is wired, or list a routed track
+that has neither a proxy nor a file here.** Tests ask for each attempt through `EndpointPasses`, which
+the wait reads until the server runs and the server's own poll from then on.
+`TestTheMediaServerStartsOnceItsNetworkIsThere`,
+`TestALateMediaServerListsOnlyWhatItCanPlay`,
+`TestAMediaServerNamedByAnAddressWaitsForIt`,
+`TestTheSearchForPlayersStartsWithALateMediaServer`,
+`TestThePlayerHearsOfALateMediaServer`,
+`TestABridgeThatMayServeNoMediaNeverTriesAgain`,
+`TestAMediaServerThatDoesNotStartIsTriedTenTimes`,
+`TestABridgeWithoutItsNetworkSaysSoOnce`, `TestAStopEndsTheWaitForANetwork`,
+`TestAStopWaitsForAnAttemptUnderWay`,
+`TestALateMediaServerIsStoppedWithServe` and, in internal/api,
+`TestAHealthResponseShowsALateMediaServerWholeOrNotAtAll` pin it.
 
 **Close owns staged endpoints and withdrawals through their last socket
 release, under its one deadline** (round 2). It stores the earlier of the

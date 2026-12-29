@@ -41,6 +41,14 @@ const macAppStoreBinary = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
 // (matches the pattern in [internal/advertise/tailscale.go]).
 var windowsTailscaleEnvs = []string{"ProgramFiles", "ProgramFiles(x86)"}
 
+// beCLI tells the program that the bridge wants its command line. On macOS
+// that program may be the app itself (macAppStoreBinary, or a script that
+// calls it), which decides from its surroundings whether to act as a command
+// or to open as an app, and a bridge started as a LaunchAgent has neither
+// TERM nor SHLVL. Both calls hand it over on every system: other builds don't
+// read it.
+const beCLI = "TAILSCALE_BE_CLI=1"
+
 // maxCLIOutputBytes bounds how much stdout/stderr the bridge buffers from
 // a `tailscale` subprocess before parsing. A well-behaved `status --json`
 // payload (a few KB — we pass --peers=false) is orders of magnitude under
@@ -131,9 +139,10 @@ type NodeInfo struct {
 //
 // An empty MagicDNS suffix is deliberately NOT an error: it's the normal
 // "MagicDNS not enabled in tailnet" state. It returns (info, nil) with
-// LastError set — the caller (detectAndMint) treats it the same as
-// !CLIAvailable and falls through to self-signed. Do NOT "fix" this into
-// a non-nil err; that would spam .error for a routine off state.
+// LastError set — the caller (detectAndMint) falls through to self-signed
+// and logs nothing, as for !CLIAvailable, but asks again within minutes:
+// Tailscale gives the same answer while it is still starting. Do NOT "fix"
+// this into a non-nil err; that would spam .error for a routine off state.
 func Detect(ctx context.Context) (NodeInfo, error) {
 	binary, ok := resolveBinary()
 	if !ok {
@@ -147,6 +156,7 @@ func Detect(ctx context.Context) (NodeInfo, error) {
 	// large tailnet the full peer set adds avoidable latency + JSON
 	// volume to startup and every operator-triggered refresh.
 	cmd := commandContext(ctx, binary, "status", "--json", "--peers=false")
+	cmd.Env = append(cmd.Environ(), beCLI)
 	stopTreeOnCancel(cmd)
 	stdout := &cappedBuffer{cap: maxCLIOutputBytes}
 	stderr := &cappedBuffer{cap: maxCLIOutputBytes}
@@ -267,6 +277,7 @@ func MintCert(ctx context.Context, binary, magicDNS, certPath, keyPath string) e
 		"--key-file="+keyPath,
 		magicDNS,
 	)
+	cmd.Env = append(cmd.Environ(), beCLI)
 	stopTreeOnCancel(cmd)
 	stdout := &cappedBuffer{cap: maxCLIOutputBytes}
 	stderr := &cappedBuffer{cap: maxCLIOutputBytes}

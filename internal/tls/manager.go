@@ -56,8 +56,8 @@ type Manager struct {
 	tailscaleCert atomic.Pointer[cryptotls.Certificate]
 
 	// magicDNSSuffix holds a string. atomic.Value is fine here
-	// because the type is fixed (always `string`), and the swap
-	// happens at most once per process (right after Detect succeeds).
+	// because the type is fixed (always `string`). Each check of the
+	// host's Tailscale sets it, or empties it on no usable answer.
 	magicDNSSuffix atomic.Value
 
 	// autocertProvider is the GetCertificate callback for the

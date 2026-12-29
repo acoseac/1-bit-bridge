@@ -183,6 +183,10 @@ func PinnedPublicAddress(listenAddress string) netip.Addr {
 	return a
 }
 
+// ListenLiteral is listenLiteral for the MediaServer's wiring, which looks for
+// the address on the host's interfaces before it starts a server on it (B1981).
+func ListenLiteral(listenAddress string) netip.Addr { return listenLiteral(listenAddress) }
+
 // listenLiteral is the address a listen address (host and port) names as an
 // IP literal, unmapped and without a zone, whatever its class, and the zero
 // Addr for a wildcard, however it is spelled, a name, or what does not parse.
