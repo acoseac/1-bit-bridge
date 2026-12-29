@@ -10257,13 +10257,15 @@ func (s *Store) DeleteVariant(ctx context.Context, sourcePath, variantID string)
 }
 
 // ErrVariantChanged answers a delete of a variant row that is no longer the
-// row the caller listed: another writer changed it since (a `bridge variants
-// move` gave it its new path, a render rewrote it, a sweep adopted it), or
-// removed it. Nothing was written. DeleteVariantIfUnchanged returns it, and
-// the VariantWatcher then leaves the row for its next tick, which lists it
-// again and judges it as it is then; `bridge upscale --gc` keeps it the same
-// way, for its next run (backlog B250). The serve reap answers the download
-// 410 and publishes nothing (backlog B251).
+// row the caller listed, or an update of its path: another writer changed it
+// since (a `bridge variants move` gave it its new path, a render rewrote it, a
+// sweep adopted it), or removed it. Nothing was written.
+// UpdateVariantSidecarPath returns it, and an adoption then leaves the row to
+// that writer (backlog B1829). DeleteVariantIfUnchanged returns it, and the
+// VariantWatcher then leaves the row for its next tick, which lists it again
+// and judges it as it is then; `bridge upscale --gc` keeps it the same way,
+// for its next run (backlog B250). The serve reap answers the download 410 and
+// publishes nothing (backlog B251).
 var ErrVariantChanged = errors.New("manifest: variant changed since it was listed")
 
 // DeleteVariantIfUnchanged is DeleteVariant for a row the caller judged from
@@ -10354,9 +10356,18 @@ func (s *Store) deleteVariantRow(ctx context.Context, sourcePath, query string, 
 }
 
 // UpdateVariantSidecarPath rewrites the `sidecar_path` of a single
-// `track_variants` row keyed by `(source_path, variant_id)`. Used by
+// `track_variants` row keyed by `(source_path, variant_id)`, only while
+// the row still names `recorded`, the path the caller read. Used by
 // `bridge variants move` to update DB rows after a successful
-// filesystem move/copy.
+// filesystem move/copy, and by every adoption of a file found at another
+// path than its row's (integrity.LocateSidecar).
+//
+// The condition is an adoption's (backlog B1829). A sweep judges every row
+// first and adopts at the end, and a render in between records the copy it has
+// just published. Both used to write one path; since a copy can be found under
+// the layout before the present one they differ, and an unconditional update
+// pointed the row back at the older file. Compared in the UPDATE itself, as
+// DeleteVariantIfUnchanged compares.
 //
 // **Does NOT bump the parent track's `indexed_at`** (unlike
 // `UpsertVariant`). A path-only update doesn't change the variant's
@@ -10365,29 +10376,30 @@ func (s *Store) deleteVariantRow(ctx context.Context, sourcePath, query string, 
 // delta-sync. Mirrors the same intent as `UpsertVariant`'s
 // indexed_at bump, but in reverse — we explicitly skip it here.
 //
-// Returns `sql.ErrNoRows` (wrapped) when the keyed row doesn't exist.
-func (s *Store) UpdateVariantSidecarPath(ctx context.Context, sourcePath, variantID, newSidecarPath string) error {
+// Returns ErrVariantChanged (wrapped), and writes nothing, when the keyed row
+// names another path or doesn't exist.
+func (s *Store) UpdateVariantSidecarPath(ctx context.Context, sourcePath, variantID, recorded, newSidecarPath string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE track_variants
 		   SET sidecar_path = ?
-		 WHERE source_path = ? AND variant_id = ?
-	`, newSidecarPath, sourcePath, variantID)
+		 WHERE source_path = ? AND variant_id = ? AND sidecar_path = ?
+	`, newSidecarPath, sourcePath, variantID, recorded)
 	if err != nil {
 		return fmt.Errorf("update variant sidecar_path: %w", err)
 	}
 	// Check RowsAffected error explicitly (Gemini medium on PR D2):
 	// an unchecked `res.RowsAffected()` that errors would silently
-	// surface as `sql.ErrNoRows` via the n == 0 fall-through,
+	// surface as ErrVariantChanged via the n == 0 fall-through,
 	// masking the real driver-level failure.
 	n, err := res.RowsAffected()
 	if err != nil {
 		return fmt.Errorf("rows affected: %w", err)
 	}
 	if n == 0 {
-		return fmt.Errorf("variant row not found for source=%q variant=%q: %w",
-			sourcePath, variantID, sql.ErrNoRows)
+		return fmt.Errorf("variant row for source=%q variant=%q: %w",
+			sourcePath, variantID, ErrVariantChanged)
 	}
 	return nil
 }

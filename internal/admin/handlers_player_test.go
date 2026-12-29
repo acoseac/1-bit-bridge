@@ -661,7 +661,7 @@ func TestPlayerAudioAdoptsARelocatedSidecar(t *testing.T) {
 	// A partial copy at the canonical place is NOT adopted and NOT
 	// served: half a rendition is worse than the 410 the client already
 	// falls back from.
-	if err := st.UpdateVariantSidecarPath(t.Context(), rel, variantID, recorded); err != nil {
+	if err := st.UpdateVariantSidecarPath(t.Context(), rel, variantID, canonical, recorded); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(canonical, []byte("part"), 0o644); err != nil {

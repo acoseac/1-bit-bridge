@@ -316,6 +316,21 @@ func TestACopyUnderTheLayoutBeforeIsNotRenderedAgain(t *testing.T) {
 	asks("without their rows", 1)
 }
 
+// renderThenAdopt is the serve wiring's reconciler with a render that ends just
+// before each adoption: after the tick has found the row's copy, and before the
+// row is pointed at it.
+type renderThenAdopt struct {
+	integrityVariantReconcilerAdapter
+	render func() error
+	found  []string
+	err    error
+}
+
+func (r *renderThenAdopt) AdoptVariantSidecar(row integrity.VariantSnapshot, found string) error {
+	r.found, r.err = append(r.found, found), r.render()
+	return r.integrityVariantReconcilerAdapter.AdoptVariantSidecar(row, found)
+}
+
 // TestAnAdoptionLeavesARowThatARenderRewrote: a sweep finds a copy under the
 // layout before, and a render records its own, under the present one, before the
 // sweep points the row at what it found. The row stays the render's, or it would
@@ -358,11 +373,10 @@ func TestAnAdoptionLeavesARowThatARenderRewrote(t *testing.T) {
 	})
 	t.Run("the background check", func(t *testing.T) {
 		store, dir, render := moved(t)
-		var renderErr error
-		lister := &listThenAct{inner: &integrityVariantListerAdapter{store: store}, act: func() { renderErr = render() }}
-		report, published := runOneVariantSweep(t, store, lister, dir)
-		if renderErr != nil {
-			t.Fatal(renderErr)
+		through := &renderThenAdopt{integrityVariantReconcilerAdapter: integrityVariantReconcilerAdapter{store: store}, render: render}
+		report, published := runOneVariantSweepThrough(t, through, &integrityVariantListerAdapter{store: store}, dir)
+		if len(through.found) != 1 || through.found[0] != copyBefore(dir, source, variant) || through.err != nil {
+			t.Fatalf("the check found the copy at %q and the render said %v, want the one under the layout before", through.found, through.err)
 		}
 		requireRowAt(t, store, source, variant, renamedAlbum.copyIn(dir, variant))
 		if report.Adopted != 0 || report.Changed != 1 || report.Failed != 0 || report.Deleted != 0 || len(published) != 0 {

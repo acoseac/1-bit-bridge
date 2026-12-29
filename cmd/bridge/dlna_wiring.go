@@ -1155,7 +1155,7 @@ func (l *dlnaVariantLocator) LocateVariantSidecar(ctx context.Context, sourcePat
 	default:
 		return ""
 	}
-	if err := l.store.UpdateVariantSidecarPath(ctx, row.SourcePath, row.VariantID, loc.Canonical); err != nil {
+	if err := l.store.UpdateVariantSidecarPath(ctx, row.SourcePath, row.VariantID, row.SidecarPath, loc.Canonical); err != nil {
 		// Serve it anyway: the bytes are there, the watcher tries
 		// again, and refusing a file that exists because a bookkeeping
 		// write failed is the wrong direction. No `indexed_at` bump on

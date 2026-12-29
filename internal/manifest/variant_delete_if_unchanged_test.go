@@ -77,7 +77,7 @@ func TestDeleteVariantIfUnchangedKeepsARowAnotherWriterChanged(t *testing.T) {
 		change func(t *testing.T, s *Store, listed VariantRow)
 	}{
 		{"moved (bridge variants move, an adoption)", func(t *testing.T, s *Store, listed VariantRow) {
-			if err := s.UpdateVariantSidecarPath(ctx, listed.SourcePath, listed.VariantID,
+			if err := s.UpdateVariantSidecarPath(ctx, listed.SourcePath, listed.VariantID, listed.SidecarPath,
 				"/mnt/new-disk/variants/Music/A/1.flac.upscaled-v2-176400-24.flac"); err != nil {
 				t.Fatal(err)
 			}

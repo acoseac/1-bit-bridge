@@ -1566,7 +1566,7 @@ func gcRefuseLibraryOverlapNow(stderr io.Writer, opts gcOptions, trees ...string
 // all orphans to the forward sweep, which would remove the very files
 // that are the guard's evidence and then hand the reverse sweep a tree
 // that "holds no sidecars". The forward sweep cannot change a verdict —
-// every recorded and canonical path is in its known set — so the reverse
+// every path LocateSidecar looks at is in its known set — so the reverse
 // sweep acts on this same pass rather than stat'ing everything again.
 type gcRowVerdicts struct {
 	present    int
@@ -1690,12 +1690,12 @@ func gcRefuseRelocationInProgress(stderr io.Writer, outputDir string, verdicts g
 }
 
 // runGCReverseSweep applies the classification: every row whose sidecar
-// is RELOCATED (gone from the recorded path, present at its canonical
-// place under outputDir with the recorded size) is adopted — its
-// sidecar_path rewritten by the store's UpdateVariantSidecarPath, which
-// deliberately bumps no indexed_at — and every row MISSING at both
-// locations is deleted, while it is still the row the run listed
-// (deleteMissingGCRows; the delete bumps indexed_at).
+// is RELOCATED (gone from the recorded path, present at its canonical or
+// previous place under outputDir with the recorded size) is adopted, while it
+// still names the path the run listed — its sidecar_path rewritten by the
+// store's UpdateVariantSidecarPath, which deliberately bumps no indexed_at —
+// and every row MISSING at all of them is deleted, while it is still the row
+// the run listed (deleteMissingGCRows; the delete bumps indexed_at).
 // Returns `(rowsRemoved, rowsKept, rowsFailed, exitCode)`; exitCode is 1
 // on SIGINT-during-sweep, 0 otherwise — bot-reviewed cancellation shape
 // from PR #217 (ctx cancel during the inner delete surfaces as
@@ -1721,7 +1721,7 @@ func runGCReverseSweep(ctx context.Context, stdout, stderr io.Writer, store gcVa
 	// that case identically to a directly-missing file. Per Gemini on
 	// PR #207.
 	rowsKept := verdicts.present
-	var rowsRemoved, rowsAdopted, rowsMismatched, rowsFailed int
+	var rowsRemoved, rowsAdopted, rowsMismatched, rowsChanged, rowsFailed int
 	interrupted := func() (int, int, int, int) {
 		fmt.Fprintln(stderr, gcInterruptedMessage)
 		return rowsRemoved, rowsKept, rowsFailed, 1
@@ -1751,7 +1751,14 @@ func runGCReverseSweep(ctx context.Context, stdout, stderr io.Writer, store gcVa
 		if ctx.Err() != nil {
 			return interrupted()
 		}
-		if err := store.UpdateVariantSidecarPath(ctx, rel.row.SourcePath, rel.row.VariantID, rel.canonical); err != nil {
+		if err := store.UpdateVariantSidecarPath(ctx, rel.row.SourcePath, rel.row.VariantID, rel.row.SidecarPath, rel.canonical); err != nil {
+			if errors.Is(err, manifest.ErrVariantChanged) {
+				// Counted and said as deleteMissingGCRows does it, and for its reasons.
+				fmt.Fprintf(stderr, "keep %s / %s: the row changed after this run listed it (a render or a `bridge variants move` rewrote it); not adopted\n",
+					rel.row.SourcePath, rel.row.VariantID)
+				rowsChanged++
+				continue
+			}
 			if ctx.Err() != nil {
 				return interrupted()
 			}
@@ -1769,12 +1776,12 @@ func runGCReverseSweep(ctx context.Context, stdout, stderr io.Writer, store gcVa
 		return interrupted()
 	}
 	fmt.Fprintf(stdout, "GC reverse sweep: removed %d orphan row(s), adopted %d relocated row(s), kept %d row(s) with live sidecar, %d row(s) with a mismatched sidecar, %d row(s) changed since this run listed them, %d failure(s).\n",
-		rowsRemoved, rowsAdopted, rowsKept, rowsMismatched, changed, rowsFailed)
+		rowsRemoved, rowsAdopted, rowsKept, rowsMismatched, rowsChanged+changed, rowsFailed)
 	return rowsRemoved, rowsKept, rowsFailed, 0
 }
 
 // deleteMissingGCRows deletes the rows the run classified as missing at
-// both locations, each only while it is still the row the run LISTED
+// every location, each only while it is still the row the run LISTED
 // (Store.DeleteVariantIfUnchanged: the same sidecar path, size and
 // created_at, compared in the DELETE itself). It returns how many it
 // removed, how many another writer had changed since the listing (kept,
@@ -1832,7 +1839,7 @@ func deleteMissingGCRows(ctx context.Context, stderr io.Writer, store gcVariantS
 // row the run has listed.
 type gcVariantStore interface {
 	AllVariants(ctx context.Context) ([]manifest.VariantRow, error)
-	UpdateVariantSidecarPath(ctx context.Context, sourcePath, variantID, newSidecarPath string) error
+	UpdateVariantSidecarPath(ctx context.Context, sourcePath, variantID, recorded, newSidecarPath string) error
 	DeleteVariantIfUnchanged(ctx context.Context, v manifest.VariantRow) error
 }
 
@@ -1946,9 +1953,9 @@ func runGC(ctx context.Context, stdout, stderr io.Writer, store gcVariantStore, 
 	if code := gcRefuseUnavailableVariantsDir(stderr, outputDir, len(allRows), opts.allowMassDelete); code != 0 {
 		return code
 	}
-	// The known set carries BOTH spellings of every row — the recorded
-	// sidecar_path and its canonical path under outputDir — case-folded
-	// and cleaned (integrity.KnownSidecarSet, shared with the background
+	// The known set carries every path a row's file may have — the recorded
+	// sidecar_path, its canonical and its previous one under outputDir —
+	// folded and cleaned (integrity.KnownSidecarSet, shared with the background
 	// orphan sweep). The fold is so the forward sweep can't delete a live
 	// sidecar over a casing delta between the DB path and the on-disk
 	// WalkDir path on a case-insensitive FS (Windows / macOS; mirrors

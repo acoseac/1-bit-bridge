@@ -259,7 +259,7 @@ func moveOneVariant(ctx context.Context, store *manifest.Store, v manifest.Varia
 	if err != nil {
 		if os.IsNotExist(err) {
 			if _, derr := os.Stat(newPath); derr == nil {
-				return store.UpdateVariantSidecarPath(ctx, v.SourcePath, v.VariantID, newPath)
+				return store.UpdateVariantSidecarPath(ctx, v.SourcePath, v.VariantID, v.SidecarPath, newPath)
 			}
 			return errors.New("source sidecar missing on disk")
 		}
@@ -298,7 +298,7 @@ func moveOneVariant(ctx context.Context, store *manifest.Store, v manifest.Varia
 	if moveBeforeRowUpdate != nil {
 		moveBeforeRowUpdate()
 	}
-	if err := store.UpdateVariantSidecarPath(ctx, v.SourcePath, v.VariantID, newPath); err != nil {
+	if err := store.UpdateVariantSidecarPath(ctx, v.SourcePath, v.VariantID, v.SidecarPath, newPath); err != nil {
 		return err
 	}
 	if !removeSource {
