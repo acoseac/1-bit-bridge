@@ -165,8 +165,8 @@ func TestNowIsKeyedOnTheViewsName(t *testing.T) {
 // the shell drops it, the window's; main's bottom inset and the menu's and
 // the queue's offset replaced by plain values of /now's own, no rule of /now
 // reading the bar's height (--np-bar-h, --player-bottom-inset), which the bar
-// itself sets; More and the opener not drawn there, nor the seek up to 768px;
-// and no floor a coarse pointer's control takes lowered.
+// itself sets; More, the opener and the button beside it not drawn there, nor
+// the seek up to 768px; and no floor a coarse pointer's control takes lowered.
 func TestNowLaysTheBarOutInTheContentWell(t *testing.T) {
 	now := nowRulesOf(stylesheetRules(t, "static/player.css"))
 	bar := `body:has(` + nowKey + `) .npbar`
@@ -210,7 +210,7 @@ func TestNowLaysTheBarOutInTheContentWell(t *testing.T) {
 	}
 	hidden := map[string]bool{}
 	for _, r := range now {
-		for _, s := range []string{".np-more", ".np-open"} {
+		for _, s := range []string{".np-more", ".np-open", ".np-expand"} {
 			if r.query == "" && strings.HasPrefix(r.sel, body+" ") && strings.Contains(r.sel, s) && r.declares("display", "none") {
 				hidden[s] = true
 			}
@@ -219,17 +219,22 @@ func TestNowLaysTheBarOutInTheContentWell(t *testing.T) {
 			!strings.Contains(r.query, "min-width: 769px") {
 			t.Errorf("%q (in %q) draws the seek on /now up to 768px, where it lands only at its change", r.sel, r.query)
 		}
-		if regexp.MustCompile(`np-btn|np-open|np-seek|np-vol|np-pick|np-queue-title|np-queue-remove|crumb-link|np-title`).MatchString(r.sel) {
+		for _, s := range topLevelSelectors(r.sel) {
+			// A button's glyph, and the ring drawn in the glyph's place, are no target.
+			if strings.HasSuffix(s, " .np-ico") || strings.HasSuffix(s, " .np-btn-busy::after") ||
+				!regexp.MustCompile(`np-btn|np-open|np-expand|np-seek|np-vol|np-pick|np-queue-title|np-queue-remove|crumb-link|np-title`).MatchString(s) {
+				continue
+			}
 			for _, p := range []string{"min-width", "min-height", "width", "height"} {
 				if m := regexp.MustCompile(`^(\d+(?:\.\d+)?)px$`).FindStringSubmatch(r.declValue(p)); m != nil {
 					if px, _ := strconv.ParseFloat(m[1], 64); px < 44 {
-						t.Errorf("%q (in %q) sets %s %spx, under a finger's 44px", r.sel, r.query, p, m[1])
+						t.Errorf("%q (in %q) sets %s %spx, under a finger's 44px", s, r.query, p, m[1])
 					}
 				}
 			}
 		}
 	}
-	for _, s := range []string{".np-more", ".np-open"} {
+	for _, s := range []string{".np-more", ".np-open", ".np-expand"} {
 		if !hidden[s] {
 			t.Errorf("/now draws %s, which the page does not draw", s)
 		}
@@ -271,11 +276,11 @@ func TestWhatStandsBesideTheSidebarFlipsWithTheShell(t *testing.T) {
 
 // TestTheBarsOpenerTakesAFingersSquare replaces the docked bar's title link
 // square (CON025): the opener, a player link to /now, is positioned in the
-// words' block (.np-now) over the cover alone, 48px, where a fine pointer
-// keeps the three zones, and over the cover and the words wherever the bar is
-// one row (up to 768px, and a finger's from 769px), the words' block
-// a finger's 44px tall and grown to its column; on /now, where the opener is
-// not drawn, the title is the album's link and its block takes the square.
+// words' block (.np-now) over the cover alone, 48px, in the three zones, and
+// over the cover and the words wherever the bar is one row (barRowQuery), the
+// words' block a finger's 44px tall and grown to its column up to 640px and
+// wherever a pointer is coarse; on /now, where the opener is not drawn, the
+// title is the album's link and its block takes the square.
 func TestTheBarsOpenerTakesAFingersSquare(t *testing.T) {
 	rules := stylesheetRules(t, "static/player.css")
 	top := func(sel, prop, value string) bool {
@@ -294,7 +299,7 @@ func TestTheBarsOpenerTakesAFingersSquare(t *testing.T) {
 			t.Errorf("%s does not set %s: %s, so the opener is not over the cover alone in the three zones", w[0], w[1], w[2])
 		}
 	}
-	if !anyRule(mediaRulesOf(t, "static/player.css", "(max-width: 768px), (any-pointer: coarse) and (min-width: 769px)"), ".np-open", "inset", "0") {
+	if !anyRule(mediaRulesOf(t, "static/player.css", barRowQuery), ".np-open", "inset", "0") {
 		t.Error("where the bar is one row the opener does not cover the cover and the words (inset: 0)")
 	}
 	for _, q := range []string{"(max-width: 640px)", "(any-pointer: coarse)"} {
@@ -316,46 +321,38 @@ func TestTheBarsOpenerTakesAFingersSquare(t *testing.T) {
 	}
 }
 
-// TestTheOpenerCoversTheWordsWhereTheBarIsOneRow (CON025): the opener covers
-// the words (inset: 0) under the query nowplaying.js's row reads (refs.row):
-// the bar's two one-row layouts, up to 768px and a finger's from 769px, each
-// heading an @media block, so a finger's 768.5px window, which neither holds,
-// keeps the three zones, where (any-pointer: coarse) gives the title's album
-// link a finger's square (the words' block positioned, the link's ::after over
-// it). Until then both read (any-pointer: coarse), which held there.
+// TestTheOpenerCoversTheWordsWhereTheBarIsOneRow (CON025, B1995): the opener
+// covers the words (inset: 0) under one query, the query nowplaying.js's row
+// reads (refs.row) and the query of the block that lays the one row out, so
+// the title is its album's link in the three zones and words alone in the one
+// row, for a mouse in a narrow window as for a finger. That query begins right
+// where the phone's layout ends: a window zoomed to 768.5px, which neither the
+// phone's block nor one from 769px held, is one row for every pointer, where
+// it kept three zones its buttons do not fit.
 func TestTheOpenerCoversTheWordsWhereTheBarIsOneRow(t *testing.T) {
-	rules := stylesheetRules(t, "static/player.css")
-	query, heads := "", map[string]bool{}
-	var coarse []touchRule
-	for _, r := range rules {
-		heads[r.query] = true
+	var at []string
+	for _, r := range stylesheetRules(t, "static/player.css") {
 		if r.selects(".np-open") && r.declares("inset", "0") {
-			query = r.query
-		}
-		if r.query == "(any-pointer: coarse)" {
-			coarse = append(coarse, r.touchRule)
+			at = append(at, r.query)
 		}
 	}
 	row := regexp.MustCompile(`refs\.row = [^;]*matchMedia\("([^"]*)"\)`).FindStringSubmatch(stripJSComments(readFile(t, "static/player/nowplaying.js")))
-	if row == nil || row[1] != query {
-		t.Fatalf("player.css's opener covers the words under %q, and nowplaying.js's row reads %q", query, row)
+	if row == nil || row[1] != barRowQuery || !slices.Equal(at, []string{barRowQuery}) {
+		t.Fatalf("player.css's opener covers the words under %q, and nowplaying.js's row reads %q: both are %q alone", at, row, barRowQuery)
 	}
-	want := []string{"(max-width: 768px)", "(any-pointer: coarse) and (min-width: 769px)"}
-	parts := strings.Split(query, ",")
-	if len(parts) != len(want) {
-		t.Errorf("the opener's query %q has %d parts, not the two layouts in which the bar is one row %q", query, len(parts), want)
+	if areas, rows := barAreas(mediaRulesOf(t, "static/player.css", barRowQuery)); len(rows) == 0 || rows[0] != "now ctl extra" {
+		t.Errorf("the block of the opener's query lays the bar out in %q, not in one row of its controls", areas)
 	}
-	for i, p := range parts {
-		if p = strings.TrimSpace(p); i >= len(want) || p != want[i] {
-			t.Errorf("the opener's query has the part %q where the bar is one row only under %q", p, want)
-		} else if !heads[p] {
-			t.Errorf("the opener's part %q heads no @media block of player.css: no layout of one row holds there", p)
-		}
-	}
-	for _, w := range [][3]string{{".np-meta", "position", "relative"}, {".np-title a::after", "content", `""`},
-		{".np-title a::after", "position", "absolute"}, {".np-title a::after", "inset", "0"}} {
-		if !anyRule(coarse, w[0], w[1], w[2]) {
-			t.Errorf("(any-pointer: coarse): %s does not set %s: %s, so the title's album link in the three zones is no finger's square", w[0], w[1], w[2])
+	for _, w := range []struct {
+		w      float64
+		coarse bool
+		row    bool
+	}{
+		{768, false, true}, {768.5, false, true}, {769, false, true}, {1219, false, true}, {1219.5, false, false}, {1220, false, false},
+		{768, true, true}, {768.5, true, true}, {769, true, true}, {1219.5, true, true}, {1920, true, true},
+	} {
+		if got := (barWindow{w: w.w, h: 900, coarse: w.coarse}).holds(t, barRowQuery); got != w.row {
+			t.Errorf("at %gpx (a coarse pointer %t) the bar is one row: %t, want %t", w.w, w.coarse, got, w.row)
 		}
 	}
 }

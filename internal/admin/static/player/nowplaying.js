@@ -27,14 +27,15 @@
 // offers its player the bar stays, as an empty strip, with nothing chosen,
 // so the bridge's player can be picked before any track is (§7.1).
 //
-// Wherever a finger may be (up to 768px, and from 769px under a coarse
-// pointer) the bar is one row of its controls (CON025), and More, the last of
-// its extras, lays its own nodes out again in rows to reach the rest: no
-// second set of controls, and More calls neither audio.js nor output.js. Its
-// opener, a player link, opens Now Playing (/now), whose page lays these same
-// nodes out as itself.
+// Where its three zones do not fit (up to 1219px, B1995, and under a coarse
+// pointer at every width) the bar is one row of its controls (CON025), and
+// More, the last of its extras, lays its own nodes out again in rows to reach
+// the rest: no second set of controls, and More calls neither audio.js nor
+// output.js. Its opener, a player link over the cover, opens Now Playing
+// (/now), whose page lays these same nodes out as itself, and a button in the
+// extras, the same link, shows that there is such a page (B1995).
 
-import { el, clear, link, setDisabled } from "./ui.js";
+import { el, clear, link, setDisabled, spriteIcon } from "./ui.js";
 import { coverURL } from "./api.js";
 import { duration, formatChip, signalChip } from "./format.js";
 import * as audio from "./audio.js";
@@ -66,11 +67,11 @@ export function mount() {
   bar = el("div", { class: "npbar", attrs: { id: "nowplaying", role: "region", "aria-label": "Now playing" } });
   bar.hidden = true;
 
-  // A non-interactive progress line pinned to the bar's top edge, up to
-  // 768px, where the seek is hidden and the elapsed and total times stand
-  // beside it, read-only (B1021): the seek lands only at its change, which
-  // WebKit fires after no touch. It shows where the track is, never a seek's
-  // preview (setRail).
+  // A non-interactive progress line, drawn where the folded bar has no seek
+  // (player.css): up to 768px, the elapsed and total times beside it,
+  // read-only (B1021), and under a finger past that, on the bar's top edge.
+  // The seek lands only at its change, which WebKit fires after no touch. The
+  // line shows where the track is, never a seek's preview (setRail).
   refs.rail = el("div", { class: "np-rail", attrs: { "aria-hidden": "true" } });
 
   refs.art = el("div", { class: "np-art" });
@@ -80,17 +81,23 @@ export function mount() {
   // for the track.
   refs.open = link("/now", { class: "np-open", attrs: { "aria-label": "Now playing" } });
   refs.open.hidden = true;
+  // The button that shows it (B1995): the same link, in the extras, drawn and
+  // hidden with the opener, since nothing said that the cover opens a page.
+  refs.expand = link("/now", { class: "np-btn np-btn-sm np-expand", attrs: { "aria-label": "Open Now Playing", title: "Open Now Playing" } },
+    spriteIcon("expand", "np-ico"));
+  refs.expand.hidden = true;
   // Where the opener covers the words the title is its words alone, never a
   // second link under it nor read twice; elsewhere, and on /now, its album's
-  // (paintTitle).
-  // player.css's opener query: the bar's two one-row layouts, never a finger's 768.5px window.
-  refs.row = typeof window.matchMedia === "function" ? window.matchMedia("(max-width: 768px), (any-pointer: coarse) and (min-width: 769px)") : null;
+  // (paintTitle). The bar is one row there: player.css's query, the same string.
+  refs.row = typeof window.matchMedia === "function" ? window.matchMedia("(max-width: 1219px), (any-pointer: coarse)") : null;
   // Each condition player.css hides a control of the bar's or Now Playing's
   // by: a change of any keeps the focus on what the bar shows. The row's own
   // query cannot stand for them: a phone turned from 844px to 390px under a
-  // finger matches it throughout, while 768px folds its Queue (CON025); and a
-  // window zoomed between 768px and 769px matches neither width's rules.
-  if (refs.row) for (const q of ["(max-width: 768px)", "(min-width: 769px)", "(max-width: 640px)", "(any-pointer: coarse)", "(hover: hover)"]) {
+  // finger matches it throughout, while 768px folds its Queue (CON025). The
+  // last two are for the button that opens Now Playing: where the row holds
+  // it, and where More's rows do not (B1995).
+  if (refs.row) for (const q of ["(max-width: 768px)", "(max-width: 1219px)", "(max-width: 1309px)", "(max-width: 640px)", "(any-pointer: coarse)", "(hover: hover)",
+    "(min-width: 641px) and (max-width: 768px), (min-width: 820px) and (max-width: 1023px), (min-width: 1080px)", "(min-width: 720px) and (max-height: 500px)"]) {
     window.matchMedia(q).addEventListener?.("change", () => keepFocus(render));
   }
   refs.title = el("span", { class: "np-title" });
@@ -212,13 +219,14 @@ export function mount() {
 
   buildOutputMenu();
 
-  // More (CON025): where the bar is one row (up to 768px, and from 769px
-  // under a coarse pointer, player.css's layouts), what that row has no room
-  // for is reached by laying the bar's own nodes out again, in rows, never by
-  // a second set of controls; it asks neither the console nor this browser
-  // anything. The layouts that hold every control (the three zones a mouse
-  // keeps from 769px) and the empty strip do not draw it.
-  refs.more = iconButton("More controls", "more", () => setMore(!bar.classList.contains("npbar-more")), "small");
+  // More (CON025): where the bar is one row (refs.row), what that row has no
+  // room for is reached by laying the bar's own nodes out again, in rows,
+  // never by a second set of controls; it asks neither the console nor this
+  // browser anything. The three zones, which hold every button, and the empty
+  // strip do not draw it. A browser may focus no button a click presses, so the
+  // focus can stand on what this hides (B1995): a short window's rows leave out
+  // the button that opens Now Playing.
+  refs.more = iconButton("More controls", "more", () => keepFocus(() => setMore(!bar.classList.contains("npbar-more"))), "small");
   refs.more.classList.add("np-more");
   refs.more.setAttribute("aria-expanded", "false");
   refs.more.setAttribute("aria-controls", "nowplaying");
@@ -232,7 +240,7 @@ export function mount() {
     el("div", { class: "np-center" },
       el("div", { class: "np-transport" }, refs.shuffle, refs.prev, refs.play, refs.next, refs.stop, refs.repeat),
       el("div", { class: "np-scrub" }, refs.elapsed, refs.seek, refs.total)),
-    el("div", { class: "np-extra" }, refs.chip, refs.queueBtn, refs.output, refs.mute, refs.volume, refs.more),
+    el("div", { class: "np-extra" }, refs.chip, refs.expand, refs.queueBtn, refs.output, refs.mute, refs.volume, refs.more),
   );
   // The menu and the queue panel are the bar's siblings: the bar clips its
   // children.
@@ -295,15 +303,16 @@ function dock() {
  * it stays open, to the same action of the same entry, else the panel itself
  * (focusPanel); elsewhere to a control the bar shows and takes (never a
  * disabled one): the closed panel's own button, else the opener where the
- * title was, else More, which holds what the row folds, else Play, else
- * Output, and on a player page, where the bar shows none (hidden whole), the
- * page's heading. The focus of a control an output's switch disables is left
- * to setDisabled, which gives it back as the switch ends; a focus elsewhere,
- * on a node still shown and live, or taken by something else meanwhile stays.
- * A focus nowhere is a standing claim's (setDisabled's data-refocus, which a
- * landing ends): its control live again takes it, one a switch still disables
- * keeps it, and any other is handed on, the claim cleared even where nothing
- * takes it (an operator page has no heading).
+ * title was, or the button that opens the same page (B1995), else More, which
+ * holds what the row folds, else Play, else Output, and on a player page,
+ * where the bar shows none (hidden whole), the page's heading. The focus of a
+ * control an output's switch disables is left to setDisabled, which gives it
+ * back as the switch ends; a focus elsewhere, on a node still shown and live,
+ * or taken by something else meanwhile stays. A focus nowhere is a standing
+ * claim's (setDisabled's data-refocus, which a landing ends): its control live
+ * again takes it, one a switch still disables keeps it, and any other is
+ * handed on, the claim cleared even where nothing takes it (an operator page
+ * has no heading).
  */
 function keepFocus(change) {
   const had = document.activeElement === document.body ? document.querySelector("[data-refocus]") : document.activeElement;
@@ -314,7 +323,7 @@ function keepFocus(change) {
   if (now !== had && shown(had) && !had.disabled) return had.focus();
   if (shown(had) && (!had.disabled || switching(out()?.view()))) return;
   if (from === refs.panel && !refs.panel.hidden) return focusPanel(had);
-  const to = [from === refs.panel && refs.queueBtn, from === refs.menu && refs.output, from === refs.title && refs.open, refs.more, refs.play, refs.output]
+  const to = [had === refs.expand && refs.open, from === refs.panel && refs.queueBtn, from === refs.menu && refs.output, from === refs.title && refs.open, refs.more, refs.play, refs.output]
     .find((n) => n && shown(n) && !n.disabled);
   delete had.dataset.refocus;
   (to || document.getElementById("player-title"))?.focus();
@@ -617,11 +626,11 @@ function setProgress(frac) {
 
 /**
  * The rail's played fill: where the track is, at every tick, never a seek's
- * preview (B1021). The rail shows only up to 768px, where the seek is
- * hidden, and a preview the seek began in a wider window (an input with no
- * change after it, which a resize to a phone's width can leave) holds the
- * scrubber until a change: a rail painted with the scrubber stood still
- * with it while the track played.
+ * preview (B1021). The rail shows only where the folded bar has no seek, and
+ * a preview the seek began in another layout (an input with no change after
+ * it, which a resize to a phone's width can leave) holds the scrubber until a
+ * change: a rail painted with the scrubber stood still with it while the
+ * track played.
  */
 function setRail(frac) {
   refs.rail.style.setProperty("--np-progress", `${Math.max(0, Math.min(1, frac || 0)) * 100}%`);
@@ -700,6 +709,8 @@ function tickBridge(o) {
 
 function render() {
   if (!bar) return;
+  // The three zones draw no More: what it laid out folds with the row (B1995).
+  if (refs.row && !refs.row.matches) setMore(false);
   const o = out()?.view() || null;
   if (bridgeChosen(o)) renderBridge(o);
   else renderBrowser(audio.snapshot(), o);
@@ -715,7 +726,7 @@ function renderBrowser(s, o) {
   const strip = !s.track && !!o?.offered;
   bar.hidden = !s.track && !strip;
   bar.classList.toggle("npbar-empty", !s.track);
-  refs.open.hidden = !s.track;
+  refs.open.hidden = refs.expand.hidden = !s.track;
   // With no track there is nothing more to lay out (CON025): the strip and a
   // hidden bar are folded.
   if (!s.track) setMore(false);
@@ -772,7 +783,7 @@ function renderBrowser(s, o) {
 function renderBridge(o) {
   bar.dataset.output = "bridge";
   bar.hidden = false;
-  refs.open.hidden = false;
+  refs.open.hidden = refs.expand.hidden = false;
   document.body.classList.add("has-player-bar");
   showBridgeControls(true);
   const st = o.state;
