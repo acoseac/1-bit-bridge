@@ -435,14 +435,15 @@ libraryName: "My Music Library"
 #   it too, and costs no rollback. README, "Preparing uploads on another disk",
 #   has the rest.
 #   libraryLimitFile is for whoever runs the bridge for somebody else. It names
-#   a file that holds one whole number, the bytes the library may hold, trash
-#   included. An upload that would take the library over it is refused, before
-#   anything is sent and again before anything is added, and what was sent is
-#   kept. The bridge reads the number anew for each upload: to change it, write
-#   a new file and rename it over the old one. While the file is missing or
-#   holds anything else, uploads wait. Read at start-up and refused by an older
-#   release as stagingDir is; BRIDGE_UPLOAD_LIBRARY_LIMIT_FILE sets it too.
-#   README, "Limiting the size of a library you host", has the rest.
+#   a file outside the library's folders, where no upload can replace it, that
+#   holds one whole number: the bytes the library may hold, trash included. An
+#   upload that would take the library over it is refused, before anything is
+#   sent and again before anything is added, and what was sent is kept. The
+#   bridge reads the number anew for each upload: to change it, write a new file
+#   and rename it over the old one. While the file is missing or holds anything
+#   else, uploads wait. Read at start-up and refused by an older release as
+#   stagingDir is; BRIDGE_UPLOAD_LIBRARY_LIMIT_FILE sets it too. README,
+#   "Limiting the size of a library you host", has the rest.
 # upload:
 #   stagingDir: "/srv/bridge-uploads"
 #   libraryLimitFile: "/srv/bridge/library-limit"

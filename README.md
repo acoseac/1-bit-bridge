@@ -158,7 +158,7 @@ The library's disk then gets each file once, at the end of the upload. The bridg
 
 ## Limiting the size of a library you host
 
-If you run a bridge for somebody else, you can set how many bytes their library may hold. Write the number into a file, name that file in `bridge.yaml`, or in the `BRIDGE_UPLOAD_LIBRARY_LIMIT_FILE` variable, and restart the bridge:
+If you run a bridge for somebody else, you can set how many bytes their library may hold. Write the number into a file outside the library's folders, where no upload can replace it, name that file in `bridge.yaml`, or in the `BRIDGE_UPLOAD_LIBRARY_LIMIT_FILE` variable, and restart the bridge:
 
 ```yaml
 upload:

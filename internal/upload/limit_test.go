@@ -422,6 +422,11 @@ func TestTheVolumesOwnFoldersAreNotTheLibrarys(t *testing.T) {
 			chmodOrSkip(t, filepath.Join(r.roots[0], own), 0)
 			wantFull(t, "one byte too many", r.create("02.flac", 7001), 7000, 7001)
 			wantTaken(t, "what fits exactly", r.create("02.flac", 7000))
+
+			link := filepath.Join(t.TempDir(), "library")
+			linkOrSkip(t, r.roots[0], link)
+			r.roots = []string{link}
+			wantFull(t, "one byte too many for a root that is a link", r.create("02.flac", 7001), 7000, 7001)
 		})
 	}
 	for _, shut := range []string{"Album/lost+found", ".bridge-trash", "#recycle"} {

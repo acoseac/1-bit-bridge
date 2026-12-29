@@ -231,7 +231,7 @@ func (m *Manager) countLibrary(roots []string) (int64, error) {
 				switch {
 				case err != nil && path != top && errors.Is(err, fs.ErrNotExist):
 					return nil // gone since its folder was read
-				case errors.Is(err, fs.ErrPermission) && d != nil && d.IsDir() && filepath.Dir(path) == top && volumesOwn(d.Name()):
+				case errors.Is(err, fs.ErrPermission) && d != nil && d.IsDir() && filepath.Dir(path) == root && volumesOwn(d.Name()):
 					return fs.SkipDir
 				case err != nil:
 					return err
