@@ -848,26 +848,30 @@ func TestAFailedSearchIsNoAnswer(t *testing.T) {
 
 // TestASearchWithAListMissingIsNoAnswer: a tag with two credits is searched for whole, then
 // by its first. Where one of the two answers has no list, nobody can say that MusicBrainz
-// does not know her, unless the other answer names her.
+// does not know her, or that it refuses her name, unless the other answer names her. The
+// alto beside her has an answer each time, so a refusal alone would settle its row.
 func TestASearchWithAListMissingIsNoAnswer(t *testing.T) {
-	const both = soprano + "; " + tenor
-	noList := answerWith(http.StatusOK, `{}`)
+	const both, alto = soprano + "; " + tenor, "Silent Alto"
+	type answers = map[string]http.HandlerFunc
+	noList, refuses := answerWith(http.StatusOK, `{}`), answerWith(http.StatusBadRequest, "")
 	for _, tc := range []struct {
-		name, missing string // missing is the search that is answered without a list
-		id, want      string // hers in the other answer, and what her track then has
-		marked        bool
+		name     string
+		answers  answers // to the two searches, where not with the artists it knows
+		id, want string  // hers at MusicBrainz, and what her track then has
+		marked   bool
 	}{
-		{"the first, and the second names her", both, sopranoID, sopranoID, true},
-		{"the first, and the second names nobody", both, "", karajanID, false},
-		{"the second, and the first names nobody", soprano, "", karajanID, false},
+		{"the first, and the second names her", answers{both: noList}, sopranoID, sopranoID, true},
+		{"the first, and the second names nobody", answers{both: noList}, "", karajanID, false},
+		{"the second, and the first names nobody", answers{soprano: noList}, "", karajanID, false},
+		{"the first, and the second is refused", answers{both: noList, soprano: refuses}, "", karajanID, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newStoredIDs(t)
-			r.finished(karajanID, song(aria1, both), song(overture, "Karajan"))
-			r.mb.set(func() { r.mb.answers[tc.missing], r.mb.ids[soprano] = noList, tc.id })
+			r.finished(karajanID, song(aria1, both), song(aria2, alto), song(overture, "Karajan"))
+			r.mb.set(func() { r.mb.answers, r.mb.ids[soprano] = tc.answers, tc.id })
 			r.turn()
-			r.wantIDs(map[string]string{aria1: tc.want, overture: karajanID})
-			r.wantSearched(both, soprano)
+			r.wantIDs(map[string]string{aria1: tc.want, aria2: "", overture: karajanID})
+			r.wantSearched(both, soprano, alto)
 			r.wantPass(1, tc.marked)
 		})
 	}
