@@ -410,8 +410,8 @@ const tailscaleDay = 24 * time.Hour
 // tailscaleAnswer is what one `tailscale status` answers.
 type tailscaleAnswer func(ctx context.Context) (servertailscale.NodeInfo, error)
 
-// tailscaleMint is what one `tailscale cert` does.
-type tailscaleMint func(ctx context.Context, certPath, keyPath string) error
+// tailscaleMint is what one `tailscale cert` does when it is asked for name.
+type tailscaleMint func(ctx context.Context, name, certPath, keyPath string) error
 
 // tailscaleSays is a `tailscale status` that answers at once.
 func tailscaleSays(info servertailscale.NodeInfo, err error) tailscaleAnswer {
@@ -457,17 +457,17 @@ var (
 )
 
 // mintsAPair is a `tailscale cert` that writes a fresh pair.
-func mintsAPair(_ context.Context, certPath, keyPath string) error {
-	return servertls.Generate(certPath, keyPath, "bridge.example.ts.net")
+func mintsAPair(_ context.Context, name, certPath, keyPath string) error {
+	return servertls.Generate(certPath, keyPath, name)
 }
 
 // mintRefused is the `tailscale cert` of a tailnet without HTTPS certificates.
-func mintRefused(context.Context, string, string) error {
+func mintRefused(context.Context, string, string, string) error {
 	return servertailscale.ErrHTTPSCertsDisabled
 }
 
 // mintHangs is a `tailscale cert` that ends only when its context does.
-func mintHangs(ctx context.Context, _, _ string) error {
+func mintHangs(ctx context.Context, _, _, _ string) error {
 	<-ctx.Done()
 	return ctx.Err()
 }
@@ -486,7 +486,7 @@ type tailscaleScript struct {
 func freshPairOnDisk(t *testing.T, dataDir string) {
 	t.Helper()
 	certPath, keyPath := servertailscale.LECertPaths(dataDir)
-	if err := mintsAPair(t.Context(), certPath, keyPath); err != nil {
+	if err := mintsAPair(t.Context(), fakeNodeInfo().MagicDNSName, certPath, keyPath); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -497,10 +497,12 @@ func emptyDisk(*testing.T, string) { /* nothing to put there */ }
 // nth is a list's nth item, and its last one past the end.
 func nth[T any](items []T, n int) T { return items[min(n, len(items))-1] }
 
-// tailscaleChecks is an auto-pilot started over a script, and the instants at
-// which it asked Tailscale and minted, counted from its start.
+// tailscaleChecks is an auto-pilot started over a script, the tailscaleCLI that
+// plays the script to it, and the instants at which it asked Tailscale and
+// minted, counted from its start.
 type tailscaleChecks struct {
 	a              *tailscaleAutoPilot
+	script         tailscaleScript
 	own            *tls.Certificate // the bridge's own certificate
 	dataDir        string
 	stdout, stderr *safeBuffer
@@ -510,6 +512,18 @@ type tailscaleChecks struct {
 
 	mu            sync.Mutex
 	asked, minted []time.Duration
+	mintedFor     []string // the name each mint was asked for
+}
+
+func (c *tailscaleChecks) Detect(ctx context.Context) (servertailscale.NodeInfo, error) {
+	return nth(c.script.answers, c.note(&c.asked))(ctx)
+}
+
+func (c *tailscaleChecks) MintCert(ctx context.Context, _, name, certPath, keyPath string) error {
+	c.mu.Lock()
+	c.mintedFor = append(c.mintedFor, name)
+	c.mu.Unlock()
+	return nth(c.script.mints, c.note(&c.minted))(ctx, name, certPath, keyPath)
 }
 
 // slowLog is a stream that takes a minute for each line, as a full pipe whose
@@ -547,14 +561,8 @@ func startTailscaleChecks(t *testing.T, s tailscaleScript) *tailscaleChecks {
 		s.disk = freshPairOnDisk
 	}
 	s.disk(t, c.dataDir)
-	c.a = newTailscaleAutoPilot(c.dataDir, "127.0.0.1:7788", servertls.NewManager(c.own), scriptedCLI{
-		detect: func(ctx context.Context) (servertailscale.NodeInfo, error) {
-			return nth(s.answers, c.note(&c.asked))(ctx)
-		},
-		mint: func(ctx context.Context, certPath, keyPath string) error {
-			return nth(s.mints, c.note(&c.minted))(ctx, certPath, keyPath)
-		},
-	}, c.stdout, stderr)
+	c.script = s
+	c.a = newTailscaleAutoPilot(c.dataDir, "127.0.0.1:7788", servertls.NewManager(c.own), c, c.stdout, stderr)
 	var wg sync.WaitGroup
 	c.a.Start(ctx, &wg)
 	go func() {
@@ -828,9 +836,9 @@ func TestARemintClickAndTheTailscaleScheduleShareTheOutcome(t *testing.T) {
 	tailscaleCase(t, "a miss while a scheduled mint runs",
 		tailscaleScript{
 			answers: []tailscaleAnswer{tailscaleUp, tailscaleDown, tailscaleUp},
-			mints: []tailscaleMint{func(ctx context.Context, certPath, keyPath string) error {
+			mints: []tailscaleMint{func(ctx context.Context, name, certPath, keyPath string) error {
 				time.Sleep(20 * time.Second)
-				return mintsAPair(ctx, certPath, keyPath)
+				return mintsAPair(ctx, name, certPath, keyPath)
 			}},
 			disk: emptyDisk,
 		},

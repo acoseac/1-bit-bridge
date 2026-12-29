@@ -128,6 +128,7 @@ type tailscaleAutoPilot struct {
 	// clicks so a panic-clicker can't hammer Let's Encrypt's quotas.
 	// 30s is plenty for an LE cert mint (Tailscale serves a cached
 	// response within a couple of seconds when the node is fresh).
+	// It holds for one name: a new one clears lastMintAttempt.
 	minMintInterval time.Duration
 
 	// cancelLocal is the cancel function for the per-auto-pilot
@@ -165,6 +166,10 @@ type tailscaleAutoPilot struct {
 	// none).
 	retryWait  time.Duration
 	loggedMiss string
+	// latestName is the name in the latest complete answer, written under mu. A
+	// pass that got another name has been overtaken and changes nothing more
+	// (detectAndMint). A miss leaves it alone.
+	latestName string
 	// rearm tells the loop, in the middle of its wait, that a click changed
 	// retryWait. One token is enough: the loop reads the wait anew.
 	rearm chan struct{}
@@ -333,17 +338,20 @@ func (a *tailscaleAutoPilot) nextWait() time.Duration {
 // settled into a miss or a miss into settled, and then wakes the loop.
 //
 // line is what a miss logs ("" for nothing), suffix is empty for all but a
-// complete answer, and pair is nil unless this check read one from disk.
-// record reports whether the caller has a line to print: a miss's own, where
-// it differs from the last one logged or came from a click, or that the name
-// is back, where a row of misses with a logged line has ended. After Disable
-// it keeps nothing and answers no.
+// complete answer, and pair is nil unless this check read one from disk that is
+// valid for the name (servesName). record reports whether the caller has a line
+// to print: a miss's own, where it differs from the last one logged or came
+// from a click, or that the name is back, where a row of misses with a logged
+// line has ended. After Disable it keeps nothing and answers no.
 func (a *tailscaleAutoPilot) record(trigger string, missed bool, line, suffix string, pair *cryptotls.Certificate) (say bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.disabled.Load() {
-		return false
-	}
+	return !a.disabled.Load() && a.recordLocked(trigger, missed, line, suffix, pair)
+}
+
+// recordLocked is record for a caller that holds mu and has asked, in the same
+// step, whether its pass still counts.
+func (a *tailscaleAutoPilot) recordLocked(trigger string, missed bool, line, suffix string, pair *cryptotls.Certificate) (say bool) {
 	a.certManager.SetMagicDNSSuffix(suffix)
 	if pair != nil {
 		a.certManager.SetTailscaleCert(pair)
@@ -368,11 +376,10 @@ func (a *tailscaleAutoPilot) record(trigger string, missed bool, line, suffix st
 // mintSoon puts the first short wait back after a mint that was cut off: the
 // client of a click went away, and record had settled the answer for a day
 // before that mint began. The loop then makes one that no browser can cancel. A
-// short wait that a newer miss has set stays as it is.
+// short wait that a newer miss has set stays as it is. The caller holds mu and
+// has asked, in the same step, whether its pass still counts.
 func (a *tailscaleAutoPilot) mintSoon() {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.retryWait == 0 && !a.disabled.Load() {
+	if a.retryWait == 0 {
 		a.retryWait = tailscaleFirstRetry
 		a.wakeLoop()
 	}
@@ -384,6 +391,21 @@ func (a *tailscaleAutoPilot) wakeLoop() {
 	case a.rearm <- struct{}{}:
 	default:
 	}
+}
+
+// servesName reports whether pair can answer for name now. A Tailscale
+// certificate counts only while it can. After a rename in Tailscale the one on
+// disk, and the one in memory, still names the old address, and every client
+// refuses it at the new one.
+//
+// VerifyHostname is the check a client makes, wildcards and letter case
+// included. The end is compared with the clock, as servertls.Manager.Get does,
+// and not with the start of the pass, which a mint can leave ten minutes behind.
+// The day the certificate starts is left out on purpose: a small computer
+// without a clock of its own starts in the past, and a good pair must not be
+// thrown away for that.
+func servesName(pair *cryptotls.Certificate, name string) bool {
+	return pair != nil && pair.Leaf != nil && pair.Leaf.VerifyHostname(name) == nil && !time.Now().After(pair.Leaf.NotAfter)
 }
 
 // detectAndMint is the unified "look at the world, mint if needed,
@@ -480,17 +502,51 @@ func (a *tailscaleAutoPilot) detectAndMint(ctx context.Context, trigger string) 
 	// cert's status — that way Get() can already classify SNI without
 	// waiting on the mint. If MintCert ultimately fails, Get falls
 	// through to self-signed for that SNI (= pre-PR behaviour).
+	//
+	// Before the suffix, a certificate in memory that can't answer for this
+	// name goes. A renamed machine keeps its tailnet and so its suffix, and the
+	// old certificate would go on answering for the new name through every early
+	// return below and a mint that is refused.
+	//
+	// A name that differs from the last one is published at once, with no
+	// certificate yet. The snapshot before it would have the bridge give out the
+	// dead name for as long as the mint takes, or until the next check after a
+	// mint that was cut off. The first name of all replaces none and waits for
+	// the pass's end.
 	a.mu.Lock()
 	if a.disabled.Load() {
 		a.mu.Unlock()
 		return a.Snapshot()
 	}
+	if !servesName(a.certManager.TailscaleCert(), info.MagicDNSName) {
+		a.certManager.SetTailscaleCert(nil)
+	}
 	a.certManager.SetMagicDNSSuffix(info.TailnetSuffix)
+	if a.latestName != "" && a.latestName != info.MagicDNSName {
+		a.publish(snap)
+		a.lastMintAttempt = time.Time{}
+	}
+	a.latestName = info.MagicDNSName
 	a.mu.Unlock()
 
-	// settled records the complete answer with the pair it found on disk.
+	// A mint takes minutes, and a click or the next check may get another name
+	// meanwhile. This pass has then been overtaken and changes nothing more, as
+	// after Disable. The caller of overtaken holds a.mu, and step asks it and
+	// makes its change under one lock, so nothing can come between the two.
+	overtaken := func() bool { return a.disabled.Load() || a.latestName != info.MagicDNSName }
+	step := func(change func()) (made bool) {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if made = !overtaken(); made {
+			change()
+		}
+		return made
+	}
+	// settled records the complete answer with the usable pair it found on disk.
 	settled := func(pair *cryptotls.Certificate) {
-		if a.record(trigger, false, "", info.TailnetSuffix, pair) {
+		var isBack bool
+		step(func() { isBack = a.recordLocked(trigger, false, "", info.TailnetSuffix, pair) })
+		if isBack {
 			fmt.Fprintf(a.stdout, "tailscale (%s): %s is back\n", trigger, info.MagicDNSName)
 		}
 	}
@@ -499,12 +555,14 @@ func (a *tailscaleAutoPilot) detectAndMint(ctx context.Context, trigger string) 
 	if err := servertailscale.EnsureCertDir(a.dataDir); err != nil {
 		settled(nil)
 		snap.LastError = fmt.Sprintf("create %s/tls: %v", a.dataDir, err)
+		if !step(func() { a.publish(snap) }) {
+			return a.Snapshot()
+		}
 		fmt.Fprintf(a.stderr, tailscaleStderrFormat, trigger, snap.LastError)
-		a.publish(snap)
 		return snap
 	}
 
-	// Install the on-disk cert FIRST regardless of expiry (Qodo on
+	// Install the on-disk cert FIRST however near its end it is (Qodo on
 	// PR #102 reliability concern). Pre-fix: if the cert was within
 	// the renewal window AND a subsequent mint failed, the manager
 	// was left with no LE cert at all — magic-DNS handshakes fell
@@ -515,10 +573,18 @@ func (a *tailscaleAutoPilot) detectAndMint(ctx context.Context, trigger string) 
 	// otherwise the existing one keeps serving until the next daily
 	// check. Skip-mint short-circuit only kicks in when the cert is
 	// outside the renewal window.
+	//
+	// Only a pair that is valid for this name counts. The files keep their
+	// names through a rename (servertailscale.LECertPaths), so afterwards they
+	// hold the old name's. Such a pair, or one that has ended, is treated as
+	// none: not installed, not reported, not handed to settled, and no reason
+	// to skip the mint, which overwrites it.
 	existing, err := servertls.LoadTailscaleCertFromDisk(certPath, keyPath)
-	if err == nil && existing.Leaf != nil {
+	if err != nil || !servesName(existing, info.MagicDNSName) {
+		existing = nil
+	} else {
 		a.mu.Lock()
-		if a.disabled.Load() { // Disable() may have landed during the load
+		if overtaken() { // Disable() or another name may have landed during the load
 			a.mu.Unlock()
 			return a.Snapshot()
 		}
@@ -530,6 +596,9 @@ func (a *tailscaleAutoPilot) detectAndMint(ctx context.Context, trigger string) 
 		snap.HTTPSCertsEnabled = true
 		if time.Until(existing.Leaf.NotAfter) > servertailscale.FreshnessThreshold {
 			settled(existing)
+			if !step(func() { a.publish(snap) }) {
+				return a.Snapshot()
+			}
 			// Cert is fresh enough to skip the mint, but still
 			// warn if we're under the 30-day window (cert is in
 			// the 14d-30d zone). Tailscale's auto-renew should
@@ -544,19 +613,19 @@ func (a *tailscaleAutoPilot) detectAndMint(ctx context.Context, trigger string) 
 			if msg := warnLECertExpiringSoon(info.MagicDNSName, existing.Leaf.NotAfter, now); msg != "" {
 				fmt.Fprintf(a.stderr, tailscaleStderrFormat, trigger, msg)
 			}
-			a.publish(snap)
 			return snap
 		}
 	}
 
-	// Cert missing or within the renewal window — mint a fresh one.
+	// No usable cert, or one within the renewal window — mint a fresh one.
 	a.mu.Lock()
-	if time.Since(a.lastMintAttempt) < a.minMintInterval && trigger == "admin" {
+	if overtaken() || (time.Since(a.lastMintAttempt) < a.minMintInterval && trigger == "admin") {
 		// Operator-triggered re-clicks within the rate-limit window —
 		// silently no-op and re-publish the existing snapshot. The
 		// admin handler will see the unchanged state and render the
-		// "minting…" affordance accordingly.
-		a.mu.Unlock()
+		// "minting…" affordance accordingly. A pass that has been
+		// overtaken asks for no mint either.
+		defer a.mu.Unlock()
 		if last := a.lastSnapshot.Load(); last != nil {
 			return *last
 		}
@@ -571,7 +640,7 @@ func (a *tailscaleAutoPilot) detectAndMint(ctx context.Context, trigger string) 
 	defer cancel()
 	if err := a.cli.MintCert(mintCtx, info.BinaryPath, info.MagicDNSName, certPath, keyPath); err != nil {
 		if passCancelled(ctx) {
-			a.mintSoon()
+			step(a.mintSoon)
 			return a.Snapshot()
 		}
 		switch {
@@ -582,25 +651,34 @@ func (a *tailscaleAutoPilot) detectAndMint(ctx context.Context, trigger string) 
 		default:
 			snap.LastError = err.Error()
 		}
+		if !step(func() { a.publish(snap) }) {
+			return a.Snapshot()
+		}
 		fmt.Fprintf(a.stderr, "tailscale (%s): mint failed: %s\n", trigger, snap.LastError)
-		a.publish(snap)
 		return snap
 	}
 
+	// The minted pair answers the same question before it is installed. One for
+	// another name goes the way of one that can't be read: an error, and an older
+	// pair that is still valid keeps serving.
 	loaded, err := servertls.LoadTailscaleCertFromDisk(certPath, keyPath)
+	if err == nil && !servesName(loaded, info.MagicDNSName) {
+		err = fmt.Errorf("not valid for %s now", info.MagicDNSName)
+	}
 	if err != nil {
 		snap.LastError = fmt.Sprintf("load freshly-minted cert: %v", err)
+		if !step(func() { a.publish(snap) }) {
+			return a.Snapshot()
+		}
 		fmt.Fprintf(a.stderr, tailscaleStderrFormat, trigger, snap.LastError)
-		a.publish(snap)
 		return snap
 	}
 	a.mu.Lock()
-	if a.disabled.Load() { // Disable() may have landed during the slow MintCert
+	if overtaken() { // Disable() or another name may have landed during the slow MintCert
 		a.mu.Unlock()
 		return a.Snapshot()
 	}
 	a.certManager.SetTailscaleCert(loaded)
-	a.mu.Unlock()
 	snap.CertPresent = true
 	snap.HTTPSCertsEnabled = true
 	expiryStr := "unknown"
@@ -609,6 +687,8 @@ func (a *tailscaleAutoPilot) detectAndMint(ctx context.Context, trigger string) 
 		snap.CertNotAfter = &expiry
 		expiryStr = expiry.Format("2006-01-02")
 	}
+	a.publish(snap)
+	a.mu.Unlock()
 	fmt.Fprintf(a.stdout, "tailscale (%s): minted LE cert for %s, expires %s\n",
 		trigger, info.MagicDNSName, expiryStr)
 	// A freshly-minted LE cert should be ~90 days from expiry. If
@@ -622,7 +702,6 @@ func (a *tailscaleAutoPilot) detectAndMint(ctx context.Context, trigger string) 
 			fmt.Fprintf(a.stderr, tailscaleStderrFormat, trigger, msg)
 		}
 	}
-	a.publish(snap)
 	return snap
 }
 
@@ -631,9 +710,10 @@ func (a *tailscaleAutoPilot) detectAndMint(ctx context.Context, trigger string) 
 // the two error paths only. Three things cancel a pass and none is a
 // failure: shutdown, Disable(), and an admin client that went away
 // mid-"Re-mint now" (RefreshNow runs on the request's context). A call
-// stopped that way returns the snapshot the pass found. It logs no
-// failure, publishes no snapshot, and above all does not unload an LE
-// cert that is still valid. The Detect error branch unloads it, so a
+// stopped that way returns the latest snapshot. It logs no failure,
+// publishes nothing (a new name was published before its mint began), and
+// above all does not unload an LE cert that is still valid for the name
+// Tailscale gives. The Detect error branch unloads any, so a
 // cancelled `tailscale status` used to leave every *.ts.net client on
 // the self-signed cert until a later pass succeeded, up to a day later
 // on the renewer. Since serve now waits for this pass, its shutdown-time
