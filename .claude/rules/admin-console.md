@@ -507,32 +507,7 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   and `TestTheFingerprintChipReadsTheGateNotTheSwitch` run the shipped
   `renderJobCards` and `renderSettingsPrereqs` under node.
 - **…and a card's LIVE counters follow the gate its badge reads, never the pool's existence** (2026-09-29, backlog B113) → History-rules-admin-console.md
-- **…and a card says when its next sweep is due only while its gate is
-  open** (2026-09-29, backlog B156). Every sweeper loop runs on every
-  bridge whatever its gate says (#781), and `runSweepLoop` arms the next
-  pass from the interval alone, so with the features at their defaults the
-  analysis, fingerprint and CarPlay cards read "off" beside "Next sweep:
-  in 5h", and the smart mixes card, switched off, "Next run: in 23h" (seen
-  in a browser on a real serve), each for a pass its gate refuses:
-  `runSweepLoop`'s own dormant branch clears the time for that reason.
-  `nextSweepWhileOpen` (handlers_jobs.go) leaves a gated card's
-  `nextDueAt` out while the card's own gate is closed, read once for the
-  snapshot (the analysis, fingerprint and CarPlay `active`, the smart
-  mixes' switch), in `/api/jobs` and in the SSE `analysis` frame, which
-  paints the same analysis line; the console renders the absence as "—".
-  **The gate, never the switch**: a card switched on over a missing tool
-  is closed too, since its next pass runs only if the tool is back by
-  then, and it turns active, time and all, within a minute of that. The
-  recorder keeps the time; only the payload leaves it out. **A card added
-  with a next-run field is classified, or the build fails**:
-  `TestEveryNextRunOnTheJobsCardsIsClassified` walks the snapshot type for
-  every `next*` field and requires `nextSweepPaths` to say whether a closed
-  gate withholds it (the scanner's, the backups' and the duplicates' are
-  ungated, each with its reason).
-  `TestAJobsCardSendsItsNextSweepOnlyWhileItsGateIsOpen` moves each switch
-  apart from its gate, and `TestTheJobsCardsSayNoNextSweepWhileTheirGateIsClosed`
-  runs the shipped renderJobCards and applyAnalysisStats under node over
-  the payloads served.
+- **…and a card says when its next sweep is due only while its gate is open** (2026-09-29, backlog B156) **The gate, never the switch** **A card added with a next-run field is classified, or the build fails** → History-rules-admin-console.md
 - **A gate on a query parameter reads the PARSED predicate, never the
   parameter's presence.** The player sends `needs=all` on every default
   grid load (its default is the literal `all`, and `qs()` drops only the
