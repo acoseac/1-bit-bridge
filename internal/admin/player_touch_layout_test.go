@@ -98,25 +98,28 @@ func areasOf(rules []touchRule, sel string) (areas string, rows []string) {
 
 // TestThePhoneBarShowsItsTimesAndItsWordsButNoSeek pins B1021's items 1 and
 // 2 and CON025's one row at the source: up to 768px the scrub row is a row of
-// the bar of its own, the last, hidden by no rule there, its seek hidden (it
-// lands only at its change, which WebKit fires after no touch) and the elapsed
-// and total times at its two ends, read-only, the 2px rail standing between
-// them in that row, which no rule hides up to 768px and one hides from 769px,
-// where the seek shows (a coarse pointer's folded bar, which holds no seek
-// there, shows it on its top edge: TestTheBarIsOneRowAndItsMoreLaysOutTheRest);
-// above it the bar's controls are one row at every width
-// up to 768px (the words beside the transport and the extras), which no rule
-// up to 640px, 480px or 359px lays out in rows of its own (B1021 gave the
-// words a row over the transport up to 480px); and the bar's buttons up to
-// 640px are at least 44px square.
+// the bar of its own, the last (by the one row's block, which holds at every
+// width up there, B1995), hidden by no rule there, its seek hidden (it lands
+// only at its change, which WebKit fires after no touch) and the elapsed and
+// total times at its two ends, read-only, the 2px rail standing between them
+// in that row, drawn by the phone's block and hidden outside every block,
+// since a wider window shows the seek (a coarse pointer's folded bar, which
+// holds no seek there, draws it on its top edge:
+// TestTheBarIsOneRowAndItsMoreLaysOutTheRest); above it the bar's controls are
+// one row at every width up to 768px (the words beside the transport and the
+// extras), which no rule up to 640px, 480px or 359px lays out in rows of its
+// own (B1021 gave the words a row over the transport up to 480px); and the
+// bar's buttons are 44px square by their own rule, which no rule up to 640px
+// sizes again.
 func TestThePhoneBarShowsItsTimesAndItsWordsButNoSeek(t *testing.T) {
 	tablet := mediaRulesOf(t, "static/player.css", "(max-width: 768px)")
+	row := mediaRulesOf(t, "static/player.css", barRowQuery)
 	for _, r := range tablet {
 		if r.selects(".np-scrub") && r.declares("display", "none") {
 			t.Errorf("up to 768px a rule hides the scrub row (%s): a phone has no times", r.sel)
 		}
 	}
-	if !anyRule(tablet, ".np-scrub", "grid-area", "scrub") || !anyRule(tablet, ".np-center", "display", "contents") {
+	if !anyRule(row, ".np-scrub", "grid-area", "scrub") || !anyRule(row, ".np-center", "display", "contents") {
 		t.Error("up to 768px the scrub row is not a row of the bar of its own (.np-center's contents, .np-scrub's grid area)")
 	}
 	if !anyRule(tablet, ".np-seek", "display", "none") {
@@ -125,7 +128,7 @@ func TestThePhoneBarShowsItsTimesAndItsWordsButNoSeek(t *testing.T) {
 	if !anyRule(tablet, ".np-scrub", "justify-content", "space-between") {
 		t.Error("up to 768px the times are not at the scrub row's two ends, where the hidden seek leaves them side by side")
 	}
-	if !anyRule(tablet, ".np-rail", "grid-area", "scrub") {
+	if !anyRule(tablet, ".np-rail", "grid-area", "scrub") || !anyRule(tablet, ".np-rail", "display", "block") {
 		t.Error("up to 768px the rail does not stand in the times' row, between the two times")
 	}
 	phone := playerCSSBlocks(t, "(max-width: 640px)")
@@ -142,15 +145,20 @@ func TestThePhoneBarShowsItsTimesAndItsWordsButNoSeek(t *testing.T) {
 			}
 		}
 	}
-	if !anyRule(playerCSSBlocks(t, "(min-width: 769px)"), ".np-rail", "display", "none") {
-		t.Error("from 769px, where the seek shows, the rail is not hidden")
+	top := touchRulesOf(outsideMedia(css))
+	if !anyRule(top, ".np-rail", "display", "none") {
+		t.Error("outside the phone's block and a coarse pointer's, where the seek shows, the rail is not hidden")
 	}
 	if areas, rows := barAreas(tablet); strings.Join(rows, "|") != "now ctl extra|scrub scrub scrub" {
 		t.Errorf("up to 768px the bar is not one row of its controls over the times' row (grid-template-areas %q)", areas)
 	}
-	if !anyRule(phone, ".np-btn", "min-width", "44px") || !anyRule(phone, ".np-btn", "min-height", "44px") ||
-		!anyRule(phone, ".np-btn-sm", "min-width", "44px") || !anyRule(phone, ".np-btn-sm", "min-height", "44px") {
-		t.Error("up to 640px the bar's buttons, which its rows move, are not at least 44px square")
+	if !anyRule(top, ".np-btn", "min-width", "44px") || !anyRule(top, ".np-btn", "min-height", "44px") {
+		t.Error("the bar's buttons are not at least 44px square by their own rule")
+	}
+	for _, r := range phone {
+		if (r.selects(".np-btn") || r.selects(".np-btn-sm")) && (r.sets("min-width") || r.sets("min-height") || r.sets("width") || r.sets("height")) {
+			t.Errorf("a rule up to 640px sizes the bar's buttons (%s { %s }), whose one floor is their own rule's", r.sel, strings.TrimSpace(r.decl))
+		}
 	}
 }
 

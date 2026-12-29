@@ -329,10 +329,11 @@ function mk(tag, attrs = {}, ...children) {
 const layout = { cols: 5, rowH: 200, listTop: 400, tail: 300, pageH: 1600, pinned: 65, innerHeight: 800, barH: 112, nowBarH: 667, stacked: false, footH: 60 };
 // What player.css hides that no script here computes and a case reads: on Now
 // Playing, the shell's sections, its search field and its toolbar, and the
-// bar's More and its opener (its rule `:is(.player-nav, .player-search,
-// .player-toolbar, .np-more, .np-open) { display: none }` under the view's
-// name), so the boxes route() and the bar ask for follow the view's name.
-const NOW_HIDES = ["player-nav", "player-search", "player-toolbar", "np-more", "np-open"];
+// bar's More, its opener and the button beside it (its rule `:is(.player-nav,
+// .player-search, .player-toolbar, .np-more, .np-open, .np-expand) { display:
+// none }` under the view's name), so the boxes route() and the bar ask for
+// follow the view's name.
+const NOW_HIDES = ["player-nav", "player-search", "player-toolbar", "np-more", "np-open", "np-expand"];
 const styleHides = (n) => NOW_HIDES.some((c) => n.classList.contains(c)) && !!doc?.querySelector('#player-view[data-view="now"]');
 let sy = 0;
 let pendingScroll = false;
@@ -3109,9 +3110,17 @@ S.TestAKeyOfTheWheelShowsEveryTrackOfIt = async () => {
 //
 // The bar's opener, a player link to /now, opens the page that lays the bar
 // out as itself: its view the heading, a crumb back and, while the bar is
-// hidden, "Nothing playing". Leaving it docks the bar.
+// hidden, "Nothing playing". Leaving it docks the bar. The button in the
+// extras that shows it (np-expand, B1995) is the same link: byEach names a
+// scenario once for each, opener() the one the case follows.
 
-const opener = () => npBar()?.querySelector('a[href="/now"]') || null;
+let nowLink = ".np-open";
+const opener = () => npBar()?.querySelector(nowLink) || null;
+const byEach = (name, run) => {
+  for (const [link, sel] of [["TheOpener", ".np-open"], ["TheButton", ".np-expand"]]) {
+    S[`${name}/${link}`] = async () => { nowLink = sel; await run(); };
+  }
+};
 const barButton = (label) => npBar()?.querySelectorAll("button").find((b) => b.attrs["aria-label"] === label) || null;
 const nowView = () => doc.querySelector('#player-view[data-view="now"]');
 const crumbsShown = () => doc.getElementById("player-crumb")?.querySelectorAll("a").map((a) => [a.textContent, a.attrs.href]) || [];
@@ -3131,14 +3140,14 @@ function nowKeys() {
   }
   return out;
 }
-// hasOpener checks that the bar holds its opener, which every case follows.
+// hasOpener checks that the bar holds the link to Now Playing a case follows.
 function hasOpener() {
   const o = opener();
-  check("the bar holds its opener, a player link to Now Playing", !!o && "data-route" in o.attrs && !o.hidden, [!!o, o?.attrs, o?.hidden]);
+  check("the bar holds the link, a player link to Now Playing", !!o && o.attrs.href === "/now" && "data-route" in o.attrs && !o.hidden, [!!o, o?.attrs, o?.hidden]);
   return o;
 }
 
-S.TestTheBarsOpenerOpensNowOnAPlayerPage = async () => {
+byEach("TestTheBarsOpenerOpensNowOnAPlayerPage", async () => {
   if (!boostScript) {
     check("app.js's boost router is given", false, "no boost script");
     return;
@@ -3187,7 +3196,7 @@ S.TestTheBarsOpenerOpensNowOnAPlayerPage = async () => {
   const gos2 = H.gos.length;
   await navigate(crumb(a.title));
   check("which goes back one entry to it", same(H.gos.slice(gos2), [-1]) && albumShown(a.id), [H.gos.slice(gos2), location.pathname]);
-};
+});
 
 // playingThenStats plays the library's first album in this browser, then
 // leaves for Stats through the primary nav (the boost router's swap).
@@ -3201,7 +3210,7 @@ async function playingThenStats(o = {}) {
   return doc.getElementById("bridge-audio");
 }
 
-// opensNowFromStats follows the opener from Stats: the boost router renders
+// opensNowFromStats follows the link from Stats: the boost router renders
 // Now Playing with one entry, this browser's element (where given) playing on
 // uncalled, nothing sent, the crumb Albums (an operator page is never a
 // crumb), and Back returns to Stats in one step.
@@ -3226,17 +3235,17 @@ async function opensNowFromStats(el) {
     [location.pathname, mainHeading()]);
 }
 
-S["TestTheBarsOpenerOpensNowFromAnOperatorPage/ThisBrowser"] = async () => {
+byEach("TestTheBarsOpenerOpensNowFromAnOperatorPage/ThisBrowser", async () => {
   if (!boostScript) return check("app.js's boost router is given", false, "no boost script");
   await opensNowFromStats(await playingThenStats());
-};
+});
 
-S["TestTheBarsOpenerOpensNowFromAnOperatorPage/ThisBrowserTheRouterListeningFirst"] = async () => {
+byEach("TestTheBarsOpenerOpensNowFromAnOperatorPage/ThisBrowserTheRouterListeningFirst", async () => {
   if (!boostScript) return check("app.js's boost router is given", false, "no boost script");
   await opensNowFromStats(await playingThenStats({ routerFirst: true }));
-};
+});
 
-S["TestTheBarsOpenerOpensNowFromAnOperatorPage/TheBridgesPlayer"] = async () => {
+byEach("TestTheBarsOpenerOpensNowFromAnOperatorPage/TheBridgesPlayer", async () => {
   if (!boostScript) return check("app.js's boost router is given", false, "no boost script");
   const id = hex(1);
   bridgeNow = bridgeState(id);
@@ -3246,9 +3255,9 @@ S["TestTheBarsOpenerOpensNowFromAnOperatorPage/TheBridgesPlayer"] = async () => 
   win.dispatchEvent({ type: "bridge:player", detail: { data: JSON.stringify(bridgeNow.now), serial: 1 } });
   await settle();
   await opensNowFromStats(null);
-};
+});
 
-S["TestTheBarsOpenerOpensNowFromAnOperatorPage/TheBoostRouterOff"] = async () => {
+byEach("TestTheBarsOpenerOpensNowFromAnOperatorPage/TheBoostRouterOff", async () => {
   if (boostScript) return check("no boost router is given: boost is off", false, boostScript);
   const id = hex(1);
   store.set("bridge-player-queue", JSON.stringify({ queue: barRows({ id, title: "A Album 0000" }), index: 0, shuffle: false, repeat: "off", at: 0, albumArt: null }));
@@ -3260,7 +3269,32 @@ S["TestTheBarsOpenerOpensNowFromAnOperatorPage/TheBoostRouterOff"] = async () =>
   check("the click is left to the browser, which loads Now Playing, and the player pushes nothing",
     !!ev && ev.defaultPrevented === false && H.pushes === pushes && location.pathname === "/stats" && mainHeading() === "Stats",
     [ev?.defaultPrevented, H.pushes - pushes, location.pathname]);
-};
+});
+
+byEach("TestAClickWithAModifierOnALinkToNowIsTheBrowsers", async () => {
+  if (!boostScript) return check("app.js's boost router is given", false, "no boost script");
+  // This browser playing, Stats in: then Back to the album's page.
+  await playingThenStats();
+  const left = async () => {
+    const at = location.pathname;
+    const pushes = H.pushes;
+    const asked = log.length;
+    const out = [];
+    for (const key of ["metaKey", "ctrlKey", "shiftKey", "altKey"]) {
+      const ev = opener()?.fire("click", { detail: 1, [key]: true });
+      await settle();
+      out.push([key, !!ev && !ev.defaultPrevented && H.pushes === pushes && location.pathname === at && loads.length === 0 && !log.slice(asked).some((e) => e.partial)]);
+    }
+    return out;
+  };
+  const onStats = await left();
+  check("on an operator page a click with Cmd, Ctrl, Shift or Alt is the browser's: the router takes nothing", location.pathname === "/stats" && onStats.every((x) => x[1]), [location.pathname, onStats]);
+  await back();
+  const onAlbum = await left();
+  check("on a player page too: the player's navigation takes nothing", albumShown(lib.albums[0].id) && onAlbum.every((x) => x[1]), [location.pathname, onAlbum]);
+  await navigate(opener());
+  check("and the plain click after them opens Now Playing", location.pathname === "/now" && !!nowView(), location.pathname);
+});
 
 S.TestLeavingNowDocksTheBar = async () => {
   if (!boostScript) return check("app.js's boost router is given", false, "no boost script");
