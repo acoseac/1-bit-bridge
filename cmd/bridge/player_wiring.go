@@ -76,8 +76,9 @@ func playerSessionAdapter(t *updater.Tracker) func() func() {
 	}
 }
 
-// startCatalogInvalidator drains the post-scan nudge and marks the
-// player's library catalog stale.
+// startCatalogInvalidator drains the post-scan nudge, marks the player's
+// library catalog stale and passes the nudge on through `again`, for the
+// first page of Folders to be prepared anew (warmConsole).
 //
 // Invalidation is deliberately LAZY — it bumps an epoch and the next
 // reader rebuilds — so this goroutine does no work beyond the wakeup.
@@ -96,7 +97,7 @@ func playerSessionAdapter(t *updater.Tracker) func() func() {
 // Not joined to bgWriters: it writes nothing, so it has no ordering
 // relationship with Store.Close. scanCtx cancellation is its whole
 // lifecycle.
-func startCatalogInvalidator(ctx context.Context, nudge <-chan struct{}, srv *admin.Server) {
+func startCatalogInvalidator(ctx context.Context, nudge <-chan struct{}, srv *admin.Server, again chan<- struct{}) {
 	if nudge == nil || srv == nil {
 		return
 	}
@@ -115,9 +116,38 @@ func startCatalogInvalidator(ctx context.Context, nudge <-chan struct{}, srv *ad
 					return
 				}
 				srv.InvalidateLibraryCatalog()
+				// After the epoch has moved, and never waited for: one
+				// request is enough, since whoever takes it reads the
+				// library as it is by then.
+				select {
+				case again <- struct{}{}:
+				default:
+				}
 			}
 		}
 	}()
+}
+
+// warmConsole computes ahead of the first visitor what that one would
+// otherwise wait for: the library's catalog, once, and then the first page
+// of Folders, at once and again each time `again` asks.
+//
+// Serve's first scan runs beside the catalog's warm-up and ends before it
+// or after it, and its end puts a page prepared earlier out of date. So the
+// page waits for no scan, which may fail and then asks for nothing, and is
+// prepared once more after every one that ends well.
+//
+// It returns once ctx has ended. The caller joins it before Store.Close:
+// both read the store.
+func warmConsole(ctx context.Context, warm, prepare func(context.Context), again <-chan struct{}) {
+	warm(ctx)
+	for ctx.Err() == nil {
+		prepare(ctx)
+		select {
+		case <-ctx.Done():
+		case <-again:
+		}
+	}
 }
 
 // playerUPnPSourcesAdapter lists the configured upstream MediaServers

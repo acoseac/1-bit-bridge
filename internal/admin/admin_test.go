@@ -138,6 +138,8 @@ func newTestServer(t *testing.T) (*Server, *config.Config, string) {
 		// And the snapshot verifications the console's create started,
 		// which the cancel ends within backup.StopWriteBound (backlog B653).
 		srv.WaitForBackupJobs()
+		// And the folder browser's refreshes, which read the store too.
+		srv.WaitForFolderAnswers()
 	})
 	return srv, cfg, cfgPath
 }
