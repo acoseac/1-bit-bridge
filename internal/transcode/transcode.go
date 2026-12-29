@@ -656,8 +656,10 @@ func initOptimizeIDCache() {
 //     inputs distinct on disk; DO NOT move the hash computation
 //     past `sanitiseForFAT` at any new call site.
 //
-// Dirname segments are NOT sanitised — they came from the source
-// filesystem which already accepts them.
+// The folders above the file are made safe too, each on its own
+// (portableFolder). They were left as they are until 2026-12-29, because the
+// source's filesystem takes them; the drive the copies go to may not (backlog
+// B1829).
 func (j JobSpec) SidecarPath() string {
 	return VariantSidecarPath(j.OutputDir, j.SourceLibraryRel, j.VariantID())
 }
@@ -676,23 +678,44 @@ func (j JobSpec) SidecarPath() string {
 //
 // The third is what makes a moved variants tree survive: after a host
 // move the recorded `track_variants.sidecar_path` carries the old
-// prefix, and every file is exactly here under the new one — so this
-// function is how a reaper tells "relocated" from "deleted". It was
-// three hand-copied `filepath.Join(dir, Dir(rel), basename)` bodies
-// before, which agreed by luck; a layout change now cannot leave one
-// probe looking in the wrong place. Pure path arithmetic — no I/O.
+// prefix, and every file is exactly here under the new one (or at
+// PreviousVariantSidecarPath, for a copy written before) — so this function is
+// how a reaper tells "relocated" from "deleted". It was three hand-copied
+// `filepath.Join(dir, Dir(rel), basename)` bodies before, which agreed by
+// luck; a layout change now cannot leave one probe looking in the wrong place.
+// Pure path arithmetic — no I/O.
 //
 // sourceLibraryRel is the manifest path (`tracks.path`, root-basename
 // prefix included in multi-root mode), exactly as `track_variants.
 // source_path` stores it; variantID is the persisted id.
+//
+// Every folder of that path has a name any drive takes (portableFolder),
+// whatever drive outputDir is on: the function can't know, and one answer for
+// all of them is what lets a tree of copies move between drives.
 func VariantSidecarPath(outputDir, sourceLibraryRel, variantID string) string {
-	dir := filepath.Dir(sourceLibraryRel)
-	base := filepath.Base(sourceLibraryRel)
-	filename := safeVariantFilename(base, variantID)
-	if dir == "" || dir == "." {
-		return filepath.Join(outputDir, filename)
+	return sidecarPath(outputDir, sourceLibraryRel, variantID, portableFolder)
+}
+
+// PreviousVariantSidecarPath is where VariantSidecarPath put a copy until
+// 2026-12-29 (backlog B1829): the same path, each folder under the name it has
+// in the library. Nothing is written there any more. A copy that was is left
+// where it is, and a tree of copies moved to another directory still has that
+// shape, so the integrity checks look here too (integrity.LocateSidecar,
+// integrity.KnownSidecarSet).
+func PreviousVariantSidecarPath(outputDir, sourceLibraryRel, variantID string) string {
+	return sidecarPath(outputDir, sourceLibraryRel, variantID, func(name string) string { return name })
+}
+
+// sidecarPath builds the path of both layouts, which differ only in what folder
+// makes of the name of each folder above the source.
+func sidecarPath(outputDir, sourceLibraryRel, variantID string, folder func(name string) string) string {
+	parts := []string{outputDir}
+	if dir := filepath.Dir(sourceLibraryRel); dir != "." {
+		for _, name := range strings.Split(filepath.ToSlash(dir), "/") {
+			parts = append(parts, folder(name))
+		}
 	}
-	return filepath.Join(outputDir, dir, filename)
+	return filepath.Join(append(parts, safeVariantFilename(filepath.Base(sourceLibraryRel), variantID))...)
 }
 
 // VariantSidecarBasename builds the variant FLAC's basename for the
@@ -767,8 +790,7 @@ func safeVariantFilename(srcBase, variantID string) string {
 	// glyph matches. A future refactor that adds Unicode normalisation
 	// INSIDE sanitiseForFAT would re-open the collision; a regression test
 	// guards this.
-	sum := sha256.Sum256([]byte(raw))
-	sha8 := hex.EncodeToString(sum[:])[:8]
+	sha8 := nameHash(raw)
 	// Reserved budget for: "~<sha8>." + variantID + ".flac".
 	suffix := fmt.Sprintf("~%s.%s.flac", sha8, variantID)
 	budget := fsBasenameCap - len(suffix)
@@ -782,9 +804,7 @@ func safeVariantFilename(srcBase, variantID string) string {
 		// same source (violating the VariantID-suffix invariant). Hash the
 		// variantID too. In practice variantID is ~25 chars, so this
 		// branch is dead under realistic configs.
-		vsum := sha256.Sum256([]byte(variantID))
-		variantHash8 := hex.EncodeToString(vsum[:])[:8]
-		return fmt.Sprintf("v.%s.%s.flac", sha8, variantHash8)
+		return fmt.Sprintf("v.%s.%s.flac", sha8, nameHash(variantID))
 	}
 	if len(sanitized) <= budget {
 		return sanitized + suffix
@@ -804,6 +824,48 @@ func safeVariantFilename(srcBase, variantID string) string {
 	head := fsutil.TruncateUTF8AtMost(sanitized, budget-2-half)
 	tail := fsutil.TruncateUTF8FromEnd(sanitized, half)
 	return head + ".." + tail + suffix
+}
+
+// portableFolder is the name a copy's path gives a folder that is called name
+// in the library, one every drive the copies may go to takes. On Linux a FAT32
+// or exFAT drive refuses a folder with any of `: * ? " < > | \` in its name and
+// stores `R.E.M.` as `R.E.M`; FAT32 refuses a final space as well, and Windows
+// drops final dots and spaces itself.
+//
+// A name with none of that stays as it is. Any other gets `_` for each of those
+// characters (fsutil.SanitiseForFAT), loses its final dots and spaces, is cut to
+// fit 255 bytes, and ends in `~` and nameHash of the name as it was in the
+// library. That hash is what keeps `A:B`, `A?B` and `A_B` three folders, on a
+// drive that takes `A:B` and `a:b` for one name too; made from the changed name
+// it would not. A name that already ends like that is changed as well: a real
+// folder `A_B~5a33e15d` would otherwise get the copies of `A:B` beside its own.
+func portableFolder(name string) string {
+	const nameCap = 255 // ext4's limit in bytes; exFAT and NTFS count UTF-16 units, never more
+	safe := fsutil.SanitiseForFAT(name)
+	if safe == name && strings.TrimRight(name, ". ") == name && len(name) <= nameCap && !endsInNameHash(name) {
+		return name
+	}
+	hash := "~" + nameHash(name)
+	return strings.TrimRight(fsutil.TruncateUTF8AtMost(safe, nameCap-len(hash)), ". ") + hash
+}
+
+// endsInNameHash reports whether name ends in `~` and eight hex digits, as a
+// name portableFolder changed does. Capitals count: a drive that folds case
+// takes `A_B~5A33E15D` for the folder of `A:B`.
+func endsInNameHash(name string) bool {
+	i := len(name) - 9
+	if i < 0 || name[i] != '~' {
+		return false
+	}
+	_, err := hex.DecodeString(name[i+1:])
+	return err == nil
+}
+
+// nameHash is the first eight hex digits of name's SHA-256, which tell apart the
+// names this layout changes, of files and folders alike.
+func nameHash(name string) string {
+	sum := sha256.Sum256([]byte(name))
+	return hex.EncodeToString(sum[:4])
 }
 
 // The FAT-sanitize + UTF-8-truncate primitives this file used to define

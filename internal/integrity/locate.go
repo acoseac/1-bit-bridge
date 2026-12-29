@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"regexp"
+	"strings"
 
 	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 	"github.com/acoseac/1-bit-bridge/internal/manifest"
@@ -26,13 +28,14 @@ import (
 //
 // So every consumer that turns "the recorded path is missing" into a
 // deletion asks THIS file first: is the file at its canonical place under
-// the current directory, with the size the row recorded? If so the row is
+// the current directory, or at the one the layout before gave it there
+// (previousSidecarPath), with the size the row recorded? If so the row is
 // RELOCATED and the right action is to adopt the path — an UPDATE of
 // `sidecar_path`, no `indexed_at` bump, nothing on the wire — not to reap
 // the row and re-render a file that exists. The forward sweeps (the ones
 // that unlink FILES no row references) consult the same function from the
-// other side: their known set carries the canonical path beside the
-// recorded one, so a moved tree's files are never orphans.
+// other side: their known set carries both places beside the recorded one,
+// so a moved tree's files are never orphans.
 
 // SidecarVerdict classifies one track_variants row against the disk.
 type SidecarVerdict uint8
@@ -40,18 +43,20 @@ type SidecarVerdict uint8
 const (
 	// SidecarPresent — the recorded path exists. Nothing to do.
 	SidecarPresent SidecarVerdict = iota
-	// SidecarRelocated — the recorded path is gone, and the canonical
-	// path under the current variants dir holds a file of the recorded
-	// size. Adopt: rewrite sidecar_path to Canonical.
+	// SidecarRelocated — the recorded path is gone, and the canonical path
+	// under the current variants dir, or with nothing there the previous
+	// one, holds a file of the recorded size. Adopt: rewrite sidecar_path
+	// to Canonical.
 	SidecarRelocated
-	// SidecarMissing — neither the recorded nor the canonical path holds
-	// a file. The one verdict a reaper may delete on.
+	// SidecarMissing — none of the recorded, the canonical and the previous
+	// path holds a file. The one verdict a reaper may delete on.
 	SidecarMissing
-	// SidecarMismatched — the recorded path is gone and the canonical
-	// path holds a file of a DIFFERENT size: a copy still in flight, or a
-	// rendering this row never described. Keep the row untouched — the
-	// next sweep may find the copy complete, and a reap here would have
-	// the sweeper render over a file someone is still writing.
+	// SidecarMismatched — the recorded path is gone and the first of the other
+	// two with anything at it holds something else than a file of the recorded
+	// size: a copy still in flight, or a rendering this row never described.
+	// Keep the row untouched — the next sweep may find the copy complete, and
+	// a reap here would have the sweeper render over a file someone is still
+	// writing.
 	SidecarMismatched
 	// SidecarUnknown — a stat failed with something other than ENOENT
 	// (EACCES, EIO, a wedged mount). Keep the row; Err carries the cause.
@@ -75,10 +80,16 @@ func (v SidecarVerdict) String() string {
 	return fmt.Sprintf("SidecarVerdict(%d)", uint8(v))
 }
 
-// SidecarLocation is LocateSidecar's answer: the verdict, the canonical
-// path it probed (empty when there was nothing to probe — no variants
-// dir, a row with no source identity, or a recorded path that already IS
-// the canonical one), and the stat error behind SidecarUnknown.
+// SidecarLocation is LocateSidecar's answer: the verdict, the path under
+// the variants dir it is about, and the stat error behind SidecarUnknown.
+//
+// Canonical is the path the file STANDS at when the verdict is
+// SidecarRelocated, for an adopter writes it into the row: the canonical one,
+// or the previous one (previousSidecarPath). For SidecarMismatched and
+// SidecarUnknown it is the path that gave that answer, and for SidecarMissing
+// the canonical one. It is empty when the recorded path gave the answer, and
+// when there was nowhere else to look — no variants dir, a row with no source
+// identity, or a recorded path that already IS the canonical one.
 type SidecarLocation struct {
 	Verdict   SidecarVerdict
 	Canonical string
@@ -97,24 +108,51 @@ func CanonicalSidecarPath(variantsDir string, row VariantSnapshot) string {
 	return transcode.VariantSidecarPath(variantsDir, row.SourcePath, row.VariantID)
 }
 
-// LocateSidecar stats the recorded path and, on ENOENT, the canonical
-// one. Pure classification: it writes nothing, so the watcher, the CLI
-// reverse sweep and the serve-side lookup can share it and act on the
-// verdict in their own way (adopt-and-continue, adopt-and-print,
-// adopt-and-serve).
+// previousSidecarPath is where row's file is under variantsDir when it was
+// written before a copy's folders got names every drive takes
+// (transcode.PreviousVariantSidecarPath; backlog B1829). An owner can move a
+// whole tree of such copies and point the setting at it: the rows then name the
+// old directory, and the files stand in the new one in folders named as before.
 //
-// os.Stat, not Lstat, on both probes: a symlink to a missing target is
+// Empty where CanonicalSidecarPath is, and where the two are one path. Empty too
+// once the row records the present layout, whichever directory it names: the
+// song has been rendered since, or its copy moved, so a file at the previous
+// path is a leftover. Known for ever, it would never be cleaned up; looked for,
+// it would come back as the song's copy when the newer one is gone.
+func previousSidecarPath(variantsDir string, row VariantSnapshot) string {
+	canonical := CanonicalSidecarPath(variantsDir, row)
+	if canonical == "" {
+		return ""
+	}
+	previous := transcode.PreviousVariantSidecarPath(variantsDir, row.SourcePath, row.VariantID)
+	present := string(filepath.Separator) + transcode.VariantSidecarPath("", row.SourcePath, row.VariantID)
+	if previous == canonical || strings.HasSuffix(row.SidecarPath, present) {
+		return ""
+	}
+	return previous
+}
+
+// LocateSidecar stats the recorded path and, on ENOENT, the canonical one,
+// then, on ENOENT again, the previous one (previousSidecarPath). Pure
+// classification: it writes nothing, so the watcher, the CLI reverse sweep and
+// the serve-side lookup can share it and act on the verdict in their own way
+// (adopt-and-continue, adopt-and-print, adopt-and-serve).
+//
+// os.Stat, not Lstat, on every probe: a symlink to a missing target is
 // missing from the serving path's point of view, which is the point of
 // view a reaper must take (Gemini on PR #207, pinned by the CLI's
 // broken-link test). The size compare is exact — `size_bytes` is what the
 // writer stat'd after the atomic rename, and a sidecar is never modified
 // in place — so a partial copy can never be adopted.
 func LocateSidecar(variantsDir string, row VariantSnapshot) SidecarLocation {
-	return locateRecordedFile(row.SidecarPath, CanonicalSidecarPath(variantsDir, row), row.SizeBytes)
+	return locateRecordedFile(row.SidecarPath, CanonicalSidecarPath(variantsDir, row),
+		previousSidecarPath(variantsDir, row), row.SizeBytes)
 }
 
 // locateRecordedFile is the classification itself, over a recorded path,
-// the canonical path it belongs at, and the size the row claims.
+// the canonical path it belongs at, the one the layout before gave it (empty
+// for none, and for every waveform, whose layout never changed), and the size
+// the row claims.
 //
 // ONE body, because LocateSidecar and LocateWaveform make the same
 // decision about two different tables and there is no reading on which
@@ -130,13 +168,18 @@ func LocateSidecar(variantsDir string, row VariantSnapshot) SidecarLocation {
 // the ordinary "the operator deleted this one" case. Both are Missing:
 // there is nowhere else to look.
 //
-// os.Stat, not Lstat, on both probes: a symlink to a missing target is
+// The search goes on only past a path that does not exist. Whatever else is
+// found ends it: a file of another size at the canonical path is a copy in
+// flight, so the previous one is not asked for a whole file, and a stat that
+// failed otherwise has not said that nothing is there.
+//
+// os.Stat, not Lstat, on every probe: a symlink to a missing target is
 // missing from the serving path's point of view, which is the point of
 // view a reaper must take (Gemini on PR #207, pinned by the CLI's
 // broken-link test). The size compare is exact — the writer stat'd it
 // after the atomic rename, and neither a variant nor a waveform is
 // modified in place — so a partial copy can never be adopted.
-func locateRecordedFile(recorded, canonical string, wantSize int64) SidecarLocation {
+func locateRecordedFile(recorded, canonical, previous string, wantSize int64) SidecarLocation {
 	_, err := os.Stat(recorded)
 	if err == nil {
 		return SidecarLocation{Verdict: SidecarPresent}
@@ -147,17 +190,21 @@ func locateRecordedFile(recorded, canonical string, wantSize int64) SidecarLocat
 	if canonical == "" || canonical == recorded {
 		return SidecarLocation{Verdict: SidecarMissing}
 	}
-	info, err := os.Stat(canonical)
-	switch {
-	case err == nil && info.Mode().IsRegular() && info.Size() == wantSize:
-		return SidecarLocation{Verdict: SidecarRelocated, Canonical: canonical}
-	case err == nil:
-		return SidecarLocation{Verdict: SidecarMismatched, Canonical: canonical}
-	case errors.Is(err, fs.ErrNotExist):
-		return SidecarLocation{Verdict: SidecarMissing, Canonical: canonical}
-	default:
-		return SidecarLocation{Verdict: SidecarUnknown, Canonical: canonical, Err: err}
+	for _, path := range []string{canonical, previous} {
+		if path == "" || path == recorded {
+			continue
+		}
+		info, err := os.Stat(path)
+		switch {
+		case err == nil && info.Mode().IsRegular() && info.Size() == wantSize:
+			return SidecarLocation{Verdict: SidecarRelocated, Canonical: path}
+		case err == nil:
+			return SidecarLocation{Verdict: SidecarMismatched, Canonical: path}
+		case !errors.Is(err, fs.ErrNotExist):
+			return SidecarLocation{Verdict: SidecarUnknown, Canonical: path, Err: err}
+		}
 	}
+	return SidecarLocation{Verdict: SidecarMissing, Canonical: canonical}
 }
 
 // variantSidecarNameRe recognises a bridge sidecar by its basename in

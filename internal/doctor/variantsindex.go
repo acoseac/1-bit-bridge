@@ -27,9 +27,9 @@ const gcRefusesOverLibrary = "Whatever its flags, `bridge upscale --gc` refuses 
 // of those files no row references.
 //
 // The probe builds its known set the way the forward sweeps do
-// (integrity.KnownSidecarSet: recorded path ∪ canonical path), so a
-// catalog that merely MOVED reads as fully referenced here. What shows up
-// is a catalog that stopped describing its tree.
+// (integrity.KnownSidecarSet: recorded path ∪ canonical path ∪ previous
+// path), so a catalog that merely MOVED reads as fully referenced here. What
+// shows up is a catalog that stopped describing its tree.
 type VariantsIndex struct {
 	// Rows is `SELECT count(*) FROM track_variants`.
 	Rows int
