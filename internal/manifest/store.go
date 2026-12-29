@@ -3382,6 +3382,7 @@ func coerceStoredUTF8(t *Track) {
 	t.MusicBrainzAlbumID = strings.ToValidUTF8(t.MusicBrainzAlbumID, repl)
 	t.ArtworkMBID = strings.ToValidUTF8(t.ArtworkMBID, repl)
 	t.ArtistMBID = strings.ToValidUTF8(t.ArtistMBID, repl)
+	t.ArtistMBIDWithdrawn = strings.ToValidUTF8(t.ArtistMBIDWithdrawn, repl)
 	t.Codec = strings.ToValidUTF8(t.Codec, repl)
 	t.Compression = strings.ToValidUTF8(t.Compression, repl)
 	t.Composer = strings.ToValidUTF8(t.Composer, repl)
@@ -3611,6 +3612,10 @@ const markEnrichedSQL = `
 // A Track FinishedTrack gave is written only while its row is still finished,
 // too, and otherwise answers ErrTrackChanged as well (Track.readFinished).
 //
+// A row never holds an artist id and says it was withdrawn: a stamp that gives the
+// row the withdrawn id as its own again, letter case aside, clears that mention
+// (Track.ArtistMBIDWithdrawn).
+//
 // Holds `s.mu` for the SQL exec so an in-flight enrichment update never
 // races a `UpsertTrackBatch` from the scanner — both are writers and
 // the contract documented on the Store type forbids them from
@@ -3621,6 +3626,9 @@ const markEnrichedSQL = `
 func (s *Store) MarkEnriched(ctx context.Context, t *Track) error {
 	if !t.hasRowVersion {
 		return fmt.Errorf("MarkEnriched %s: %w", t.Path, errTrackNotRead)
+	}
+	if strings.EqualFold(t.ArtistMBIDWithdrawn, t.ArtistMBID) {
+		t.ArtistMBIDWithdrawn = ""
 	}
 	raw, err := marshalForStorage(t)
 	if err != nil {

@@ -132,7 +132,13 @@ type Track struct {
 	// was found. Used for artist-image endpoints (PR #9).
 	ArtistMBID string `json:"artistMBID,omitempty"`
 	// ArtistMBIDWithdrawn is the artist id this row carried until the bridge found
-	// that it is another artist's (backlog B1911b).
+	// that it is another artist's (backlog B1911b). A client that keeps one id for an
+	// artist drops it by this field: a row that only arrives without an id cannot say
+	// that the old one was wrong. The enricher's pass over the stored artist ids alone
+	// gives it a value, in the stamp that takes the id off the row. It never equals
+	// ArtistMBID (MarkEnriched), and a file read again keeps it only for the same
+	// performer (mergePostScanFields). Absent says nothing. Additive (omitempty); no
+	// ProtocolVersion bump.
 	ArtistMBIDWithdrawn string `json:"artistMBIDWithdrawn,omitempty"`
 
 	// Enriched reports whether the bridge's enrichment loop has finished

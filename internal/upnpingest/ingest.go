@@ -888,12 +888,12 @@ func fillFromContainerPath(tr *manifest.Track) {
 //     differs on every walk by construction — including it would
 //     defeat the skip entirely.
 //   - Enricher-owned fields (MusicBrainzTrackID / MusicBrainzAlbumID /
-//     ArtworkMBID / ArtistMBID): the enricher adds these to the stored
-//     row via MarkEnriched, and a fresh walk row never carries them —
-//     including them would mark every ENRICHED row as changed forever,
-//     re-running the UpsertTrack that resets enriched_at = 0: an
-//     enrich → walk → wipe → re-enrich loop (the exact churn this
-//     helper exists to stop).
+//     ArtworkMBID / ArtistMBID / ArtistMBIDWithdrawn): the enricher adds
+//     these to the stored row via MarkEnriched, and a fresh walk row never
+//     carries them — including them would mark every ENRICHED row as
+//     changed forever, re-running the UpsertTrack that resets
+//     enriched_at = 0: an enrich → walk → wipe → re-enrich loop (the
+//     exact churn this helper exists to stop).
 //
 // DiscNumber / ReplayGain* are excluded for the same reason in the
 // other direction: the walker never sets them, so any stored value

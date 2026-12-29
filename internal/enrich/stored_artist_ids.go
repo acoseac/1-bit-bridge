@@ -27,7 +27,9 @@ import (
 // A row is stamped after the answer and never queued before it. A crash or a switch in
 // between leaves it as it was, and the closed set of functions that reset enriched_at
 // stays closed. MarkEnriched moves indexed_at, so a phone gets the row with its next
-// sync, where a finished row with no artist id is a valid answer.
+// sync, where a finished row with no artist id is a valid answer. The same stamp says
+// which id the row lost (Track.ArtistMBIDWithdrawn): the app keeps one id for an artist,
+// and a row that only arrives without one cannot tell it that the old one was wrong.
 //
 // Only an answer changes a row: an id, or a list in which nobody is the performer. After a
 // search that failed the row keeps its id, and the library gets no mark, so a later pass
@@ -224,7 +226,7 @@ func (e *Enricher) correctStoredID(ctx context.Context, p *storedIDPass, row Sto
 	case strings.EqualFold(t.ArtistMBID, row.ArtistMBID):
 		p.confirmed++
 	default:
-		if err := e.stampAnswer(ctx, p, t); err != nil {
+		if err := e.stampAnswer(ctx, p, t, row.ArtistMBID); err != nil {
 			return err
 		}
 	}
@@ -272,12 +274,14 @@ func (e *Enricher) lookUpAgain(ctx context.Context, p *storedIDPass, t *manifest
 }
 
 // stampAnswer writes t, a finished row's copy that has the answer for its artist: an id
-// of the performer's own, or none where the search found nobody.
-func (e *Enricher) stampAnswer(ctx context.Context, p *storedIDPass, t *manifest.Track) error {
+// of the performer's own, or none where the search found nobody. withdrawn is the id the
+// row was listed with, which the row names as another artist's from then on.
+func (e *Enricher) stampAnswer(ctx context.Context, p *storedIDPass, t *manifest.Track, withdrawn string) error {
 	counted := &p.another
 	if t.ArtistMBID == "" {
 		counted = &p.cleared
 	}
+	t.ArtistMBIDWithdrawn = withdrawn
 	if !e.stampAdmitted(ctx) {
 		return enrichgate.ErrOff
 	}

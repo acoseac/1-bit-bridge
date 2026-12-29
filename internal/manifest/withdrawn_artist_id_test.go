@@ -3,9 +3,11 @@ package manifest
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // Track.ArtistMBIDWithdrawn, the artist id a row carried until the bridge found that it
@@ -49,6 +51,9 @@ func TestAReadOfAnUnchangedFileKeepsTheWithdrawnID(t *testing.T) {
 				"title": "Aria", "artist": "Obscure Soprano", "album": "Arias", "year": "1960"})
 			scanOnce(t, sc, "the first scan")
 			withdraw(t, store, rel, artistID)
+			if id, ok := withdrawnOf(t, store, rel); !ok || id != withdrawnID {
+				t.Fatalf("the row says that %v was withdrawn (%t) before the scan, want %s", id, ok, withdrawnID)
+			}
 			version, _, tags := rowState(t, store, rel)
 			if _, err := store.db.Exec(`UPDATE tracks SET extractor_version = 0 WHERE path = ?`, rel); err != nil {
 				t.Fatal(err)
@@ -63,6 +68,85 @@ func TestAReadOfAnUnchangedFileKeepsTheWithdrawnID(t *testing.T) {
 				t.Errorf("the row's stat is %+v (%v), want the extractor's version %d", st, err, ExtractorVersion)
 			}
 		})
+	}
+}
+
+// TestAFileReadAgainKeepsTheWithdrawnIDForItsPerformerAlone: a newer extractor reads a
+// file again whose tag changed at the same size and time, and the row is written whole
+// from what was read and what it held. The withdrawn id stays while the file names the
+// same performer. It goes once the file names another, who may be the artist it is the
+// id of.
+func TestAFileReadAgainKeepsTheWithdrawnIDForItsPerformerAlone(t *testing.T) {
+	const rel = "song.mp3"
+	for _, tc := range []struct {
+		name, title, artist string
+		kept                bool
+	}{
+		{"with another title", "Duet", "Obscure Soprano", true},
+		{"with another performer", "Aria", "Herbert Karajan", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			store, sc := newScanFixture(t, root)
+			song := filepath.Join(root, rel)
+			write := func(title, artist string) os.FileInfo {
+				t.Helper()
+				writeMinimalMP3(t, song, map[string]string{
+					"title": title, "artist": artist, "album": "Arias", "year": "1960"})
+				info, err := os.Stat(song)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return info
+			}
+			was := write("Aria", "Obscure Soprano")
+			scanOnce(t, sc, "the first scan")
+			withdraw(t, store, rel, "")
+
+			if now := write(tc.title, tc.artist); now.Size() != was.Size() {
+				t.Fatalf("the file has %d bytes now and had %d: a scan replaces the row of such a file whole", now.Size(), was.Size())
+			}
+			if err := os.Chtimes(song, was.ModTime(), was.ModTime()); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.db.Exec(`UPDATE tracks SET extractor_version = 0 WHERE path = ?`, rel); err != nil {
+				t.Fatal(err)
+			}
+			scanOnce(t, sc, "a newer extractor's scan")
+
+			if tr := readTrack(t, store, rel); tr.Title != tc.title || tr.Artist != tc.artist {
+				t.Fatalf("the row is %q by %q, want what the file says now, %q by %q", tr.Title, tr.Artist, tc.title, tc.artist)
+			}
+			if id, ok := withdrawnOf(t, store, rel); ok != tc.kept || ok && id != withdrawnID {
+				t.Errorf("the row says that %v was withdrawn (%t), want %s kept: %t", id, ok, withdrawnID, tc.kept)
+			}
+		})
+	}
+}
+
+// TestAnotherIDLeavesTheWithdrawnOne: an ordinary lookup that finds the performer's own id
+// later says nothing about the id the row lost.
+func TestAnotherIDLeavesTheWithdrawnOne(t *testing.T) {
+	const path = "K/Arias/1.flac"
+	s := openTestStore(t)
+	finishedRow(t, s, path)
+	withdraw(t, s, path, "")
+	tr := readTrack(t, s, path)
+	tr.ArtistMBID = finishedArtistID
+	if err := s.MarkEnriched(context.Background(), tr); err != nil {
+		t.Fatal(err)
+	}
+	if id, ok := withdrawnOf(t, s, path); !ok || id != withdrawnID {
+		t.Errorf("the row says that %v was withdrawn (%t), want %s", id, ok, withdrawnID)
+	}
+}
+
+// TestTheWithdrawnIDIsStoredAsUTF8, as a row's other text is.
+func TestTheWithdrawnIDIsStoredAsUTF8(t *testing.T) {
+	tr := &Track{ArtistMBIDWithdrawn: "id\xff"}
+	coerceStoredUTF8(tr)
+	if !utf8.ValidString(tr.ArtistMBIDWithdrawn) {
+		t.Errorf("the withdrawn id %q is not UTF-8", tr.ArtistMBIDWithdrawn)
 	}
 }
 
