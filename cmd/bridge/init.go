@@ -79,6 +79,15 @@ func firstInstallName() string {
 	return config.DefaultLibraryName
 }
 
+// publicAdminDefault and proxiedAdminDefault are the admin address a public
+// run writes when its flags name none (initAddresses): where the bridge ends
+// the console's TLS itself, and where a proxy does. They are variables so that
+// a test can point one at a port of its own and depend on no real 7789.
+var (
+	publicAdminDefault  = "0.0.0.0:7789"
+	proxiedAdminDefault = "127.0.0.1:7789"
+)
+
 // initAddresses is the API and admin address a run of `bridge init` writes:
 // its defaults, or the addresses its flags name. It is the one definition of
 // both. The preflight grades their ports wherever no install's config names
@@ -110,9 +119,9 @@ func firstInstallName() string {
 func initAddresses(public, proxy bool, listenFlag, adminFlag string) (listen, admin string) {
 	listen, admin = config.DefaultListenAddress, config.DefaultAdminAddress
 	if public {
-		listen, admin = ":443", "0.0.0.0:7789"
+		listen, admin = ":443", publicAdminDefault
 		if proxy {
-			admin = "127.0.0.1:7789"
+			admin = proxiedAdminDefault
 		}
 	}
 	if listenFlag != "" {
@@ -444,7 +453,8 @@ func initCmd(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// The addresses a run writes when it names a flag or changes posture
 	// (initAddresses). A rewrite that names neither, and keeps the posture,
 	// overlays the install's own once that decision is made, before the
-	// preflight grades them.
+	// preflight grades them: the API's always, the console's while the same
+	// side ends its TLS.
 	listenAddr, adminAddr := initAddresses(*publicMode, *publicProxy, *listenAddressFlag, *adminAddressFlag)
 	// --admin-lan-address is refused here, before anything is written, in
 	// words that never name its value (D6, R10): what is refused can be a
@@ -653,13 +663,19 @@ func initCmd(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 
 	// A same-posture rewrite that names neither address flag keeps the
-	// install's pair (addressesARewriteKeeps). The preflight below grades
-	// these, so a kept port is the install's, pid file and all, and one the
-	// run moves off is the only one left ungraded.
-	var listenListed, adminListed bool
-	listenAddr, adminAddr, listenListed, adminListed = addressesARewriteKeeps(
+	// install's pair, but for a public console whose TLS the run moves between
+	// the bridge and a proxy, which gets its new kind's default
+	// (addressesARewriteKeeps). The preflight below grades these, so a kept
+	// port is the install's, pid file and all, and one the run moves off is
+	// the only one left ungraded.
+	var listenListed, adminListed, adminMoved bool
+	var adminLeft string
+	listenAddr, adminAddr, listenListed, adminListed, adminMoved, adminLeft = addressesARewriteKeeps(
 		listenAddr, adminAddr, *listenAddressFlag != "", *adminAddressFlag != "",
 		*publicMode, *publicProxy, replace, prior)
+	if refuseConsoleOnTheAPIsPort(stderr, adminMoved, listenAddr, adminAddr) {
+		return 1
+	}
 	// The console's home-network address: the flag's, or the install's where
 	// the rewrite keeps its addresses and the kept value still passes its
 	// check (lanAddressARewriteKeeps, backlog B989).
@@ -697,13 +713,14 @@ func initCmd(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// A rewrite of an install whose config loads, --yes --force or an
 	// interactive yes, is certain by now, and the preflight grades only the
 	// install's ports that rewrite keeps. A same-posture rewrite that names
-	// neither address flag keeps both, so nothing is abandoned. One it moves
-	// off, because it names a flag or changes posture, is left ungraded
-	// (portsARewriteAbandons, doctor.Deps.AbandonedPorts): who holds a port
-	// the new config does not name says nothing about whether the bridge can
-	// start. Until 2026-09-28 it was graded, and a stranger on the old port,
-	// the install's bridge stopped, refused a rewrite moving off it; an
-	// interactive rewrite was refused so until 2026-09-29, when its
+	// neither address flag keeps both, so nothing is abandoned, unless it
+	// moves a public console's TLS between the bridge and a proxy. One it
+	// moves off, for that, or because it names a flag or changes posture, is
+	// left ungraded (portsARewriteAbandons, doctor.Deps.AbandonedPorts): who
+	// holds a port the new config does not name says nothing about whether the
+	// bridge can start. Until 2026-09-28 it was graded, and a stranger on the
+	// old port, the install's bridge stopped, refused a rewrite moving off it;
+	// an interactive rewrite was refused so until 2026-09-29, when its
 	// "Overwrite?" came after the preflight. The second pass below grades the
 	// ports that rewrite writes in their place. A run that keeps the config
 	// grades them all: they are the ports its bridge binds. #963 is unchanged
@@ -836,8 +853,8 @@ func initCmd(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 
 	cfg := baseConfig(roots, name, dataDir)
-	// The addresses the preflight graded: initAddresses, or the install's
-	// pair a same-posture rewrite kept over it.
+	// The addresses the preflight graded: initAddresses, or what a
+	// same-posture rewrite kept of the install's over it.
 	cfg.ListenAddress, cfg.AdminAddress = listenAddr, adminAddr
 	cfg.AdminLANAddress = lanAddr
 	if *publicMode {
@@ -890,10 +907,12 @@ func initCmd(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// deliberate — init does not rewrite the cert, so the pair on disk IS
 	// the pair. A rewrite writes the addresses decided above: the install's
 	// own when it names neither flag and the posture is unchanged, and
-	// initAddresses when it names a flag or changes posture. Until the
-	// addresses were kept, an install on :9090/:9091 was graded on those
-	// and then handed :7788/127.0.0.1:7789. Where no config loads, the
-	// preflight graded this run's ports already, and nothing here differs.
+	// initAddresses when it names a flag or changes posture; and the console's
+	// is initAddresses' too when a public run moves its TLS between the bridge
+	// and a proxy. Until the addresses were kept, an install on :9090/:9091
+	// was graded on those and then handed :7788/127.0.0.1:7789. Where no
+	// config loads, the preflight graded this run's ports already, and nothing
+	// here differs.
 	// On a rewrite the preflight left the install's ports this run moves
 	// off ungraded (doctor.Deps.AbandonedPorts), and this pass grades what
 	// it writes in their place: d carries that list, and it never names a
@@ -1022,6 +1041,7 @@ func initCmd(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if endpointsKept {
 		warnKeptEndpointsOnAMovedPort(stderr, prior.ListenAddress, cfg.ListenAddress, cfg.CustomEndpoints)
 	}
+	warnConsoleAddressMoved(stderr, adminLeft, cfg.AdminAddress)
 	warnOutputNotKept(stderr, outputNotKept)
 	if prior != nil {
 		warnEnrichNotKept(stderr, prior.Enrich)
@@ -1314,6 +1334,9 @@ func finishInit(in *bufio.Reader, nonInteractive bool, stdout, stderr io.Writer,
 			adminAddr = cfg.AdminAddress
 		}
 	}
+	// Every run that succeeds passes here once, with the config it wrote or
+	// kept (backlog B1875).
+	warnConsoleProxy(stderr, loadedCfg)
 
 	// `printAdmin` is called once per mode with per-mode copy. On
 	// Windows we also pass whether the server is expected to be live

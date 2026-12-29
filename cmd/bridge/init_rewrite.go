@@ -62,7 +62,14 @@ import (
 //     writes that flag and the posture's address for the one it does not
 //     name. A script that re-runs init --yes --force and expects :7788
 //     keeps the old port instead. printKept lists an address only when a
-//     first install of this posture would have written another.
+//     first install of this posture would have written another. A public
+//     install's adminAddress is kept only while the same side ends its
+//     console's TLS, the bridge or a proxy (backlog B1875). Where a rewrite
+//     moves that from one to the other, the console gets the address a first
+//     install of its new kind gets, and the run says so once it has saved
+//     (warnConsoleAddressMoved), or refuses before it writes anything where
+//     that address is on the port the API keeps
+//     (refuseConsoleOnTheAPIsPort).
 //   - output, the whole block, in either posture (backlog B505). It says
 //     what is beside the bridge on this box, the MPD and the player's DAC,
 //     and init asks for none of it. The player's binding names a unit by a
@@ -132,9 +139,11 @@ type priorInstallFile struct {
 	Deployment      config.DeploymentConfig `yaml:"deployment"`
 	Demo            config.DemoConfig       `yaml:"demo"`
 	// ListenAddress and AdminAddress are kept when the run names neither
-	// address flag and the posture does not change. ListenAddress also says
-	// which kept endpoint names the port a rewrite that does move the API
-	// moves it off (warnKeptEndpointsOnAMovedPort).
+	// address flag and the posture does not change, a public install's
+	// AdminAddress only while the side that ends its console's TLS does not
+	// either (addressesARewriteKeeps). ListenAddress also says which kept
+	// endpoint names the port a rewrite that does move the API moves it off
+	// (warnKeptEndpointsOnAMovedPort).
 	ListenAddress string `yaml:"listenAddress"`
 	AdminAddress  string `yaml:"adminAddress,omitempty"`
 	// AdminLANAddress is kept where the addresses are kept, while it still
@@ -655,21 +664,103 @@ const keptFromHeading = "kept from the config this run replaces:"
 // that keeps the file all leave the addresses the run already chose. An
 // address is listed only when it was kept and a first install of this
 // posture would have written another.
-func addressesARewriteKeeps(listen, admin string, listenNamed, adminNamed, public, proxy, replace bool, prior *priorInstallFile) (string, string, bool, bool) {
+//
+// A public install's console keeps its address only while the same side ends
+// its TLS, the bridge or a proxy in front of it (backlog B1875): the two kinds
+// have defaults of their own, for the reason initAddresses gives. Where a
+// rewrite moves the TLS from one side to the other, the console gets the
+// address a first install of its new kind gets, whatever port the old one was
+// on; adminMoved says so, and adminLeft is the install's own, as its file
+// spells it, which the rewrite gives up. adminLeft is empty for every other
+// run, and where the file names none, which a public install's can (a bridge
+// starts on such a file only where BRIDGE_ADMIN_ADDRESS names one). Such a
+// console gets the default of the kind the next start makes it, which the proxy
+// setting's variable can decide (consoleTLSMoves). The API's address is kept
+// either way, so the comparison is the console's alone and no part of the early
+// return.
+func addressesARewriteKeeps(listen, admin string, listenNamed, adminNamed, public, proxy, replace bool, prior *priorInstallFile) (saveListen, saveAdmin string, listenListed, adminListed, adminMoved bool, adminLeft string) {
 	if !replace || prior == nil || prior.public() != public || listenNamed || adminNamed {
-		return listen, admin, false, false
+		return listen, admin, false, false, false, ""
 	}
 	firstListen, firstAdmin := initAddresses(public, proxy, "", "")
-	listenListed, adminListed := false, false
 	if prior.ListenAddress != "" {
 		listen = prior.ListenAddress
 		listenListed = listen != firstListen
 	}
-	if prior.AdminAddress != "" {
+	if public && consoleTLSMoves(prior.Deployment.AdminTLSTerminatedByProxy, proxy) {
+		adminMoved, adminLeft = true, prior.AdminAddress
+	} else if prior.AdminAddress != "" {
 		admin = prior.AdminAddress
 		adminListed = admin != firstAdmin
+	} else if on, _ := config.AdminTLSProxyFromEnv(); public && on {
+		admin = proxiedAdminDefault
 	}
-	return listen, admin, listenListed, adminListed
+	return listen, admin, listenListed, adminListed, adminMoved, adminLeft
+}
+
+// consoleTLSMoves reports whether a rewrite of a public install moves the
+// console's TLS between the bridge and a proxy: was is the install's proxy
+// setting, as its file has it, and proxy the one the run writes. A loopback run
+// writes none, so its --admin-tls-proxy, which init warns that it ignores, is
+// not asked about.
+//
+// The setting's variable wins over the file at the next start
+// (config.AdminTLSProxyFromEnv). Where it says a proxy, the console still
+// answers plain HTTP after a rewrite to the bridge's own TLS, so nothing moved:
+// the console keeps its address, rather than get that kind's default, which
+// other machines reach. A rewrite to a proxy moves it whatever the variable
+// says, since that default is this machine's own.
+func consoleTLSMoves(was, proxy bool) bool {
+	if !proxy {
+		if on, _ := config.AdminTLSProxyFromEnv(); on {
+			return false
+		}
+	}
+	return was != proxy
+}
+
+// refuseConsoleOnTheAPIsPort refuses a rewrite whose console gets a new default
+// address (adminMoved, addressesARewriteKeeps) on the port of the address the
+// API keeps, and reports whether it did. initCmd asks it before the preflight,
+// whose port checks take the two one after the other and so pass both, and
+// whether or not the preflight runs. The hosts are not compared: this run chose
+// the console's address, not the operator. An API and a console on two addresses
+// may share a port on purpose, and a run that names both of them is never asked
+// about. The port named is the default's, and nothing else of either address is.
+func refuseConsoleOnTheAPIsPort(stderr io.Writer, adminMoved bool, listen, admin string) bool {
+	apiPort, apiOK := configuredPort(listen)
+	port, ok := configuredPort(admin)
+	if !adminMoved || !apiOK || !ok || apiPort != port {
+		return false
+	}
+	fmt.Fprintf(stderr, "this run moves the admin console's TLS between the bridge and a proxy, so the console gets its default "+
+		"address, on port %d. The API keeps its own address, on the same port, and the bridge may not start with both there.\n", port)
+	fmt.Fprintln(stderr, "run it again with both --listen-address and --admin-address: naming one alone resets the other to its default.")
+	fmt.Fprintln(stderr, configNotChanged)
+	return true
+}
+
+// warnConsoleAddressMoved says, once a rewrite is saved, that the console's
+// address changed with the side that ends its TLS: from is the install's
+// address the rewrite gave up (adminLeft, addressesARewriteKeeps) and to the
+// one it saved, whole. Whatever the operator pointed at the old one, a proxy, a
+// firewall rule or a bookmark, still points there, and only they can change it.
+// Nothing is said where the rewrite gave up none, or saved the same one.
+//
+// The old address is named by its port alone, and only where it is an address
+// the bridge would bind: from is read from a file nothing has validated
+// (priorInstallFrom), so it can be any text, a password pasted onto the wrong
+// line included, and configuredPort takes a number past the last port.
+func warnConsoleAddressMoved(stderr io.Writer, from, to string) {
+	if from == "" || from == to {
+		return
+	}
+	old := ""
+	if port, ok := configuredPort(from); ok && config.ValidateBindAddress("adminAddress", from) == nil {
+		old = fmt.Sprintf(", and the old address was on port %d", port)
+	}
+	fmt.Fprintf(stderr, "warning: the admin console's address changed with its TLS setup: it is %s from the bridge's next start%s. "+
+		"A proxy, a firewall rule or a bookmark can still point at the old one: change it there.\n", to, old)
 }
 
 // printKept lists, after the rewrite is saved, what it kept that a first

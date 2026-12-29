@@ -87,6 +87,8 @@ sudo bridge init \
   --yes
 ```
 
+To change from one variant to the other, run `bridge init` again with the other variant's flags, without `--yes`, and answer yes to the question whether to overwrite the config. In a script, use `--yes --force`: `--yes` alone keeps the config as it is. The admin console then gets the address of a first install of the new variant: `127.0.0.1:7789` for Variant B, which only this machine reaches, and `0.0.0.0:7789` for Variant A, which opens it to other machines again. If `BRIDGE_DEPLOYMENT_ADMIN_TLS_TERMINATED_BY_PROXY` is set, for `bridge init` or for the service, remove it before you change to Variant A: it wins over the config. The iOS-facing API keeps its address. Name both addresses in two cases, since naming one resets the other to its default: a proxy on another machine or in a container needs an `--admin-address` it can reach, and `bridge init` takes Variant A only with the API on port 443 (`--listen-address :443`).
+
 `--library` is optional in public mode — you can run `bridge init --public ...` BEFORE the rclone mount is up and add the root via the admin console once it's mounted. The plan recipe above mounts first for symmetry; either order works.
 
 The init output ends in a one-time banner:
@@ -108,9 +110,11 @@ The init output ends in a one-time banner:
 
 ```sh
 sudo ufw allow 443/tcp        # iOS clients dial here
-sudo ufw allow 7789/tcp       # admin console (or restrict to your IP)
+sudo ufw allow 7789/tcp       # Variant A only: admin console (or restrict to your IP)
 sudo ufw enable
 ```
+
+With Variant B, leave out the console's rule, or remove it when you change from Variant A (`sudo ufw delete allow 7789/tcp`): the proxy's address opens the console. If the proxy is on another machine, allow the port from that machine alone.
 
 For UDP-side HTTP/3 (optional but recommended for iOS over cellular):
 
@@ -131,7 +135,7 @@ The first TLS handshake against `bridge.example.com` triggers the LE cert mint �
 
 In the iOS app, tap "Add bridge" → enter `https://bridge.example.com:443`. The bridge serves the LE cert; iOS validates via standard ATS (no fingerprint pin on the public path).
 
-The admin console at `https://bridge.example.com:7789/` (or whatever you set `adminAddress` to) requires a login with the admin / one-time password from `bridge init`. From there you can add library roots, mint device tokens, and approve pairings.
+With Variant A, the admin console is at `https://bridge.example.com:7789/` (or whatever you set `adminAddress` to). With Variant B, the proxy's address opens it. Either way it requires a login with the admin / one-time password from `bridge init`. From there you can add library roots, mint device tokens, and approve pairings.
 
 ## Sample bridge.yaml
 

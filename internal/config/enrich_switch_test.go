@@ -165,3 +165,39 @@ func TestEnrichEnabledFromEnvReadsAsLoadDoes(t *testing.T) {
 		})
 	}
 }
+
+// TestAdminTLSProxyFromEnvReadsAsLoadDoes: bridge init asks the proxy setting's
+// variable alone, and gets what a load with it gives.
+func TestAdminTLSProxyFromEnvReadsAsLoadDoes(t *testing.T) {
+	const name = "BRIDGE_DEPLOYMENT_ADMIN_TLS_TERMINATED_BY_PROXY"
+	for _, c := range []struct {
+		value   string
+		on, set bool
+	}{
+		{"true", true, true}, {"1", true, true}, {"T", true, true},
+		{"false", false, true}, {"0", false, true},
+		{"", false, false}, {"yes", false, false}, {" true", false, false},
+	} {
+		t.Run(c.value, func(t *testing.T) {
+			t.Setenv(name, c.value)
+			on, set := AdminTLSProxyFromEnv()
+			if on != c.on || set != c.set {
+				t.Errorf("AdminTLSProxyFromEnv() = %v, %v; want %v, %v", on, set, c.on, c.set)
+			}
+			// A load over a file with either value: the variable's where it
+			// is set, and the file's where it is not.
+			for _, file := range []bool{false, true} {
+				cfg := &Config{}
+				cfg.Deployment.AdminTLSTerminatedByProxy = file
+				cfg.applyEnvOverridesAs(false)
+				want := file
+				if c.set {
+					want = c.on
+				}
+				if got := cfg.Deployment.AdminTLSTerminatedByProxy; got != want {
+					t.Errorf("a load over %v gives %v, want %v", file, got, want)
+				}
+			}
+		})
+	}
+}
