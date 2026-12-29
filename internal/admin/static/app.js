@@ -1273,7 +1273,7 @@ function renderTailscaleTile(s) {
   } else if (s.starting) {
     badgeClass = "warn";
     badgeText = "Starting…";
-    suffix = ` <span class="hint">Not connected yet. The bridge keeps trying. If Tailscale asks for a sign-in, open the latest link in the bridge's log. If it asks for approval, approve this device in Tailscale's admin console.</span>`;
+    suffix = ` <span class="hint">Not connected yet. The bridge keeps trying. If Tailscale asks for a sign-in, open the latest link in the bridge's log. To read it, open Diagnostics, Export logs, choose Everything and Last 24 hours, leave redaction off and download the log. If it asks for approval, approve this device in Tailscale's admin console.</span>`;
   } else if (!s.cliAvailable && s.lastError) {
     badgeClass = "idle";
     badgeText = "Inactive";

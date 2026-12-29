@@ -331,3 +331,54 @@ func (n *fakeNode) mustHaveBeenClosedOnceAfterItsStart(t *testing.T) {
 		t.Error("the node was closed while its start was still running, which upstream forbids")
 	}
 }
+
+// TestAHeldBackSignInIsWaitedFor: Tailscale's server can answer a sign-in with
+// "too many, try later". The node waits as long as it is told and tries again
+// by itself, while upstream's Up returns. So Start waits for the same node
+// again, until it is up, is refused, or the start is stopped.
+func TestAHeldBackSignInIsWaitedFor(t *testing.T) {
+	heldBack := errors.New("tsnet.Up: backend: node registration rate limited; will retry after 30s")
+	refused := errors.New("tsnet.Up: backend: invalid key: unable to validate API key")
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	for _, c := range []struct {
+		name  string
+		ctx   context.Context
+		ups   []func() error // what each wait for the node answers
+		wants error
+	}{
+		{"then it is up", t.Context(), []func() error{
+			func() error { return heldBack }, func() error { return heldBack }, func() error { return nil }}, nil},
+		{"then its key is refused", t.Context(), []func() error{
+			func() error { return heldBack }, func() error { return refused }}, refused},
+		{"then the start is stopped", ctx, []func() error{
+			func() error { return heldBack }, func() error { stop(); return heldBack }}, context.Canceled},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			waits := 0
+			n := &fakeNode{up: func(context.Context) (*ipnstate.Status, error) {
+				if waits++; waits > len(c.ups) {
+					return nil, errors.New("waited for once more than this case has answers")
+				}
+				if err := c.ups[waits-1](); err != nil {
+					return nil, err
+				}
+				return &ipnstate.Status{}, nil
+			}}
+			s := newFakeNodeServer(t, n)
+			if err := s.Start(c.ctx); !errors.Is(err, c.wants) {
+				t.Errorf("Start = %v, want %v", err, c.wants)
+			}
+			if waits != len(c.ups) {
+				t.Errorf("the node was waited for %d time(s), want %d", waits, len(c.ups))
+			}
+			if built := n.built(); built != 1 {
+				t.Errorf("%d nodes were built, want one", built)
+			}
+			if err := s.Close(); err != nil {
+				t.Errorf("Close = %v", err)
+			}
+			n.mustHaveBeenClosedOnceAfterItsStart(t)
+		})
+	}
+}

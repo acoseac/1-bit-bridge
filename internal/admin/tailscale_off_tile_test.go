@@ -55,8 +55,10 @@ func TestTheTailscaleTileSaysOffAfterARestart(t *testing.T) {
 
 	const waits, untilThen = "Off after a restart", "Until then the bridge may stay reachable through its built-in Tailscale node."
 	const starts, notYet = "Starting…", "Not connected yet. The bridge keeps trying. If Tailscale asks for a sign-in, " +
-		"open the latest link in the bridge's log. If it asks for approval, approve this device in Tailscale's admin console."
-	const failed = "Tailscale didn't start. The reason is in the bridge's log. Restart the bridge once it is fixed."
+		"open the latest link in the bridge's log. To read it, open Diagnostics, Export logs, choose Everything and " +
+		"Last 24 hours, leave redaction off and download the log. " +
+		"If it asks for approval, approve this device in Tailscale's admin console."
+	const failed = "Tailscale didn't start. The reason is in the bridge's log."
 	cases := []struct {
 		name, status string
 		hidden       bool
@@ -139,5 +141,35 @@ func TestTheTailscaleTileSaysOffAfterARestart(t *testing.T) {
 	if !strings.Contains(settings, `if (["live", "restart"].includes(r?.fields?.tailscaleMode?.status)) {`) ||
 		!strings.Contains(settings, `void API.get("/api/tailscale/status").then(renderTailscaleTile).catch(() => {});`) {
 		t.Error("the Settings form's save of tailscaleMode does not redraw the Tailscale tile from a status it reads")
+	}
+}
+
+// TestTheStartingTileNamesTheExportsChoices: the sign-in link is an info line,
+// which the log download's own choices, warnings of the last hour, leave out.
+// So the tile says what to choose, in the words the Diagnostics page has.
+func TestTheStartingTileNamesTheExportsChoices(t *testing.T) {
+	var said string
+	for line := range strings.Lines(readConsoleJS(t, "static/app.js")) {
+		if strings.Contains(line, "open the latest link in the bridge's log") {
+			said += line
+		}
+	}
+	page, err := os.ReadFile("templates/diagnostics.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for words, control := range map[string]string{
+		"Export logs":   "<h2>Export logs</h2>",
+		"Everything":    `<option value="all">Everything</option>`,
+		"Last 24 hours": `<option value="24h">Last 24 hours</option>`,
+		"redaction":     `id="logs-redact"`,
+		"download":      "Download log",
+	} {
+		if !strings.Contains(said, words) {
+			t.Errorf("the tile of a node that is starting does not say %q: %q", words, said)
+		}
+		if !strings.Contains(string(page), control) {
+			t.Errorf("the Diagnostics page has no %q, which the tile sends its reader to", control)
+		}
 	}
 }

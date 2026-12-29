@@ -372,7 +372,9 @@ func tsnetAdminStatus(ctx context.Context, s tsnetStatusSource) admin.TailscaleS
 		out.LastError = empty.Error()
 		return out
 	case last != nil:
-		out.LastError = "Tailscale didn't start. The reason is in the bridge's log. Restart the bridge once it is fixed."
+		out.LastError = "Tailscale didn't start. The reason is in the bridge's log. To read it, open Diagnostics, " +
+			"Export logs, choose Everything and a period that goes back to the bridge's start, and download the log. " +
+			"Restart the bridge once it is fixed."
 		return out
 	}
 	st, err := s.Status(ctx)

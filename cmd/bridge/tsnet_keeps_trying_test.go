@@ -119,6 +119,7 @@ func TestTheEmbeddedNodesStartHasNoLimit(t *testing.T) {
 // notice stands on stderr the node comes up, HTTPS is served on it and the
 // metrics read it.
 func TestServeTakesUpANodeThatComesUpLate(t *testing.T) {
+	metrics.RegisterTsnetProvider(nil) // an earlier test's node, which would answer below
 	t.Cleanup(func() { metrics.RegisterTsnetProvider(nil) })
 	t.Setenv("BRIDGE_UPDATE_CHECK_ENABLED", "false") // serve asks for no release
 	serverTLS, clientTLS := loopbackTLSPair(t)
@@ -319,19 +320,29 @@ func TestTheNoticeIsWrittenBeforeTheStartsEndIsTold(t *testing.T) {
 	})
 }
 
-// TestNothingIsSaidOnceTheStopHasBegun: the stop has begun when the notice's
-// time comes. The start's end and that time come together, in either order, so
-// this runs often enough to meet both.
+// slowToStop is a node whose start answers an hour after its context ended.
+type slowToStop struct{}
+
+func (slowToStop) Start(ctx context.Context) error {
+	<-ctx.Done()
+	time.Sleep(time.Hour)
+	return ctx.Err()
+}
+
+// TestNothingIsSaidOnceTheStopHasBegun: the notice's time comes after the stop
+// has begun and before the start has answered.
 func TestNothingIsSaidOnceTheStopHasBegun(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	for range 200 {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
 		stderr := &safeBuffer{}
-		bringTsnetUp(ctx, &timedTsnetNode{takes: time.Hour}, 0, stderr)
-		if s := stderr.String(); s != "" {
-			t.Fatalf("with the stop begun stderr holds %q, want nothing", s)
+		if bringTsnetUp(ctx, slowToStop{}, tsnetStartNotice, stderr) {
+			t.Error("bringTsnetUp says that a stopped start came up")
 		}
-	}
+		if s := stderr.String(); s != "" {
+			t.Errorf("with the stop begun stderr holds %q, want nothing", s)
+		}
+	})
 }
 
 // countedTsnetNode is the real node with its starts counted.
@@ -474,7 +485,8 @@ func TestTheTileFollowsTheNodesStart(t *testing.T) {
 			ends: errors.New("tsnet: bring node up: tsnet.Up: backend: invalid key: tskey-auth-dummy, " +
 				"/srv/bridge-data/tailscale/tailscaled.state, https://login.tailscale.com/a/0123456789abcdef"),
 			shows: admin.TailscaleStatus{CLIAvailable: true, LastError: "Tailscale didn't start. " +
-				"The reason is in the bridge's log. Restart the bridge once it is fixed."}},
+				"The reason is in the bridge's log. To read it, open Diagnostics, Export logs, choose Everything and " +
+				"a period that goes back to the bridge's start, and download the log. Restart the bridge once it is fixed."}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Cleanup(func() { metrics.RegisterTsnetProvider(nil) })

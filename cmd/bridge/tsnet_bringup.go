@@ -68,9 +68,10 @@ const tsnetStatusTimeout = 5 * time.Second
 // the start has answered, and it stands before this returns.
 //
 // An error the start returns is final, since it comes from the setup (a refused
-// key, a folder that can't be written), which only a person changes. It is
-// reported on stderr, and the LAN listener carries on without the tailnet. One
-// the shutdown stopped is not reported.
+// key, a folder that can't be written), which only a person changes: a sign-in
+// that Tailscale's server holds back for a while ends no start (waitUntilUp in
+// internal/tsnet). The error is reported on stderr, and the LAN listener carries
+// on without the tailnet. One the shutdown stopped is not reported.
 func bringTsnetUp(ctx context.Context, node interface{ Start(context.Context) error }, notice time.Duration, stderr io.Writer) bool {
 	waiting, answered := context.WithCancel(ctx) // until the stop, or the start's answer
 	said := make(chan struct{})

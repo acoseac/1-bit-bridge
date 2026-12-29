@@ -412,10 +412,33 @@ func (s *Server) startUnlocked(ctx context.Context) (node, error) {
 	if err := s.startUpstream(server); err != nil {
 		return server, fmt.Errorf("tsnet: server start: %w", err)
 	}
-	if _, err := server.Up(ctx); err != nil {
+	if err := waitUntilUp(ctx, server); err != nil {
 		return server, fmt.Errorf("tsnet: bring node up: %w", err)
 	}
 	return server, nil
+}
+
+// rateLimitedText is the part the bridge matches of the error upstream's Up
+// returns where Tailscale's server holds sign-ins back for a while (HTTP 429,
+// or 503 with a Retry-After). TestTheHeldBackSignInIsUpstreamsWords pins it to
+// the tailscale.com source the build resolves.
+const rateLimitedText = "node registration rate limited"
+
+// waitUntilUp waits for a started node to be up, and returns the error that
+// ends the wait: a refusal, or ctx's end. A sign-in held back for a while is
+// neither. Upstream's Up returns there, although the node itself waits as long
+// as the server asks and tries again, so the same node is waited for again
+// (backlog B1982). Up says each such answer once, so this doesn't spin.
+func waitUntilUp(ctx context.Context, server node) error {
+	for {
+		_, err := server.Up(ctx)
+		if err == nil || !strings.Contains(err.Error(), rateLimitedText) {
+			return err
+		}
+		if ended := ctx.Err(); ended != nil {
+			return ended
+		}
+	}
 }
 
 // startUpstream runs the node's Start, the part of upstream's start that
