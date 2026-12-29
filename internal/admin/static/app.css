@@ -1142,6 +1142,70 @@ main {
   main { padding: 18px var(--shell-gutter) 96px; }
 }
 
+/* ---- The menu folded to its icons (B1998) -------------------------------
+ * The button that folds a column, this one and the player's Browse column
+ * (player.css), and back. The choice is an attribute of the root, which
+ * layout.html's inline script sets before the first paint and foldColumn()
+ * in player/boot.js afterwards. */
+.fold-btn {
+  display: none;
+  flex: 0 0 auto;
+  width: 44px;
+  height: 44px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--fg-muted);
+  cursor: pointer;
+}
+@media (hover: hover) { .fold-btn:hover { background: var(--bg-panel); color: var(--fg); } }
+
+/* From 1024px, where the menu is a column: below that it is the drawer, which
+ * keeps its words whatever the choice. The query is the complement of the
+ * shell's own, since a window zoomed to 1023.5px matches neither that nor
+ * (min-width: 1024px).
+ *
+ * What 64px has no room for in words is clipped as .sr-only clips, so every
+ * link keeps the accessible name it has wide. What takes the focus and could
+ * not be read is not drawn at all: one press brings it back. */
+@media not all and (max-width: 1023px) {
+  /* Over the head's own padding, so the brand's row keeps its 36px and the
+   * nav its place. */
+  .menu-fold { display: grid; margin: -4px -11px -4px 0; }
+
+  :root[data-menu="icons"] { --sidebar-w: 64px; }
+  :root[data-menu="icons"] header.sidebar { padding-inline: 8px; }
+  :root[data-menu="icons"] .sidebar-head { flex-direction: column; padding: 0 0 4px; }
+  :root[data-menu="icons"] .menu-fold { width: 100%; margin: 0; }
+  :root[data-menu="icons"] .brand .name,
+  :root[data-menu="icons"] .nav-group > span,
+  :root[data-menu="icons"] #primary-nav a > span:not(.pairing-badge):not(.nav-source-status),
+  :root[data-menu="icons"] .space-meter-text {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  /* A group's heading is the line over it. */
+  :root[data-menu="icons"] .nav-group { margin: 7px 8px; padding: 0; border-top: 1px solid var(--border); }
+  :root[data-menu="icons"] #primary-nav a { justify-content: center; min-height: 44px; padding: 0; }
+  /* The pairing count and a media server's dot, on their icon's corner. */
+  :root[data-menu="icons"] .pairing-badge { position: absolute; top: 3px; left: calc(50% + 1px); padding: 0 4px; }
+  :root[data-menu="icons"] .nav-source-status { position: absolute; top: 9px; left: calc(50% + 8px); }
+  :root[data-menu="icons"] .sidebar-foot { align-items: center; padding-inline: 0; }
+  :root[data-menu="icons"] .sidebar-foot .conn-badge { font-size: 0; gap: 0; }
+  :root[data-menu="icons"] #primary-nav .nav-group-action,
+  :root[data-menu="icons"] .theme-toggle,
+  :root[data-menu="icons"] .logout-btn,
+  :root[data-menu="icons"] .space-meter-reclaim,
+  :root[data-menu="icons"] .build-line,
+  :root[data-menu="icons"] .console-lan-line { display: none; }
+}
+
 /* The page title. Big enough to anchor the well the way the reference
  * designs let their section titles anchor a column — at the old 22px it was
  * only 1.57x the body and read as just another bold line. 640 rather than

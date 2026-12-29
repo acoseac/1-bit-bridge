@@ -560,6 +560,9 @@ function applySources(data) {
   // already fires on every page, so refreshing them here costs nothing and
   // keeps a dropped upstream from staying green for the whole session.
   applySidebarSourceStatus(servers);
+  // The menu folded to its icons shows a link's word in its title alone
+  // (B1998), so a row this rewrote is named again.
+  window.__player?.nameColumn?.("menu");
 
   const list = document.getElementById("sources-list");
   const block = document.getElementById("sources-block");

@@ -14,7 +14,7 @@
 import * as audio from "./audio.js";
 import { createOutput, installOutput, currentOutput, listen } from "./output.js";
 import { mount as mountBar, syncNow } from "./nowplaying.js";
-import { el, clear, announce } from "./ui.js";
+import { el, clear, announce, spriteIcon } from "./ui.js";
 import { wireVariantRefresh, clearVariantRefresh } from "./variants.js";
 import { clearTrackMarks } from "./trackmarks.js";
 import { abortReads } from "./api.js";
@@ -36,6 +36,28 @@ const SECTIONS = [
   ["genres", "Genres", "/genres"],
   ["folders", "Folders", "/folders"],
 ];
+
+// Each section's icon in the sprite's nav set, drawn while the Browse column
+// is folded (B1998). A table of its own: a row of SECTIONS has three elements,
+// which the crumbs' and the scope's guards read.
+const SECTION_ICONS = {
+  albums: "albums", artists: "artists", favorites: "favorites", playlists: "playlists",
+  mixes: "mixes", composers: "composers", genres: "genres", folders: "roots",
+};
+
+// The two columns at the left, which each fold to their icons (B1998): where
+// each is a column and not the phone's drawer or strip, by its stylesheet's own
+// query; its links; and what its button says a press does.
+const COLUMNS = {
+  menu: {
+    shown: "not all and (max-width: 1023px)", links: "#primary-nav > a",
+    fold: "Show the menu as icons", unfold: "Show the menu with names",
+  },
+  sections: {
+    shown: "(min-width: 769px)", links: "#player-sections > a",
+    fold: "Show the sections as icons", unfold: "Show the sections with names",
+  },
+};
 
 let seed = {};
 let generation = 0;
@@ -60,8 +82,9 @@ function boot() {
   // page and back to the library. isPlayerPath lets the router recognise
   // which paths are ours without duplicating the route table. savePlace lets
   // it write the outgoing page's place before a swap takes a click this
-  // module's listener did not hear first (CON025).
-  window.__player = { isPlayerPath, mountShell, route, savePlace };
+  // module's listener did not hear first (CON025). nameColumn is for its
+  // `sources` event, which rewrites the menu's links (B1998).
+  window.__player = { isPlayerPath, mountShell, route, savePlace, nameColumn };
 
   if (document.getElementById("player-root")) mountShell();
 }
@@ -117,6 +140,7 @@ function wireGlobal() {
   });
   window.addEventListener("player:rerender", () => route());
   wireVariantRefresh();
+  wireColumns();
 }
 
 
@@ -178,12 +202,74 @@ function renderSections() {
     // discover the feature from inside the player at all, while the
     // shell sidebar went on listing it two inches away.
     nav.appendChild(el("a", {
-      class: "player-section", text: label,
+      class: "player-section",
       // data-base is the UNSCOPED href. applySectionScope rewrites the
       // live href from it on every route, so the scope can be added and
       // removed without the base ever being lost to a previous rewrite.
       attrs: { href, "data-base": href, "data-route": "", "data-section": key },
-    }));
+    }, spriteIcon(SECTION_ICONS[key], "player-section-ico", "i-"), el("span", { text: label })));
+  }
+  // The links are new, and after a boosted swap the button is too.
+  nameColumn("sections");
+}
+
+// ---- The two columns at the left (B1998) ----
+//
+// A column folded to its icons is an attribute of the root, data-menu or
+// data-sections, "icons"; without it the column is wide. app.css folds the
+// menu by it and player.css the Browse column. The choice is this browser's,
+// kept under bridge-menu or bridge-sections, and layout.html's inline script
+// sets it on the next load before the first paint.
+
+const isFolded = (key) => document.documentElement.getAttribute(`data-${key}`) === "icons";
+
+// columnQuery is the media query a column is a column under, live.
+const columnQuery = (key) => window.matchMedia?.(COLUMNS[key].shown);
+
+// wireColumns registers what changes a column: a press of its button, whichever
+// page brought that, and its width, whose listener takes the titles away and
+// gives them back as the window is resized. Once, from wireGlobal: registered
+// again at each swap, one press would fold a column and unfold it.
+function wireColumns() {
+  document.addEventListener("click", (e) => {
+    const key = e.target.closest("[data-fold]")?.dataset.fold;
+    if (key) foldColumn(key);
+  });
+  for (const key of Object.keys(COLUMNS)) {
+    columnQuery(key)?.addEventListener?.("change", () => nameColumn(key));
+    nameColumn(key);
+  }
+}
+
+// foldColumn folds a wide column to its icons and a folded one back. It leaves
+// the focus on the button and the page where it is.
+function foldColumn(key) {
+  const root = document.documentElement;
+  const icons = !isFolded(key);
+  if (icons) root.setAttribute(`data-${key}`, "icons");
+  else root.removeAttribute(`data-${key}`);
+  try {
+    if (icons) localStorage.setItem(`bridge-${key}`, "icons");
+    else localStorage.removeItem(`bridge-${key}`);
+  } catch { /* storage that refuses: the choice lasts until the next load */ }
+  nameColumn(key);
+}
+
+// nameColumn is the one place a column's button and its links' titles are set:
+// the button says what its next press does, and while the column shows its
+// icons alone each link has its word as a title. A link with a title of its own
+// (a media server's, which says whether it is reachable) keeps it, and only the
+// ones given here are taken back. It is called again wherever the links or the
+// button may be new: after renderSections, after a `sources` event.
+function nameColumn(key) {
+  const { fold, unfold, links } = COLUMNS[key];
+  const button = document.querySelector(`[data-fold="${key}"]`);
+  for (const name of ["aria-label", "title"]) button?.setAttribute(name, isFolded(key) ? unfold : fold);
+  const icons = isFolded(key) && columnQuery(key)?.matches;
+  for (const a of document.querySelectorAll(links)) {
+    const word = a.querySelector("span")?.textContent ?? "";
+    if (icons && !a.title) a.title = word;
+    else if (!icons && a.title === word) a.removeAttribute("title");
   }
 }
 

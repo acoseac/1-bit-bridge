@@ -28,6 +28,11 @@
       one Web:S5255 finding into four — three of them prose. The same trap is
       documented for ids in templates_ids_test.go. */ -}}
   <div class="player-nav">
+    {{- /* Folds this column to its icons and back (B1998), from 769px. Beside
+        the nav, never in it: renderSections() rebuilds the list alone, so the
+        button and its focus survive that. */ -}}
+    <button class="fold-btn sections-fold" type="button" data-fold="sections" aria-label="Show the sections as icons" title="Show the sections as icons">
+      <svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-panel"/></svg></button>
     <nav id="player-sections" aria-label="Library sections"></nav>
   </div>
 
