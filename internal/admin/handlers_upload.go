@@ -204,6 +204,8 @@ func writeUploadError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, errCodeRootNotMounted, err.Error())
 	case errors.Is(err, upload.ErrCommitRunning):
 		writeError(w, http.StatusConflict, "commit_in_flight", "The bridge is finishing this upload right now. Wait until it is done.")
+	case errors.Is(err, upload.ErrStorageUnavailable): // the upload manager logged why
+		writeError(w, http.StatusServiceUnavailable, "storage_unavailable", "The library can't take more files just now. Try again shortly.")
 	case errors.Is(err, upload.ErrLibraryNotWritable), errors.Is(err, upload.ErrStagingNotWritable):
 		// 503, not 500: the bridge is fine, the deployment cannot accept
 		// uploads as configured — the same shape as an unwired subsystem. The
