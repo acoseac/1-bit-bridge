@@ -88,12 +88,13 @@ and its snapshotter, then `/v1/health`'s flag. A later attempt runs beside
 requests, so the API holds both in atomics, and a health response loads the flag
 once for the four features it decides: loaded at each, one response could show
 some of them. The flag is set last, since the search's feature needs both: set
-first, responses named three of the four until the search had started. The server lives on serve's context, and only the wait between
-attempts has one of its own. The teardown cancels that one and joins the
-goroutine before it reads who owns the server and the search. Read earlier, or
-stopped by a defer of its own, what a late attempt started was never stopped. An
-attempt under way finishes first, and the withdrawal's budget begins after the
-join. `Start` gives its bind eight seconds (`bindTimeout`), since a host name in
+first, responses named three of the four until the search had started. The
+server lives on serve's context, and only the wait between attempts has one of
+its own. The teardown cancels that one and joins the goroutine before it reads
+who owns the server and the search. Read earlier, or stopped by a defer of its
+own, what a late attempt started was never stopped. An attempt under way
+finishes first, and the withdrawal's budget begins after the join. `Start` gives
+its bind eight seconds (`bindTimeout`), since a host name in
 `dlna.listenAddress` was looked up with no limit of its own, and closes its
 listener itself where the registration fails, which `Shutdown` does only for one
 that `Serve` has taken.

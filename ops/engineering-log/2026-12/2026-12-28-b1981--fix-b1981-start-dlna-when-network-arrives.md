@@ -45,11 +45,11 @@ list of players either. The rule is a line in `.claude/rules/dlna-upnp.md`, and 
 
 ### Tests
 
-Eleven in `cmd/bridge/dlna_late_network_test.go` run the real serve on a stand-in host whose network comes later, and one
-in `internal/api/health_late_dlna_test.go` has the server start inside a health response. A test asks for each attempt
-and waits until everything that follows it is done; none waits for the clock. Before the fix ten of the eleven failed,
-and the one in `internal/api`. The other, a bridge that may serve no media, asserts that nothing is tried and could
-not fail.
+Eleven in `cmd/bridge/dlna_late_network_test.go` run the real serve on a stand-in host whose network comes later, and
+one in `internal/api/health_late_dlna_test.go` has the server start inside a health response. A test asks for each
+attempt and waits until everything that follows it is done; none waits for the clock. Before the fix ten of the eleven
+failed, and the one in `internal/api`. The other, a bridge that may serve no media, asserts that nothing is tried and
+could not fail.
 
 Each of these was made alone, and turned the case named for it red:
 
