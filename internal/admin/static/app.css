@@ -1196,6 +1196,9 @@ main {
   /* The pairing count and a media server's dot, on their icon's corner. */
   :root[data-menu="icons"] .pairing-badge { position: absolute; top: 3px; left: calc(50% + 1px); padding: 0 4px; }
   :root[data-menu="icons"] .nav-source-status { position: absolute; top: 9px; left: calc(50% + 8px); }
+  /* Its sides in px, as the strip's width is: in rem they left the bar no
+   * width at a browser font of 32px. */
+  :root[data-menu="icons"] .space-meter { padding-inline: 4px; }
   :root[data-menu="icons"] .sidebar-foot { align-items: center; padding-inline: 0; }
   :root[data-menu="icons"] .sidebar-foot .conn-badge { font-size: 0; gap: 0; }
   :root[data-menu="icons"] #primary-nav .nav-group-action,

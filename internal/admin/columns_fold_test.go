@@ -230,8 +230,10 @@ func TestTheBrowseColumnAfterAPageSwap(t *testing.T) { foldScenario(t, 7, false)
 // in app.css under the complement of the shell's one breakpoint, and every one
 // keyed on the Browse column's in player.css from 769px, so the drawer and the
 // strip below them never see either; each choice sets its column's width by
-// that column's token alone, which nothing else sets, and animates nothing; and
-// a folded link and both buttons are a finger's 44px tall.
+// that column's token alone, which nothing else sets, and animates nothing; a
+// folded link and both buttons are a finger's 44px tall; and the folded menu's
+// space meter has its sides in px, as the strip has its width, since in rem
+// they leave its bar none under a large browser font.
 func TestAFoldedColumnsRulesHoldOnlyWhereItIsAColumn(t *testing.T) {
 	sheets := map[string][]queriedRule{}
 	for _, path := range []string{"static/app.css", "static/player.css"} {
@@ -269,13 +271,15 @@ func TestAFoldedColumnsRulesHoldOnlyWhereItIsAColumn(t *testing.T) {
 			t.Errorf("no rule gives %s %s a min-height of 44px", root, c.link)
 		}
 	}
-	for _, p := range []string{"width", "height"} {
-		found := false
-		for _, r := range sheets["static/app.css"] {
-			found = found || (r.query == "" && r.selects(".fold-btn") && r.declares(p, "44px"))
-		}
-		if !found {
-			t.Errorf("app.css does not make .fold-btn's %s 44px", p)
+	for _, w := range []struct{ query, sel, prop, value string }{
+		{"", ".fold-btn", "width", "44px"},
+		{"", ".fold-btn", "height", "44px"},
+		{"not all and (max-width: 1023px)", `:root[data-menu="icons"] .space-meter`, "padding-inline", "4px"},
+	} {
+		if !slices.ContainsFunc(sheets["static/app.css"], func(r queriedRule) bool {
+			return r.query == w.query && r.selects(w.sel) && r.declares(w.prop, w.value)
+		}) {
+			t.Errorf("no rule of app.css under %q gives %s its %s: %s", w.query, w.sel, w.prop, w.value)
 		}
 	}
 }
