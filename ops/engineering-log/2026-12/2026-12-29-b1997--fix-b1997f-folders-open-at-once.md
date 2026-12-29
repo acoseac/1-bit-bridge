@@ -69,11 +69,11 @@ Every function that writes one of them, and how the next request sees it:
 | Written by | Seen through |
 |---|---|
 | `UpsertTrack`, `UpsertTrackBatch`, `MarkEnriched`, `applyReconciledTracks` | the watermark: `indexed_at`, in the same transaction |
-| `DeleteTracksBatch`, `DeleteTracksByPrefix`, `IncrementMissingTracksAndDeleteAtThreshold` | the watermark: the deletion journal, in the same transaction |
+| `DeleteTracksBatch`, `DeleteTracksByPrefix`, `IncrementMissingTracksAndDeleteAtThreshold`, and `ClearMissingCounts` for songs | the watermark: the deletion journal, in the same transaction |
 | `WipeAllTracks`, `WipeFilesystemTracks`, `RecordFirstIndexedCarryAndWipe`, which take the folders too | the watermark: the journal starts again, in the same transaction |
 | `DeleteTrack` | the counter. Its journal entry commits before the row goes |
 | `StampExtractorVersionBatch` | nothing to see. It writes the tags without a new time only where the year pass's own record is all that differs, and the browser reads no year |
-| `UpsertFolder` for a new folder, `DeleteFolder`, `IncrementMissingFoldersAndDeleteAtThreshold`, `ClearMissingCounts` | the counter |
+| `UpsertFolder` for a new folder, `DeleteFolder`, `IncrementMissingFoldersAndDeleteAtThreshold`, and `ClearMissingCounts` for folders | the counter |
 | `UpsertVariant`, `DeleteVariant`, `DeleteVariantIfUnchanged` | the watermark: the song's `indexed_at`, in the same transaction |
 | `UpdateVariantSidecarPath` | nothing to see. No query of the answer reads where a copy lies |
 | `UpsertUPnPRoutingBatch` for a new route, and `UpsertUPnPRouting` through it | the counter. A walk commits its songs first and their routes after them |
