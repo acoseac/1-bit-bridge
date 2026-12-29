@@ -336,8 +336,13 @@ type tsnetStatusSource interface {
 // status, and while the node runs, from its status's health, beside the
 // backend state (Stopped) the status reports. A start the bridge refused
 // over a state file that holds nothing (tsnet.EmptyStateError, whose words
-// name no path) is said there too, in place of the "called before Start"
-// a status of no node answers.
+// name no path) is said there too.
+//
+// A node that isn't up (tsnet.ErrNotUp) is Starting while no start of it has
+// failed, for as long as serve keeps trying, with no error and no backend
+// state; and any other start that failed is one fixed sentence in LastError
+// (backlog B1982). Upstream's own error stays in the log: it can hold a path, a
+// key or a sign-in link, and the tile is served to every signed-in console.
 //
 // What holds the node's diagnostic-log uploads off where the config allows
 // them (tsnet.Uploads.HeldOff: the launch environment, this process
@@ -366,8 +371,15 @@ func tsnetAdminStatus(ctx context.Context, s tsnetStatusSource) admin.TailscaleS
 	case errors.As(last, &empty):
 		out.LastError = empty.Error()
 		return out
+	case last != nil:
+		out.LastError = "Tailscale didn't start. The reason is in the bridge's log. Restart the bridge once it is fixed."
+		return out
 	}
 	st, err := s.Status(ctx)
+	if errors.Is(err, tsnet.ErrNotUp) {
+		out.Starting = true
+		return out
+	}
 	if err != nil {
 		out.LastError = fmt.Sprintf("tsnet status: %v", err)
 		return out

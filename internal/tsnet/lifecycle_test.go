@@ -17,7 +17,7 @@ import (
 // Start and Close, when Close lands while Start is still bringing the node
 // up. Upstream's Close "must not be called before or concurrently with
 // Start", and the wrapper's Start runs the long part of upstream's start
-// (interactive auth can hold it for minutes) outside its lock, so a Close in
+// (interactive auth can hold it for days) outside its lock, so a Close in
 // that window found nothing published and closed nothing. The start then
 // published a node nothing would ever close. Each test drives the real Start
 // and Close with a fake upstream node (Server.newNode).
