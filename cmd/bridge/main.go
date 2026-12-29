@@ -6769,6 +6769,7 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		// tests, which is why they were green.
 		upload.WithReclaimable(trashMgr.Reclaimable),
 		upload.WithStagingDir(cfg.Upload.StagingDir),
+		upload.WithLibraryLimitFile(cfg.Upload.LibraryLimitFile),
 		upload.WithDataDir(dataDir),
 		upload.WithRootGuard(writeGuard))
 	// A restore and a commit of one path share the commit's destination lock.
