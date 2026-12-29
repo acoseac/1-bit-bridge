@@ -1,6 +1,7 @@
 package enrich_test
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -23,6 +24,7 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/dsn"
 	"github.com/acoseac/1-bit-bridge/internal/enrich"
 	"github.com/acoseac/1-bit-bridge/internal/enrichgate"
+	"github.com/acoseac/1-bit-bridge/internal/formatgate"
 	"github.com/acoseac/1-bit-bridge/internal/librarycat"
 	"github.com/acoseac/1-bit-bridge/internal/logging/loggingtest"
 	"github.com/acoseac/1-bit-bridge/internal/manifest"
@@ -57,11 +59,29 @@ const (
 // It finds no album, and it is a Cover Art Archive with no cover.
 type fakeMusicBrainz struct {
 	mu       sync.Mutex
-	ids      map[string]string // the artists it knows, by name
-	status   int               // its answer to every artist search, while not 0
-	onSearch func()            // run before an artist search is answered
-	searched []string          // the names searched for, in order
-	others   []string          // every other request
+	ids      map[string]string           // the artists it knows, by name
+	status   int                         // its answer to every artist search, while not 0
+	answers  map[string]http.HandlerFunc // its answer for one artist instead, by name, or under "" for each
+	onSearch func()                      // run before an artist search is answered
+	searched []string                    // the names searched for, in order
+	others   []string                    // every other request
+}
+
+// answerWith answers a search with status and body.
+func answerWith(status int, body string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body)
+	}
+}
+
+// newFakeMusicBrainz is a MusicBrainz that knows nobody, and its address.
+func newFakeMusicBrainz(t *testing.T) (m *fakeMusicBrainz, url string) {
+	t.Helper()
+	m = &fakeMusicBrainz{ids: map[string]string{}, answers: map[string]http.HandlerFunc{}}
+	srv := httptest.NewServer(m)
+	t.Cleanup(srv.Close)
+	return m, srv.URL
 }
 
 func (m *fakeMusicBrainz) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -83,10 +103,18 @@ func (m *fakeMusicBrainz) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	var id string
 	var status int
-	m.set(func() { id, status = m.ids[name], m.status })
+	var answer http.HandlerFunc
+	m.set(func() {
+		id, status = m.ids[name], m.status
+		if answer = m.answers[name]; answer == nil {
+			answer = m.answers[""]
+		}
+	})
 	switch {
 	case r.Context().Err() != nil:
 		panic(http.ErrAbortHandler)
+	case answer != nil:
+		answer(w, r)
 	case status != 0:
 		w.WriteHeader(status)
 	case id == "":
@@ -118,6 +146,7 @@ type storedIDs struct {
 	db    *sql.DB // the same database, for what no reader of the store says
 	mb    *fakeMusicBrainz
 	url   string
+	base  func() string // MusicBrainz's address as it is now, where a test moves it
 	log   *loggingtest.Recorder
 	e     *enrich.Enricher
 
@@ -141,10 +170,8 @@ func newStoredIDs(t *testing.T) *storedIDs {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	r := &storedIDs{t: t, store: store, db: db, mb: &fakeMusicBrainz{ids: map[string]string{}}, log: loggingtest.Record(t)}
-	srv := httptest.NewServer(r.mb)
-	t.Cleanup(srv.Close)
-	r.url = srv.URL
+	r := &storedIDs{t: t, store: store, db: db, log: loggingtest.Record(t)}
+	r.mb, r.url = newFakeMusicBrainz(t)
 	r.on.Store(true)
 	r.now.Store(time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC).UnixNano())
 	r.e = r.enricher()
@@ -154,8 +181,11 @@ func newStoredIDs(t *testing.T) *storedIDs {
 // enricher is a new process's enricher over the same store.
 func (r *storedIDs) enricher() *enrich.Enricher {
 	sw := enrichgate.Enrichment(r.on.Load)
-	e := enrich.NewEnricher(r.store, enrich.NewMusicBrainzClient(r.url, "t", nil, sw),
-		enrich.NewCoverArtClient(r.url, "t", nil, sw), nil, r.t.TempDir())
+	mb := enrich.NewMusicBrainzClient(r.url, "t", nil, sw)
+	if r.base != nil {
+		mb = mb.WithLiveBase(r.base)
+	}
+	e := enrich.NewEnricher(r.store, mb, enrich.NewCoverArtClient(r.url, "t", nil, sw), nil, r.t.TempDir())
 	e.MBMinInterval, e.CAAMinInterval = 0, 0
 	e.SetClockForTest(func() time.Time { return time.Unix(0, r.now.Load()) })
 	return e.WithEnabled(r.on.Load).WithStoredArtistIDs(r.list, r.scanning.Load)
@@ -181,6 +211,16 @@ func (r *storedIDs) list(ctx context.Context) ([]enrich.StoredArtistID, error) {
 
 func (r *storedIDs) turn() { r.e.TurnForTest(context.Background()) }
 
+// movable makes MusicBrainz's address one that can change while the enricher runs, as
+// enrich.musicbrainzBaseURL can, and returns what changes it.
+func (r *storedIDs) movable() (move func(url string)) {
+	var at atomic.Value
+	at.Store(r.url)
+	r.base = func() string { return at.Load().(string) }
+	r.e = r.enricher()
+	return func(url string) { at.Store(url) }
+}
+
 // after moves the enricher's clock on by d.
 func (r *storedIDs) after(d time.Duration) { r.now.Add(int64(d)) }
 
@@ -200,12 +240,18 @@ func choir(n int) (names []string, tracks []*manifest.Track) {
 	return names, tracks
 }
 
-// finished stores tracks as the enricher leaves them, with id as their artist's.
-func (r *storedIDs) finished(id string, tracks ...*manifest.Track) {
+// arrives stores tracks as a scan does, for their ordinary lookup.
+func (r *storedIDs) arrives(tracks ...*manifest.Track) {
 	r.t.Helper()
 	if err := r.store.UpsertTrackBatch(context.Background(), tracks); err != nil {
 		r.t.Fatal(err)
 	}
+}
+
+// finished stores tracks as the enricher leaves them, with id as their artist's.
+func (r *storedIDs) finished(id string, tracks ...*manifest.Track) {
+	r.t.Helper()
+	r.arrives(tracks...)
 	for _, track := range tracks {
 		r.stamp(track.Path, func(t *manifest.Track) { t.ArtistMBID = id })
 	}
@@ -328,8 +374,8 @@ func (r *storedIDs) wantNoFailure() {
 // TestAStoredIDOfTheAlbumArtistsIsTakenOff: two finished tracks of a soprano on an
 // album of Karajan's hold his id, as his own track does, and MusicBrainz knows no
 // such soprano. Her tracks lose the id and with it the portrait lookup kept for
-// him, stay finished, move for the next sync, and keep everything else; his does
-// not move. She is asked for once.
+// him, say which id it was, stay finished, move for the next sync, and keep
+// everything else; his does not move. She is asked for once.
 func TestAStoredIDOfTheAlbumArtistsIsTakenOff(t *testing.T) {
 	r := newStoredIDs(t)
 	r.finished(karajanID, song(aria1, soprano), song(aria2, soprano), song(overture, "Karajan"))
@@ -355,6 +401,7 @@ func TestAStoredIDOfTheAlbumArtistsIsTakenOff(t *testing.T) {
 			t.Fatalf("%s was stored without its hidden year or its kept lookup: %+v", file, was)
 		}
 		delete(was.tags, "artistMBID")
+		was.tags["artistMBIDWithdrawn"] = karajanID
 		if !reflect.DeepEqual(is.tags, was.tags) {
 			t.Errorf("%s holds %v, want %v", file, is.tags, was.tags)
 		}
@@ -420,9 +467,9 @@ func TestATagThatCannotBeAskedForLosesTheID(t *testing.T) {
 }
 
 // TestNoAnswerKeepsTheIDForAnotherPass: MusicBrainz is busy, so the rows keep what
-// they have and no mark is set. The next pass is an hour away, with a list of its
-// own. Once it has corrected them, neither this process nor the next makes another
-// list, and the next reads the mark once.
+// they have, the second one with no search of its own, and no mark is set. The next
+// pass is an hour away, with a list of its own. Once it has corrected them, neither
+// this process nor the next makes another list, and the next reads the mark once.
 func TestNoAnswerKeepsTheIDForAnotherPass(t *testing.T) {
 	r := newStoredIDs(t)
 	r.finished(karajanID, song(aria1, soprano), song(aria2, soprano), song(overture, "Karajan"))
@@ -430,7 +477,7 @@ func TestNoAnswerKeepsTheIDForAnotherPass(t *testing.T) {
 	r.mb.set(func() { r.mb.status = http.StatusServiceUnavailable })
 	r.turn()
 	r.wantUnmoved(before, aria1, aria2, overture)
-	r.wantSearched(soprano, soprano)
+	r.wantSearched(soprano)
 	r.wantPass(1, false)
 
 	r.mb.set(func() { r.mb.status = 0 })
@@ -552,19 +599,348 @@ func TestAListThatFailsIsMadeAgainAfterAnHour(t *testing.T) {
 	r.wantPass(2, true)
 }
 
-// TestAFailureThatWillRepeatSettlesTheRow: MusicBrainz refuses the query itself,
-// as it will every time, so the rows keep their id and the pass ends all the same.
-// The second row asks nothing.
+// TestAFailureThatWillRepeatSettlesTheRow: MusicBrainz refuses the soprano's name
+// itself (HTTP 400), as it will every time, and answers for the tenor's. Her rows keep
+// their id and the pass ends all the same, whatever it answers for him.
 func TestAFailureThatWillRepeatSettlesTheRow(t *testing.T) {
+	for _, tc := range []struct{ name, answer, want, counts string }{
+		{"an id of his own", secondID, secondID, "listed=3 another=1 cleared=0 confirmed=0 left=2"},
+		{"the stored id", karajanID, karajanID, "listed=3 another=0 cleared=0 confirmed=1 left=2"},
+		{"nobody", "", "", "listed=3 another=0 cleared=1 confirmed=0 left=2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newStoredIDs(t)
+			r.finished(karajanID, song(aria1, soprano), song(aria2, soprano), song(tenorAria, tenor), song(overture, "Karajan"))
+			before := r.rows()
+			r.mb.set(func() { r.mb.answers[soprano], r.mb.ids[tenor] = answerWith(http.StatusBadRequest, ""), tc.answer })
+			r.turn()
+			r.wantIDs(map[string]string{aria1: karajanID, aria2: karajanID, tenorAria: tc.want, overture: karajanID})
+			r.wantUnmoved(before, aria1, aria2, overture)
+			r.wantSearched(soprano, tenor)
+			r.wantPass(1, true)
+			r.wantLines(tc.counts)
+		})
+	}
+}
+
+// TestARefusalAloneSettlesNothing: a wrong address can refuse every name, so a refusal
+// settles its row only in a pass that had an answer to a request of its own. An id that
+// an ordinary lookup left in the cache is no such answer.
+func TestARefusalAloneSettlesNothing(t *testing.T) {
+	refuses := answerWith(http.StatusBadRequest, "")
+	t.Run("every name is refused", func(t *testing.T) {
+		r := newStoredIDs(t)
+		r.finished(karajanID, song(aria1, soprano), song(aria2, soprano), song(tenorAria, tenor), song(overture, "Karajan"))
+		before := r.rows()
+		r.mb.set(func() { r.mb.answers[""] = refuses })
+		r.turn()
+		r.wantUnmoved(before, aria1, aria2, tenorAria, overture)
+		r.wantSearched(soprano, tenor)
+		r.wantPass(1, false)
+		r.wantLines("listed=3 another=0 cleared=0 confirmed=0 left=3")
+
+		r.mb.set(func() { r.mb.answers = nil })
+		r.after(time.Hour)
+		r.turn()
+		r.wantIDs(map[string]string{aria1: "", aria2: "", tenorAria: "", overture: karajanID})
+		r.wantSearched(soprano, tenor, soprano, tenor)
+		r.wantPass(2, true)
+	})
+	t.Run("the other id was in the cache", func(t *testing.T) {
+		r := newStoredIDs(t)
+		r.finished(karajanID, song(aria1, soprano), song(aria2, tenor), song(overture, "Karajan"))
+		r.arrives(song(tenorAria, tenor))
+		r.mb.set(func() { r.mb.ids[tenor] = secondID })
+		r.turn()
+		r.wantPass(0, false)
+		r.mb.set(func() { r.mb.answers[soprano] = refuses })
+		r.turn()
+		r.wantIDs(map[string]string{aria1: karajanID, aria2: secondID, tenorAria: secondID, overture: karajanID})
+		r.wantSearched(tenor, soprano)
+		r.wantPass(1, false)
+	})
+}
+
+// TestARefusalSettlesForItsAddressAlone: MusicBrainz's address can change while the
+// bridge runs. A refusal settles its row beside an answer from the address that gave it,
+// while that one is configured as the list ends, so none of these passes sets the mark.
+func TestARefusalSettlesForItsAddressAlone(t *testing.T) {
+	const alto = "Silent Alto"
+	refuses := answerWith(http.StatusBadRequest, "")
+	for _, tc := range []struct {
+		name          string
+		during        bool                        // the address changes during the first search, not after it
+		first, second map[string]http.HandlerFunc // what each address answers but nobody
+		asked, then   []string                    // the names searched for at each
+		kept          []string                    // the rows that keep Karajan's id
+	}{
+		{
+			"an answer, then an address that refuses every name", false,
+			nil, map[string]http.HandlerFunc{"": refuses},
+			[]string{soprano}, []string{alto, tenor}, []string{aria2, tenorAria},
+		},
+		{
+			"an answer the address changed under", true,
+			nil, map[string]http.HandlerFunc{"": refuses},
+			[]string{soprano}, []string{alto, tenor}, []string{aria2, tenorAria},
+		},
+		{
+			"a refusal and an answer, then an address that answers", false,
+			map[string]http.HandlerFunc{soprano: refuses}, nil,
+			[]string{soprano, alto}, []string{tenor}, []string{aria1},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newStoredIDs(t)
+			move := r.movable()
+			second, url := newFakeMusicBrainz(t)
+			r.finished(karajanID, song(aria1, soprano), song(aria2, alto), song(tenorAria, tenor), song(overture, "Karajan"))
+			before := r.rows()
+			r.mb.set(func() { r.mb.answers = tc.first })
+			second.set(func() { second.answers = tc.second })
+			if tc.during {
+				r.mb.set(func() { r.mb.onSearch = func() { move(url) } })
+			} else {
+				// Once the first row is written, its search has ended.
+				r.store.SetSyncHooks(manifest.SyncHooks{Library: func(int64) { move(url) }})
+			}
+			r.turn()
+			want := map[string]string{aria1: "", aria2: "", tenorAria: "", overture: karajanID}
+			for _, file := range tc.kept {
+				want[file] = karajanID
+			}
+			r.wantIDs(want)
+			r.wantUnmoved(before, tc.kept...)
+			r.wantSearched(tc.asked...)
+			if then, _ := second.asked(); !slices.Equal(then, tc.then) {
+				t.Errorf("the second address was asked for %q, want %q", then, tc.then)
+			}
+			r.wantPass(1, false)
+
+			second.set(func() { second.answers = nil })
+			r.after(time.Hour)
+			r.turn()
+			r.wantIDs(map[string]string{aria1: "", aria2: "", tenorAria: "", overture: karajanID})
+			r.wantPass(2, true)
+		})
+	}
+}
+
+// TestAFailedSearchIsNoAnswer: a search that ends in anything but MusicBrainz's list or
+// a refusal of the name says nothing about the performer, a 200 without the list
+// included. The row keeps its id, the log says why, three such performers in a row end
+// the pass, and the next pass corrects them all, in the same process.
+func TestAFailedSearchIsNoAnswer(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		answer http.HandlerFunc
+	}{
+		{"the connection ends before the answer", func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }},
+		{"HTTP 401", answerWith(http.StatusUnauthorized, "")},
+		{"HTTP 403", answerWith(http.StatusForbidden, "")},
+		{"HTTP 404", answerWith(http.StatusNotFound, "")},
+		{"a page that is not JSON", answerWith(http.StatusOK, "<html>Sign in</html>")},
+		{"an object with nothing in it", answerWith(http.StatusOK, `{}`)},
+		{"an error with status 200", answerWith(http.StatusOK, `{"error":"The search server is busy."}`)},
+		{"null", answerWith(http.StatusOK, `null`)},
+		{"null for the list", answerWith(http.StatusOK, `{"artists":null}`)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newStoredIDs(t)
+			names, tracks := choir(5)
+			r.finished(karajanID, append(tracks, song(overture, "Karajan"))...)
+			before := r.rows()
+			r.mb.set(func() { r.mb.answers[""] = tc.answer })
+			r.turn()
+			r.wantUnmoved(before, slices.Collect(maps.Keys(before))...)
+			r.wantSearched(names[:3]...)
+			r.wantPass(1, false)
+			r.wantLines("listed=5 another=0 cleared=0 confirmed=0 left=5")
+			if got := r.log.Lines("MB artist search"); len(got) != 3 {
+				t.Errorf("logged %q for the searches, want a line for each of the three", got)
+			}
+
+			r.mb.set(func() { r.mb.answers = nil })
+			r.after(time.Hour)
+			r.turn()
+			for file, row := range r.rows() {
+				if id := row.tags["artistMBID"]; file != overture && id != nil {
+					t.Errorf("%s has the artist id %v, want none", file, id)
+				}
+			}
+			r.wantSearched(append(names[:3:3], names...)...)
+			r.wantPass(2, true)
+		})
+	}
+}
+
+// TestACachedFailureDoesNotKeepThePassFromAsking: an ordinary track of the soprano's was
+// looked up while MusicBrainz answered 404, which the enricher keeps until the process
+// ends, so that her other tracks don't ask again. The pass asks for her all the same.
+func TestACachedFailureDoesNotKeepThePassFromAsking(t *testing.T) {
 	r := newStoredIDs(t)
-	r.finished(karajanID, song(aria1, soprano), song(aria2, soprano), song(overture, "Karajan"))
-	before := r.rows()
-	r.mb.set(func() { r.mb.status = http.StatusBadRequest })
+	r.finished(karajanID, song(aria1, soprano), song(overture, "Karajan"))
+	r.arrives(song(aria2, soprano))
+	r.mb.set(func() { r.mb.answers[soprano] = answerWith(http.StatusNotFound, "") })
 	r.turn()
-	r.wantUnmoved(before, aria1, aria2, overture)
+	r.wantIDs(map[string]string{aria1: karajanID, aria2: "", overture: karajanID})
 	r.wantSearched(soprano)
+	r.wantPass(0, false)
+
+	r.mb.set(func() { r.mb.answers, r.mb.ids[soprano] = nil, sopranoID })
+	r.turn()
+	r.wantIDs(map[string]string{aria1: sopranoID, aria2: "", overture: karajanID})
+	r.wantSearched(soprano, soprano)
 	r.wantPass(1, true)
-	r.wantLines("listed=2 another=0 cleared=0 confirmed=0 left=2")
+}
+
+// TestAPerformerIsAskedForOnceInAPass: three tracks of a performer whose search fails are
+// one failure, so the pass gets to the performer after her. It asks for her again an
+// hour later.
+func TestAPerformerIsAskedForOnceInAPass(t *testing.T) {
+	const encore = "K/Arias/0.flac"
+	r := newStoredIDs(t)
+	r.finished(karajanID, song(encore, soprano), song(aria1, soprano), song(aria2, soprano), song(tenorAria, tenor),
+		song(overture, "Karajan"))
+	before := r.rows()
+	r.mb.set(func() { r.mb.answers[soprano] = answerWith(http.StatusServiceUnavailable, "") })
+	r.turn()
+	r.wantIDs(map[string]string{encore: karajanID, aria1: karajanID, aria2: karajanID, tenorAria: "", overture: karajanID})
+	r.wantUnmoved(before, encore, aria1, aria2, overture)
+	r.wantSearched(soprano, tenor)
+	r.wantPass(1, false)
+	r.wantLines("listed=4 another=0 cleared=1 confirmed=0 left=3")
+
+	r.mb.set(func() { r.mb.answers = nil })
+	r.after(time.Hour)
+	r.turn()
+	r.wantIDs(map[string]string{encore: "", aria1: "", aria2: "", tenorAria: "", overture: karajanID})
+	r.wantSearched(soprano, tenor, soprano)
+	r.wantPass(2, true)
+}
+
+// TestANewListAsksForNoFailedNameAgain: a scan throws the list away after the soprano's
+// search failed. The list made after it belongs to the same pass: it does not ask for
+// her again, her rows still keep the library from its mark, and she is asked for once
+// the hour has passed.
+func TestANewListAsksForNoFailedNameAgain(t *testing.T) {
+	for _, status := range []int{http.StatusServiceUnavailable, http.StatusNotFound} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			r := newStoredIDs(t)
+			names, tracks := choir(25)
+			r.finished(karajanID, append(tracks, song(aria1, soprano), song(aria2, soprano), song(tenorAria, soprano),
+				song(overture, "Karajan"))...)
+			before := r.rows()
+			r.mb.set(func() { r.mb.answers[soprano] = answerWith(status, "") })
+			r.turn()
+			r.wantSearched(append([]string{soprano}, names[:17]...)...)
+			r.scanning.Store(true)
+			r.turn()
+			r.scanning.Store(false)
+			r.turn()
+			searched := append([]string{soprano}, names...)
+			r.wantSearched(searched...)
+			r.wantUnmoved(before, aria1, aria2, tenorAria)
+			r.wantPass(2, false)
+			r.wantLines("listed=28 another=0 cleared=17 confirmed=0 left=11", "listed=11 another=0 cleared=8 confirmed=0 left=3")
+
+			r.mb.set(func() { r.mb.answers = nil })
+			r.after(time.Hour)
+			r.turn()
+			r.wantSearched(append(searched, soprano)...)
+			r.wantPass(3, true)
+		})
+	}
+}
+
+// TestACorrectedRowSaysWhichIDItLost: the app keeps one id for an artist, so a row that
+// only arrives without one cannot tell it that the old id was another's. A row the pass
+// stamped names the id it took off, whether another took its place or none: in the store,
+// in the manifest, whole and by pages, and in the delta since before the pass. A row it
+// confirmed, one whose name was refused and one it never took have no such key.
+func TestACorrectedRowSaysWhichIDItLost(t *testing.T) {
+	const alto, bass, bassAria = "Silent Alto", "Known Bass", "K/Arias/4.flac"
+	ctx := context.Background()
+	r := newStoredIDs(t)
+	r.finished(karajanID, song(aria1, soprano), song(aria2, alto), song(tenorAria, tenor), song(bassAria, bass),
+		song(overture, "Karajan"))
+	r.mb.set(func() {
+		r.mb.ids[soprano], r.mb.ids[bass] = sopranoID, karajanID
+		r.mb.answers[tenor] = answerWith(http.StatusBadRequest, "")
+	})
+	var since int64
+	for _, row := range r.rows() {
+		since = max(since, row.at)
+	}
+	r.turn()
+	r.wantIDs(map[string]string{aria1: sopranoID, aria2: "", tenorAria: karajanID, bassAria: karajanID, overture: karajanID})
+	r.wantPass(1, true)
+
+	stored := map[string]any{}
+	for file, row := range r.rows() {
+		if id, ok := row.tags["artistMBIDWithdrawn"]; ok {
+			stored[file] = id
+		}
+	}
+	want := map[string]any{aria1: karajanID, aria2: karajanID}
+	if !maps.Equal(stored, want) {
+		t.Errorf("the rows with a withdrawn id are %v, want %v", stored, want)
+	}
+	provider := manifest.NewProvider(r.store, manifest.NewScanner(nil, r.store, ""))
+	for _, tc := range []struct {
+		name   string
+		tracks int
+		write  func(io.Writer) error
+	}{
+		{"the whole manifest", 5, func(w io.Writer) error {
+			return provider.WriteManifest(ctx, w, time.Time{}, formatgate.Set{})
+		}},
+		{"a page of it", 5, func(w io.Writer) error {
+			page, err := provider.BuildManifestPage(ctx, "", 100, formatgate.Set{})
+			return errors.Join(err, json.NewEncoder(w).Encode(page))
+		}},
+		{"the delta", 2, func(w io.Writer) error {
+			return provider.WriteManifest(ctx, w, time.Unix(0, since), formatgate.Set{})
+		}},
+	} {
+		var body bytes.Buffer
+		if err := tc.write(&body); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		var sent struct {
+			Tracks []map[string]any `json:"tracks"`
+		}
+		if err := json.Unmarshal(body.Bytes(), &sent); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		withdrawn := map[string]any{}
+		for _, track := range sent.Tracks {
+			if id, ok := track["artistMBIDWithdrawn"]; ok {
+				withdrawn[track["path"].(string)] = id
+			}
+		}
+		if len(sent.Tracks) != tc.tracks || !maps.Equal(withdrawn, want) {
+			t.Errorf("%s has %d tracks and the withdrawn ids %v, want %d and %v", tc.name, len(sent.Tracks), withdrawn, tc.tracks, want)
+		}
+	}
+}
+
+// TestAnOrdinaryLookupTakesAWithdrawnIDBack: once her row is looked up again MusicBrainz
+// names the withdrawn id for the soprano herself. The row then has it as her own and no
+// longer says that it is another's.
+func TestAnOrdinaryLookupTakesAWithdrawnIDBack(t *testing.T) {
+	r := newStoredIDs(t)
+	r.finished("", song(aria1, soprano))
+	r.stamp(aria1, func(tr *manifest.Track) { tr.ArtistMBIDWithdrawn = karajanID })
+	if n, err := r.store.ResetEnrichedMisses(context.Background()); n != 1 || err != nil {
+		t.Fatalf("queued %d rows again (%v), want 1", n, err)
+	}
+	r.mb.set(func() { r.mb.ids[soprano] = karajanID })
+	r.turn()
+	r.wantIDs(map[string]string{aria1: karajanID})
+	if id, ok := r.rows()[aria1].tags["artistMBIDWithdrawn"]; ok {
+		t.Errorf("the row has the id %s and says that %v was withdrawn", karajanID, id)
+	}
 }
 
 // TestARowAFingerprintMatchedIsNotLookedUpAgain: a fingerprint may have named the

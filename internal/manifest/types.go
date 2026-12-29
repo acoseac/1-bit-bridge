@@ -131,6 +131,9 @@ type Track struct {
 	// ArtistMBID is set by the enricher when a matching MusicBrainz artist
 	// was found. Used for artist-image endpoints (PR #9).
 	ArtistMBID string `json:"artistMBID,omitempty"`
+	// ArtistMBIDWithdrawn is the artist id this row carried until the bridge found
+	// that it is another artist's (backlog B1911b).
+	ArtistMBIDWithdrawn string `json:"artistMBIDWithdrawn,omitempty"`
 
 	// Enriched reports whether the bridge's enrichment loop has finished
 	// processing this track (regardless of outcome — empty MBID lookups
