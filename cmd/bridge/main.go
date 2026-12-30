@@ -7767,20 +7767,20 @@ func pairCmd(args []string, stdout, stderr io.Writer) int {
 	configPath := fs.String("config", "", configFlagUsage)
 	name := fs.String("name", "", "client name (e.g. \"iPhone 15 Pro\")")
 	uploadOnly := fs.Bool("upload-only", false, "make a token that can add music and do nothing else, not one for a device; prints its id and the token as one line of JSON")
-	grant := fs.String("grant", "", "with --upload-only: your own word for this permission, 1 to 64 characters of A-Z a-z 0-9 _ -; a token it has already is replaced")
+	var grants grantFlag
+	fs.Var(&grants, "grant", "with --upload-only: your own word for this permission, 1 to 64 characters of A-Z a-z 0-9 _ -; a token it has already is replaced")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if refuseStrayArgument(fs, "pair", stderr) {
+	if refuseStrayArgument(fs, "pair", stderr) || refuseSecondGrant("pair", grants, stderr) {
 		return 2
 	}
-	// By the flag, not by its value: --grant "", which is what a script's unset
-	// variable makes of it, must not pair a device.
-	if *uploadOnly != flagGiven(fs, "grant") {
+	// By the flag, not by its value: --grant "" must not pair a device.
+	if *uploadOnly != (len(grants) > 0) {
 		fmt.Fprintln(stderr, "pair: --upload-only and --grant go together")
 		return 2
 	}
-	if *uploadOnly && refuseBadGrant("pair", *grant, stderr) {
+	if *uploadOnly && refuseBadGrant("pair", grants[0], stderr) {
 		return 2
 	}
 	if *name == "" {
@@ -7788,7 +7788,7 @@ func pairCmd(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if *uploadOnly {
-		return pairUploadOnly(*configPath, *grant, *name, stdout, stderr)
+		return pairUploadOnly(*configPath, grants[0], *name, stdout, stderr)
 	}
 	store, exit := openTokenStoreFromCfg(*configPath, "pair", stderr)
 	if exit != 0 {

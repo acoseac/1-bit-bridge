@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -435,6 +435,59 @@ func TestTokenRevokeRefusesACallThatNamesNoOneToken(t *testing.T) {
 	in.requireUpload(t, raw, id)
 }
 
+// TestTokenRevokeTakesOneGrantACall: of two --grant the flag package keeps the
+// last, so the first one's token would stand while the command exits 0. A second
+// one is refused, the same word twice included, and no token is revoked. The call
+// with one grant answers 0, and 0 again when it is made again.
+func TestTokenRevokeTakesOneGrantACall(t *testing.T) {
+	in := newUploadInstall(t)
+	boxID, box := in.pairUpload(t, "box", "Old bridge")
+	otherID, other := in.pairUpload(t, "other", "Another box")
+	in.requireOneGrantACall(t, tokenRevokeCmd)
+	in.requireUpload(t, box, boxID)
+	in.requireUpload(t, other, otherID)
+	for _, call := range []string{"one grant", "the same call again"} {
+		var stdout, stderr bytes.Buffer
+		if code := tokenRevokeCmd([]string{"--config", in.cfg, "--grant", "box"}, &stdout, &stderr); code != 0 {
+			t.Errorf("%s: exit %d, stderr %q; want 0", call, code, stderr.String())
+		}
+	}
+	in.requireUpload(t, box, "")
+	in.requireUpload(t, other, otherID)
+}
+
+// TestPairUploadOnlyTakesOneGrantACall: the same rule where a token is made, so
+// neither grant gets one and neither loses the one it has.
+func TestPairUploadOnlyTakesOneGrantACall(t *testing.T) {
+	in := newUploadInstall(t)
+	boxID, box := in.pairUpload(t, "box", "Old bridge")
+	otherID, other := in.pairUpload(t, "other", "Another box")
+	in.requireOneGrantACall(t, pairCmd, "--upload-only", "--name", "A box")
+	in.requireUpload(t, box, boxID)
+	in.requireUpload(t, other, otherID)
+}
+
+// requireOneGrantACall runs cmd with two --grant and then args, and fails the
+// test unless it is exit 2 with nothing on stdout and, on stderr, one line that
+// says a call takes one grant, and every file of the install's data directory is
+// byte for byte as it was.
+func (in uploadInstall) requireOneGrantACall(t *testing.T, cmd func(args []string, stdout, stderr io.Writer) int, args ...string) {
+	t.Helper()
+	for _, grants := range [][2]string{{"box", "other"}, {"other", "box"}, {"box", "box"}, {"", "box"}, {"box", ""}} {
+		before := strayTree(t, in.data)
+		var stdout, stderr bytes.Buffer
+		code := cmd(append([]string{"--config", in.cfg, "--grant", grants[0], "--grant", grants[1]}, args...), &stdout, &stderr)
+		line, more, _ := strings.Cut(stderr.String(), "\n")
+		if code != 2 || stdout.Len() != 0 || !strings.Contains(line, "one grant for each call") || more != "" {
+			t.Errorf("grants %q: exit %d, stdout %q, stderr %q; want 2, nothing, and one line that says one grant for each call",
+				grants, code, stdout.String(), stderr.String())
+		}
+		if after := strayTree(t, in.data); after != before {
+			t.Errorf("grants %q changed the data directory:\n%s", grants, strayChanges(before, after))
+		}
+	}
+}
+
 // TestAnUploadTokenIsNeitherRotatedNorGivenAnExpiry: it can only be revoked, and
 // rotate and expire say so whether the token is there or not, exit 2, and change
 // nothing.
@@ -545,29 +598,4 @@ func TestTheUploadTokenCommandsLeaveNoRawToken(t *testing.T) {
 		said = append(said, stdout, stderr, fmt.Sprint(code))
 	}
 	requireNoRawTokenIn(t, filepath.Dir(in.cfg), []string{first, second, third}, append(said, rec.All()...)...)
-}
-
-// TestFlagGivenTellsAnEmptyValueFromNone: a flag given empty was given.
-func TestFlagGivenTellsAnEmptyValueFromNone(t *testing.T) {
-	for _, c := range []struct {
-		args []string
-		want bool
-	}{
-		{nil, false},
-		{[]string{"--other", "x"}, false},
-		{[]string{"--grant", ""}, true},
-		{[]string{"--grant="}, true},
-		{[]string{"--grant", "box"}, true},
-		{[]string{"word", "--grant", "box"}, false},
-	} {
-		set := flag.NewFlagSet("t", flag.ContinueOnError)
-		set.String("grant", "", "")
-		set.String("other", "", "")
-		if err := set.Parse(c.args); err != nil {
-			t.Fatal(err)
-		}
-		if got := flagGiven(set, "grant"); got != c.want {
-			t.Errorf("flagGiven after %q is %v, want %v", c.args, got, c.want)
-		}
-	}
 }

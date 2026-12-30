@@ -284,22 +284,23 @@ func tokenRevokeCmd(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("token revoke", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	configPath := fs.String("config", "", configFlagUsage)
-	grant := fs.String("grant", "", "in place of a token ID: revoke the token bridge pair --upload-only made for this grant (exit 0 also when it has none)")
+	var grants grantFlag
+	fs.Var(&grants, "grant", "in place of a token ID: revoke the token bridge pair --upload-only made for this grant (exit 0 also when it has none)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if refuseSecondArgument(fs, "token revoke", "token ID", stderr) {
+	if refuseSecondArgument(fs, "token revoke", "token ID", stderr) || refuseSecondGrant("revoke", grants, stderr) {
 		return 2
 	}
-	if flagGiven(fs, "grant") {
+	if len(grants) > 0 {
 		if fs.NArg() > 0 {
 			fmt.Fprintln(stderr, "revoke: name one token, by its ID or with --grant, not both")
 			return 2
 		}
-		if refuseBadGrant("revoke", *grant, stderr) {
+		if refuseBadGrant("revoke", grants[0], stderr) {
 			return 2
 		}
-		return revokeUploadToken(*configPath, "", *grant, stdout, stderr)
+		return revokeUploadToken(*configPath, "", grants[0], stdout, stderr)
 	}
 	if fs.NArg() < 1 {
 		fmt.Fprintln(stderr, "revoke: missing token ID argument")

@@ -589,7 +589,7 @@ func TestEachOneWordCommandCallsTheSecondArgumentRefusal(t *testing.T) {
 	pinRefusalCalls(t, "refuseSecondArgument", "token ID", []strayPin{
 		{"token.go", "tokenRotateCmd", "token rotate", "refuseUploadToken( openTokenStoreFromCfg("},
 		{"token.go", "tokenExpire", "token expire", "refuseUploadToken( *in openTokenStoreFromCfg("},
-		{"token.go", "tokenRevokeCmd", "token revoke", "*grant revokeUploadToken( openTokenStoreFromCfg("},
+		{"token.go", "tokenRevokeCmd", "token revoke", "grants[0] revokeUploadToken( openTokenStoreFromCfg("},
 	})
 }
 

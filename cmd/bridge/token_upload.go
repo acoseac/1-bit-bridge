@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"strings"
 
 	"github.com/acoseac/1-bit-bridge/internal/auth"
 )
@@ -15,6 +16,24 @@ import (
 // least of all: a damaged one stops nobody who makes, lists or revokes these.
 func uploadTokensIn(dataDir string) *auth.UploadStore {
 	return auth.NewUploadStore(filepath.Join(dataDir, uploadTokensFileName))
+}
+
+// grantFlag is every --grant one call gives, an empty one included, which is
+// what a script's unset variable makes of it. A plain string flag keeps the last
+// one alone, so the first grant's token would stand while the command exits 0.
+type grantFlag []string
+
+func (g *grantFlag) String() string     { return strings.Join(*g, ", ") }
+func (g *grantFlag) Set(v string) error { *g = append(*g, v); return nil }
+
+// refuseSecondGrant says whether a call of cmd gives more than one --grant, the
+// same word twice included.
+func refuseSecondGrant(cmd string, grants grantFlag, stderr io.Writer) bool {
+	if len(grants) < 2 {
+		return false
+	}
+	fmt.Fprintf(stderr, "%s: one grant for each call, and --grant is given %d times\n", cmd, len(grants))
+	return true
 }
 
 // refuseBadGrant says whether grant, as a --grant given to cmd holds it, is a

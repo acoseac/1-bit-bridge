@@ -99,15 +99,6 @@ func refuseSecondArgument(fs *flag.FlagSet, cmd, what string, stderr io.Writer) 
 	return true
 }
 
-// flagGiven says whether the arguments fs parsed name the flag, an empty value
-// included: a script whose variable is unset passes --grant "", which the flag's
-// value does not tell from a call that leaves --grant out.
-func flagGiven(fs *flag.FlagSet, name string) bool {
-	given := false
-	fs.Visit(func(f *flag.Flag) { given = given || f.Name == name })
-	return given
-}
-
 // configSearchPaths lists, in order, every location resolveConfigPath
 // would consult for the given explicit value. Used to build a not-found
 // error that names them, so "config not found" is actionable instead of
