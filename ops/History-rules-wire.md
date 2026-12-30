@@ -116,3 +116,47 @@
   `TestACopyTrashedBeforeItsStampIsClearedStaysDeleted`,
   `TestASuppressionOfATrashedCopyAnnouncesNothing` and
   `TestACopyServedAgainIsSentAndItsDeletionForgotten` pin it.
+
+- **…and where the media signer gives no answer, or its own 503
+  `media_unavailable`, the route answers `bridge` with the reason
+  `signer_unavailable` if `/v1/read` would serve that app that file at that
+  moment, and 503 `media_unavailable` as before if not** (2026-12-30, backlog
+  B2020; the entry on `POST /v1/media-url` is the one it goes on from). A
+  client never fetches from the bridge for a 503, so a signer that was down or
+  hung ended the song, though the bridge had the file and its byte route would
+  have served it to the same app.
+  **The reason is the bridge's own**, the sixth: the other five are a class's,
+  and the signer may name them too, but this one is refused from it. It is
+  additive, since a client takes a reason it does not know for a `bridge`
+  answer: no protocol version, no feature key.
+  **What it promises is what the byte route would do**, so the byte route's own
+  decision is asked, as things are at that moment and for the version the app
+  named in this request, the file opened again and found the same. Where that
+  refuses, the answer is 503 `media_unavailable`, with the signer's bounded
+  `Retry-After` where its own 503 led there, never the refusal's code: this
+  route did not promise it. The fetch that follows is judged again as it comes,
+  like any other. A song that route refuses while a silence stands is put to the
+  signer, and judged again where that decides nothing either.
+  **No answer means not one byte of one**: nothing at the socket, no listener
+  there, a connection that ended unread, a bound that passed with nothing read.
+  Anything else may hide a refusal and is answered as it was.
+  **What it costs, known and accepted.** A signer that gives no answer cannot
+  give the refusals only it can give, `fair_use_refused` among them. After a
+  silence the bridge asks it nothing for ten seconds about a file the byte route
+  would serve, so that one that hangs costs the songs already waiting on it its
+  bound and not every song; for up to ten seconds after the signer is back such a refusal is
+  therefore not seen either. No rate limit or quota of the bridge's own counts
+  the bytes it then serves: what bounds them is the judgement of each fetch, by
+  the app's version, the delivery policy and the library hold. They are counted
+  in the metrics document as before.
+  **Don't answer it for anything else the signer gave, answer the byte route's
+  own refusal in its place, take the reason from the signer, or give the route a
+  reason PROTOCOL.md's table does not name.**
+  `TestASongGoesOnThroughTheBridgeWhileTheSignerGivesNoAnswer`,
+  `TestASilentSignersAnswerIsTheByteRoutesOwnDecision`,
+  `TestASilentSignerTurnsNoRefusalIntoADelivery`,
+  `TestWhatIsNoSilenceAnswersAsBeforeAndIsNotRemembered`,
+  `TestAfterASilenceNoSongAsksTheSignerForTenSeconds`,
+  `TestABridgeAnswerTheBridgeCannotTakeRecordsNothing`,
+  `TestTheProtocolsReasonTableIsTheRoutes` and `TestExportIOSMediaURLFixtures`
+  pin it.

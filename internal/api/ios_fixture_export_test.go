@@ -245,18 +245,19 @@ func TestIOSOutputFixturesWithoutProvenance(t *testing.T) {
 	TestExportIOSOutputFixtures(t)
 }
 
-// renderSignerAnswers is the answers of POST /v1/media-url that only the
-// signer gives, each a case name and the route's response: set by the Linux
-// tests (media_url_linux_test.go), where the signer's transport runs, and
-// nil elsewhere.
+// renderSignerAnswers is the answers of POST /v1/media-url to a resolve the
+// signer is asked for, each a case name and the route's response: set by the
+// Linux tests (media_url_linux_test.go), where the signer's transport runs,
+// and nil elsewhere.
 var renderSignerAnswers func(t *testing.T) map[string]*httptest.ResponseRecorder
 
 // TestExportIOSMediaURLFixtures renders POST /v1/media-url's answers (backlog
 // B1004 PR 3c) through Server.Handler(), the shapes the app decodes: each
 // bridge reason, every error the route writes with its headers, and, on
-// Linux, the direct answer and the signer's refusals; each is checked here
-// whether or not it is exported, and BRIDGE_EXPORT_IOS_FIXTURES writes them
-// as media_url_answers.json. The export runs on Linux alone.
+// Linux, the direct answer, the signer's refusals and the bridge's reason
+// where the signer gives no answer; each is checked here whether or not it is
+// exported, and BRIDGE_EXPORT_IOS_FIXTURES writes them as
+// media_url_answers.json. The export runs on Linux alone.
 func TestExportIOSMediaURLFixtures(t *testing.T) {
 	cases := map[string]*httptest.ResponseRecorder{}
 	fx := newResolverFixture(t)
@@ -310,6 +311,18 @@ func TestExportIOSMediaURLFixtures(t *testing.T) {
 			}
 		case strings.Contains(name, "direct"):
 			want = []string{"delivery", "url", "expiresAt", "size", "objectVersion", "etag"}
+		}
+		// A case is named for its answer: an error's status and code, or a
+		// 200's own delivery, a bridge's with its reason.
+		answer := strconv.Itoa(rr.Code) + " " + rr.Header().Get(directmedia.HeaderErrorCode)
+		if rr.Code == http.StatusOK {
+			answer = strings.Trim(string(body["delivery"]), `"`)
+			if reason := body["reason"]; reason != nil {
+				answer += " " + strings.Trim(string(reason), `"`)
+			}
+		}
+		if answer != name {
+			t.Errorf("%s: answered %d %s", name, rr.Code, rr.Body.Bytes())
 		}
 		if len(body) != len(want) {
 			t.Errorf("%s: members %v, want %v", name, slices.Sorted(maps.Keys(body)), want)

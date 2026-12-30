@@ -278,15 +278,15 @@ func TestTheSignersRollbackIsRecordedAndClassifiedAgain(t *testing.T) {
 }
 
 // TestABridgeAnswerTheBridgeCannotTakeRecordsNothing: a reason that
-// contradicts the request, one it does not know, and a rollback whose
-// version is missing, 0, 2^53 or a string, are 503 media_unavailable with
-// no fact.
+// contradicts the request, one it does not know, the bridge's own
+// signer_unavailable among them, and a rollback whose version is missing, 0,
+// 2^53 or a string, are 503 media_unavailable with no fact.
 func TestABridgeAnswerTheBridgeCannotTakeRecordsNothing(t *testing.T) {
 	fx, fake := signerFixture(t)
 	for _, raw := range []string{
 		`{"delivery":"bridge","reason":"not_migrated"}`, `{"delivery":"bridge","reason":"local_variant"}`,
 		`{"delivery":"bridge","reason":"verified"}`, `{"delivery":"bridge","reason":"eligible"}`,
-		`{"delivery":"bridge","reason":"later"}`, `{"delivery":"bridge"}`,
+		`{"delivery":"bridge","reason":"later"}`, `{"delivery":"bridge"}`, `{"delivery":"bridge","reason":"signer_unavailable"}`,
 		`{"delivery":"bridge","reason":"operator_rollback"}`, `{"delivery":"bridge","reason":"operator_rollback","policyVersion":0}`,
 		`{"delivery":"bridge","reason":"operator_rollback","policyVersion":9007199254740992}`,
 		`{"delivery":"bridge","reason":"operator_rollback","policyVersion":"43"}`,
@@ -306,8 +306,9 @@ func TestABridgeAnswerTheBridgeCannotTakeRecordsNothing(t *testing.T) {
 // answer and records its new stat as not published, answered
 // publication_pending; an invalid 200 is 503 with no fact though it moved;
 // a second stat that fails (the file gone, a directory) is 503 with no
-// fact; and a 4xx, a 5xx or an unknown status takes no second stat and
-// records no fact, however the file moved.
+// fact; and a 4xx, a 5xx or an unknown status answers as it stands and
+// records no fact, however the file moved, the signer's own 503
+// media_unavailable included, after which the file is looked at again.
 func TestASecondStatThatMovedIsRecordedAndClassifiedAgain(t *testing.T) {
 	fx, fake := signerFixture(t)
 	size, _ := fx.bigStat()
@@ -371,8 +372,10 @@ func TestASecondStatThatMovedIsRecordedAndClassifiedAgain(t *testing.T) {
 // where the header and the envelope name it alike: 400 invalid_path and
 // invalid_variant as they are, 400 bad_request 500 internal, 403
 // fair_use_refused as it is, 403 library_held with the library scope as it
-// is and without it 503, 503 policy_unavailable as it is, and everything
-// else, no answer included, 503 media_unavailable; none records a fact.
+// is and without it 503, 429 rate_limited and 503 policy_unavailable as they
+// are, and everything else 503 media_unavailable, though /v1/read serves the
+// app; but no answer at all and the signer's own 503 media_unavailable are
+// bridge signer_unavailable there; none records a fact.
 func TestEachSignerAnswerIsItsRoutesCode(t *testing.T) {
 	fx, fake := signerFixture(t)
 	for _, c := range []struct {
@@ -389,17 +392,30 @@ func TestEachSignerAnswerIsItsRoutesCode(t *testing.T) {
 		{"library_held with its scope", signerRefusal(403, "library_held", "X-Onebit-Error-Scope", "library"), 403, "library_held", "library"},
 		{"library_held without its scope", signerRefusal(403, "library_held"), 503, "media_unavailable", ""},
 		{"policy_unavailable", signerRefusal(503, "policy_unavailable"), 503, "policy_unavailable", ""},
+		{"rate_limited", signerRefusal(429, "rate_limited", "Retry-After", "30"), 429, "rate_limited", ""},
+		{"media_unavailable", signerRefusal(503, "media_unavailable", "Retry-After", "30"), 200, "signer_unavailable", ""},
+		{"media_unavailable at another status", signerRefusal(500, "media_unavailable"), 503, "media_unavailable", ""},
+		{"a 503 with a code it does not know", signerRefusal(503, "overloaded"), 503, "media_unavailable", ""},
+		{"a 503 whose header alone says media_unavailable", directmediatest.Answer{Status: 503,
+			Header: http.Header{"X-Onebit-Error-Code": {"media_unavailable"}}, Body: "down"}, 503, "media_unavailable", ""},
+		{"a 503 whose envelope alone says media_unavailable", directmediatest.Answer{Status: 503,
+			Body: `{"error":"media_unavailable","message":"x"}`}, 503, "media_unavailable", ""},
 		{"forbidden", signerRefusal(403, "forbidden"), 503, "media_unavailable", ""},
 		{"a 404 of a signer that does not speak v1", signerRefusal(404, "not_found"), 503, "media_unavailable", ""},
 		{"a header and an envelope apart", directmediatest.Answer{Status: 400, Header: http.Header{"X-Onebit-Error-Code": {"invalid_path"}},
 			Body: `{"error":"bad_request","message":"x"}`}, 503, "media_unavailable", ""},
 		{"an envelope alone", directmediatest.Answer{Status: 403, Body: `{"error":"fair_use_refused","message":"x"}`}, 503, "media_unavailable", ""},
-		{"closed unread", directmediatest.Answer{CloseUnread: true}, 503, "media_unavailable", ""},
+		{"closed unread", directmediatest.Answer{CloseUnread: true}, 200, "signer_unavailable", ""},
 		{"no HTTP answer", directmediatest.Answer{Raw: []byte("garbage\r\n\r\n")}, 503, "media_unavailable", ""},
 	} {
+		fx.rewire(nil) // a resolver that has not met a signer giving no answer
 		fake.Program(c.answer)
 		resp, body := fx.resolve(`{"path":"` + dmBig + `"}`)
-		wantRouteError(t, resp, body, c.status, c.code)
+		if c.status == http.StatusOK {
+			wantBridge(t, resp, body, c.code)
+		} else {
+			wantRouteError(t, resp, body, c.status, c.code)
+		}
 		if got := resp.Header.Get(directmedia.HeaderErrorScope); got != c.scope {
 			t.Errorf("%s: X-Onebit-Error-Scope %q, want %q", c.name, got, c.scope)
 		}
@@ -412,7 +428,8 @@ func TestEachSignerAnswerIsItsRoutesCode(t *testing.T) {
 // TestRetryAfterIsHeldToItsBounds: the 503's Retry-After held to 1 to 60 s
 // and left out where it is no base-10 integer; the 429's held to 1 to 3600
 // s, and a 429 with none, or one that is no base-10 integer, is §2.7's last
-// row, 503 media_unavailable with no Retry-After.
+// row, 503 media_unavailable with no Retry-After. The app is one below the
+// cutoff's version, which /v1/read refuses, so the signer's 503 stands.
 func TestRetryAfterIsHeldToItsBounds(t *testing.T) {
 	fx, fake := signerFixture(t)
 	for _, c := range []struct {
@@ -435,7 +452,7 @@ func TestRetryAfterIsHeldToItsBounds(t *testing.T) {
 			a.Header.Set("Retry-After", c.sent)
 		}
 		fake.Program(a)
-		resp, body := fx.resolve(`{"path":"` + dmBig + `"}`)
+		resp, body := fx.resolveAs("2.3")
 		status := map[string]int{"media_unavailable": 503, "rate_limited": 429}[c.got]
 		wantRouteError(t, resp, body, status, c.got)
 		if got := resp.Header.Get("Retry-After"); got != c.want || (c.want == "") != (len(resp.Header.Values("Retry-After")) == 0) {
@@ -573,23 +590,29 @@ func TestAPathThatIsNotAFileIsInvalidPath(t *testing.T) {
 	wantRouteError(t, resp, body, http.StatusBadRequest, "invalid_path")
 }
 
-// The answers only the signer gives, for the app's fixtures
-// (TestExportIOSMediaURLFixtures): the direct answer, and the signer's 429
-// and 403.
+// The answers of a resolve the signer is asked for, for the app's fixtures
+// (TestExportIOSMediaURLFixtures), to an app that names no version: the
+// direct answer, and the signer's 429, 403 and 503; and to one /v1/read
+// serves, the bridge's own where the signer gives none.
 func init() {
 	renderSignerAnswers = func(t *testing.T) map[string]*httptest.ResponseRecorder {
 		fx, fake := signerFixture(t)
 		size, _ := fx.bigStat()
 		out := map[string]*httptest.ResponseRecorder{}
 		for name, a := range map[string]directmediatest.Answer{
-			"direct":                directAnswer(size, func(m map[string]any) { m["url"] = "https://media.example/media?t=<opaque-capability>" }),
-			"429 rate_limited":      signerRefusal(http.StatusTooManyRequests, "rate_limited", "Retry-After", "30"),
-			"403 fair_use_refused":  signerRefusal(http.StatusForbidden, "fair_use_refused"),
-			"503 media_unavailable": signerRefusal(http.StatusServiceUnavailable, "media_unavailable", "Retry-After", "20"),
+			"direct":                    directAnswer(size, func(m map[string]any) { m["url"] = "https://media.example/media?t=<opaque-capability>" }),
+			"429 rate_limited":          signerRefusal(http.StatusTooManyRequests, "rate_limited", "Retry-After", "30"),
+			"403 fair_use_refused":      signerRefusal(http.StatusForbidden, "fair_use_refused"),
+			"503 media_unavailable":     signerRefusal(http.StatusServiceUnavailable, "media_unavailable", "Retry-After", "20"),
+			"bridge signer_unavailable": {CloseUnread: true},
 		} {
+			fx.rewire(nil) // a resolver that has not met a signer giving no answer
 			fake.Program(a)
 			req := httptest.NewRequest(http.MethodPost, "/v1/media-url", strings.NewReader(`{"path":"`+dmBig+`"}`))
 			req.Header.Set("Authorization", "Bearer "+fx.token)
+			if strings.HasPrefix(name, "bridge ") {
+				req.Header.Set("X-Client-Version", "2.4")
+			}
 			rr := httptest.NewRecorder()
 			fx.srv.Handler().ServeHTTP(rr, req)
 			out[name] = rr

@@ -108,9 +108,22 @@ type Error struct {
 	// Status is GET /v1/health's where it answered (FailUnhealthy).
 	Status int
 	cause  error
+	unread bool // FailDeadline's: it passed before a byte of an answer was read
 }
 
 func (e *Error) Error() string { return "signer: " + string(e.Failure) }
+
+// silent reports whether the signer gave no byte of an answer: nothing at its
+// socket, no listener there, a connection that ended unread, or a bound that
+// passed before a byte was read. Any other failure can hide a refusal, one
+// once an answer had begun among them.
+func (e *Error) silent() bool {
+	switch e.Failure {
+	case FailMissing, FailRefused, FailClosedUnread:
+		return true
+	}
+	return e.Failure == FailDeadline && e.unread
+}
 
 // Unwrap is the cause beneath, for errors.Is: an errno or one of a few
 // sentinels (a deadline, an end of file, no peer check), never the network's
@@ -175,7 +188,11 @@ func (s *Signer) Do(ctx context.Context, method, path string, body []byte, heade
 	}
 	req.Close = true
 	if err := req.Write(conn); err != nil {
-		return nil, failure(ctx, exch, err, true)
+		// A signer that answers and closes with the request unread fails its
+		// write too: a byte of that answer, still there to read, tells the two
+		// apart.
+		n, _ := conn.Read(make([]byte, 1))
+		return nil, failure(ctx, exch, err, n == 0)
 	}
 	// The answer's head, to the blank line that ends it, is bounded at
 	// MaxAnswerBytes: the reader lets the head's bound and one buffer more
@@ -266,9 +283,10 @@ func (s *Signer) dial(ctx context.Context) (*net.UnixConn, error) {
 }
 
 // failure is the closed outcome of err: ctx's own error where the caller's
-// context ended first; the deadline; the socket missing or refused; closed
-// unread where the connection ended before a byte of an answer came; and
-// malformed for anything else.
+// context ended first; the deadline, with whether a byte of an answer had
+// been read by then; the socket missing or refused; closed unread where the
+// connection ended before a byte of an answer came; and malformed for
+// anything else.
 func failure(ctx, exch context.Context, err error, nothingRead bool) error {
 	var e *Error
 	if errors.As(err, &e) {
@@ -279,7 +297,9 @@ func failure(ctx, exch context.Context, err error, nothingRead bool) error {
 	}
 	var ne net.Error
 	if exch.Err() != nil || (errors.As(err, &ne) && ne.Timeout()) {
-		return fail(FailDeadline, err)
+		e = fail(FailDeadline, err)
+		e.unread = nothingRead
+		return e
 	}
 	switch {
 	case errors.Is(err, syscall.ENOENT):
