@@ -100,13 +100,15 @@ Each break was made alone, on a copy built in through `go test -overlay`, and tu
 
 Two gaps that no test had shown. A part of another length was renamed into the library as it was, by a retry as by a
 first commit. And a staging disk that went away after a file's record was read, but before its part was looked for, let
-an old file of the same length pass for the new one where the session overwrites; the commit then ended the upload. The
-record is read again now before a file is taken for landed. Both tests turned red with their line taken out:
+an old file of the same length pass for the new one where the session overwrites; the commit then ended the upload.
+Reading the record once more was not enough: a disk that is back by then shows it. A part is gone now only where one
+open folder has the record and not the part (`stagedFile`). Each test turned red with its part of this taken out:
 
 | Break | Test |
 |---|---|
 | the length of a part not asked | `TestAnUploadedCopyOfAnotherLengthIsNotBroughtIn` |
-| the record not read again | `TestAStagingDiskThatGoesBeforeItsFileIsLookedForIsNoLanding` |
+| a part taken for gone by its path alone | `TestAStagingDiskThatGoesBeforeItsFileIsLookedForIsNoLanding` |
+| the same, with the record read again by its path | `TestAStagingDiskThatGoesBeforeItsFileIsLookedForIsNoLanding`, with the disk back at once |
 
 ### Older tests that changed
 

@@ -1100,11 +1100,11 @@
   (`fs.ErrNotExist` alone; any other error fails the file and keeps
   everything), a regular file of the declared size at the destination is the
   one that landed, and is skipped too. With nothing there, or a file of another
-  size, neither copy is left, and the file starts over. The file's record is
-  read before that, and once more before a file is taken for the one that
-  landed. It lies beside the part, so a staging disk that went away, between the
-  first of these reads and the look at the part too, makes the file incomplete
-  and lets nothing pass for landed.
+  size, neither copy is left, and the file starts over. A part is gone only where
+  the file's record lies beside its place, both asked of one open folder
+  (`stagedFile`): asked by path, a staging disk that went away and came back
+  between the two looks would hide the part and show the record. With the disk
+  away the file is incomplete, and nothing passes for landed.
 
   **A file that starts over** (`startOver`) is one whose part is gone as above,
   or whose staged bytes are not what the session recorded (`errPartChanged`),
