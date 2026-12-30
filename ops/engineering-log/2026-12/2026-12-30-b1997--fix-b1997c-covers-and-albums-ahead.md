@@ -19,6 +19,8 @@ Measured on a Raspberry Pi 400 with a made-up library of 22,000 songs and 1,900 
 - **A catalog is kept where the store says that nothing changed.** Each carries the store's `LibraryWatermark` as read
   before its build. Where only the epoch moved, a reader reads the mark again. Two equal marks mean that no write that
   moves it landed in between, so the catalog is stored again under the new epoch and given out, whatever its age.
+- **A catalog of a later epoch than the reader's stands as it is.** Stored again under the reader's it would go back,
+  and the next warm would build a library that has not changed.
 - **The first mark is read before the build.** A song written while the fold runs may not be in it. A mark read after
   the fold would hold that song's stamp, and the next idle scan would keep a catalog without the song.
 - **The marks are compared for equality, never for "not later".** A tombstone that is cleared or pruned can lower the
@@ -37,12 +39,16 @@ Measured on a Raspberry Pi 400 with a made-up library of 22,000 songs and 1,900 
   name and the single flight are a request's own. A key is taken once a pass, and one that fails waits for the next.
 - **Whoever wrote a copy says so**, in `manifest.EnsureThumb`'s answer. `resolveArtworkTier` is also content with an
   original that is small enough and with a copy that was there, and a caller that joined another's flight wrote nothing.
+- **A picture replaced while its copy is made is copied again.** Once the copy is written, `EnsureThumb` looks at the
+  picture a second time. If its time or size is another, or it is gone, the copy is removed, the stored picture is
+  served and the next request makes the new copy. Left there, the old copy is the younger file and passes for fresh for
+  good, and a browser may keep an artist's old portrait for a year as the new one's.
 - **The pass yields.** After each copy it wrote it rests for as long as that copy took, its wait for the one decoder
   included. A new request ends the pass after the cover in hand, and the next one begins at the newest albums.
 - **It makes none under a size cap** (`artwork.cacheMaxBytes`), where such copies would push out covers people have
   looked at, **and none on a disk with little room**: less than the automatic CarPlay copies leave free on theirs, 5 GiB
-  unless set. The bridge had no floor for the data folder's disk to go by. A probe that fails counts as no room, and all
-  of it is asked before each cover.
+  unless set. The disk asked is the one the copies go to, which need not be the data folder's: `artwork/` can be a link.
+  The bridge had no floor for it. A probe that fails counts as no room, and all of it is asked before each cover.
 - **serve waits for both loops at its stop**, as for every background writer: both read the store. A build under way is
   waited for, and none is begun.
 - **A reader who left while the mark was read** starts no build and is no fault in the log. The old code never saw a
@@ -105,10 +111,11 @@ albums and 1,688 covers in the sizes a scan stores, 600 to 1,200 px. The median 
 
 ### Tests and controls
 
-31 tests are new. Of the first 29, twenty were red on the old behaviour or, for the covers, on a simple loop over the
-catalog, and the other nine were each shown red by a change to the code. The last two came with a last reading of the
+34 tests are new. Of the first 29, twenty were red on the old behaviour or, for the covers, on a simple loop over the
+catalog, and the other nine were each shown red by a change to the code. The next two came with a last reading of the
 change, for faults it had brought in itself: a reader who left was logged as an error, and a build that the stop had cut
-short as a warning.
+short as a warning. A review brought three more, each red before its change: `TestACatalogOfALaterEpochStandsAsItIs`,
+`TestAPictureReplacedDuringItsCopyIsCopiedAgain` and `TestAPortraitReplacedDuringItsCopyIsServedAsItIsNow`.
 
 - `TestASongWrittenDuringABuildIsInTheNextCatalog` writes its song between the fold's end and the catalog's being
   stored, and moves the epoch only later. With the epoch moved at once, its own check throws that build away, and a mark
@@ -119,7 +126,7 @@ short as a warning.
 - `TestServeHasAlbumCoversReadyWithNobodyAsking` runs serve over a library with a cover and asks for nothing.
   `TestServeJoinsTheCatalogsWarmAndTheCovers` holds that its stop waits for both loops.
 
-28 changes to the code, made one at a time, were each caught by the tests that hold the point. Among them:
+41 changes to the code, made one at a time, were each caught by the tests that hold the point. Among them:
 
 - the first mark read after the build: the song written meanwhile is missing from the next catalog;
 - a keep that sets the time of the build to now: the refresh behind an old catalog never comes;
