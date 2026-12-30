@@ -296,48 +296,12 @@ func runBox() int {
 		return 1
 	}
 	defer os.RemoveAll(tmp)
-	lib := filepath.Join(tmp, "Music")
-	_ = os.MkdirAll(lib, 0o755)
-	cfg := &config.Config{
-		LibraryRoots:    []string{lib},
-		ListenAddress:   "127.0.0.1:7788",
-		AdminAddress:    "127.0.0.1:" + strconv.Itoa(port),
-		AdminLANAddress: a.String(),
-		DataDir:         filepath.Join(tmp, "data"),
-		ScanIntervalSec: 3600,
-		LibraryName:     "Routed",
-	}
-	_ = os.MkdirAll(cfg.DataDir, 0o755)
-	cfgPath := filepath.Join(tmp, "bridge.yaml")
-	if err := saveBoxConfig(cfg, cfgPath); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return 1
-	}
-	store, err := manifest.OpenStore(manifest.DefaultDBPath(cfg.DataDir))
+	srv, store, err := newBoxConsole(tmp, a.String(), port)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
 	defer store.Close()
-	tokens, err := auth.OpenStore(filepath.Join(cfg.DataDir, "tokens.json"))
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return 1
-	}
-	srv, err := admin.New(admin.Deps{
-		CfgHolder: config.NewRuntimeConfig(cfg),
-		CfgPath:   cfgPath,
-		Auth:      tokens,
-		Manifest:  store,
-		Scanner:   manifest.NewScanner(cfg.LibraryRoots, store, ""),
-		Resolver:  bridgefs.New(cfg.LibraryRoots),
-		StartedAt: time.Now(),
-		Restart:   func() {},
-	})
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return 1
-	}
 	hold := consolelan.Hold
 	if !held {
 		hold = func(int, bool) func(string, string, syscall.RawConn) error {
@@ -372,4 +336,64 @@ func runBox() int {
 	go func() { _, _ = io.Copy(io.Discard, os.Stdin); cancel() }()
 	_ = srv.ServeListener(ctx, loop)
 	return 0
+}
+
+// newBoxConsole builds the box's console over a config, a library folder and
+// stores of its own under dir. The caller closes the store.
+func newBoxConsole(dir, lanAddress string, port int) (*admin.Server, *manifest.Store, error) {
+	cfg := &config.Config{
+		LibraryRoots:    []string{filepath.Join(dir, "Music")},
+		ListenAddress:   "127.0.0.1:7788",
+		AdminAddress:    "127.0.0.1:" + strconv.Itoa(port),
+		AdminLANAddress: lanAddress,
+		DataDir:         filepath.Join(dir, "data"),
+		ScanIntervalSec: 3600,
+		LibraryName:     "Routed",
+	}
+	for _, d := range []string{cfg.LibraryRoots[0], cfg.DataDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			return nil, nil, err
+		}
+	}
+	cfgPath := filepath.Join(dir, "bridge.yaml")
+	if err := saveBoxConfig(cfg, cfgPath); err != nil {
+		return nil, nil, err
+	}
+	tokens, err := auth.OpenStore(filepath.Join(cfg.DataDir, "tokens.json"))
+	if err != nil {
+		return nil, nil, err
+	}
+	store, err := manifest.OpenStore(manifest.DefaultDBPath(cfg.DataDir))
+	if err != nil {
+		return nil, nil, err
+	}
+	srv, err := admin.New(admin.Deps{
+		CfgHolder:    config.NewRuntimeConfig(cfg),
+		CfgPath:      cfgPath,
+		Auth:         tokens,
+		UploadTokens: auth.NewUploadStore(filepath.Join(cfg.DataDir, "upload-tokens.json")),
+		Manifest:     store,
+		Scanner:      manifest.NewScanner(cfg.LibraryRoots, store, ""),
+		Resolver:     bridgefs.New(cfg.LibraryRoots),
+		StartedAt:    time.Now(),
+		Restart:      func() {},
+	})
+	if err != nil {
+		_ = store.Close()
+		return nil, nil, err
+	}
+	return srv, store, nil
+}
+
+// TestTheBoxsConsoleIsBuilt: the console takes what the box hands it. The
+// routed test skips without root and its switch, so in every other run it is
+// this one that fails when the console asks for something more.
+func TestTheBoxsConsoleIsBuilt(t *testing.T) {
+	_, store, err := newBoxConsole(t.TempDir(), "10.77.1.1", 7789)
+	if err != nil {
+		t.Fatalf("the box's console: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
 }
