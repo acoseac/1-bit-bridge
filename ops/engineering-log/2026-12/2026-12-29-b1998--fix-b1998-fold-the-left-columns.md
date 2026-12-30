@@ -27,8 +27,10 @@ scrolled page at 900px "Albums" lay under it, with the keyboard focus on it too.
 - **One function sets names and titles.** A button says what its next press does. A folded link has its word as a title
   while the column shows icons, so a window dragged narrower drops it and a wider one brings it back.
 - **The Browse column sticks whole, its button with its list, and clears the top bar.** On a phone held sideways,
-  932x430, its last two sections then lay below the window, where no scrolling reached them. In a window 500px tall or
-  less the list sticks by itself as before, and the button stays at the top of the page.
+  932x430, the wide one's last two sections then lay below the window until the page's very end. In a window 500px tall
+  or less its list sticks by itself as before, and the button stays at the top of the page.
+- **The folded column sticks whole in every window.** It is 410px tall at any font size, so where a window is too low to
+  hold it under the top bar it stops with its last icon on the window's foot.
 - **A folded Browse column stands in the middle of its grey band,** which has the gutter before it and 12px after.
 
 Seven glyphs are new for the sections, drawn as the menu's are, and one for the two buttons. Folders takes the menu's
@@ -71,6 +73,12 @@ The left edge of the page and of the bar, in px:
 - **A press on a scrolled page.** By mouse, Enter and Space from 769 to 1440px, 54 cases: the button is in view, on top,
   works and keeps the focus, with its ring for the keys. The browser holds the list where the reader has it, and
   unfolding returns to the exact scroll position.
+- **Low windows.** The Browse column folded, from 320 to 600px tall and from 769 to 1280px wide, by mouse and by touch,
+  420 cases on a scrolled page: its last icon is always in reach, all eight are from 412px up, and in a lower window the
+  first come into reach near the top of the page. A first version let the folded list stick by itself 16px down, as the
+  wide one's does. Its first icon lay under the top bar on a scrolled page, and the same script finds 288 of the 420
+  wrong with it. At ten such sizes the phone's strip, and on a scrolled page the wide column's list, are box for box
+  where they were.
 - **The Tab key.** It stops at the folded menu's button and links and at the Browse column's button and eight links,
   each in view with a ring. In the browser's accessibility tree every link has the name it has wide.
 
@@ -90,7 +98,8 @@ The left edge of the page and of the bar, in px:
 `columns_fold_test.go` is new and has twelve tests. Ten run the page's own scripts under node, over the page the console
 serves, with its inline script, its sprite and what its two stylesheets hide or clip. Two read the stylesheets: each
 choice's rules stand under its column's own width, the folded meter's sides are in px, and the Browse column sticks as
-above. All twelve were red on the base's files, and the meter's sides again before their fix.
+above, the folded one by a height counted from the sections. All twelve were red on the base's files, and two again
+before a fix, for the meter's sides and for the folded column in a low window.
 `TestWhatStandsBesideTheSidebarFlipsWithTheShell`, which lets app.css name the shell's breakpoint in one form alone,
 takes that query's complement too.
 
@@ -99,7 +108,7 @@ it stayed on the strip and in the Tab order. `TestNothingThatTakesTheFocusIsOnly
 
 ### Controls
 
-Twenty-eight, each one mistake made alone in the committed code. Twenty-seven turn the test named here red:
+Thirty-one, each one mistake made alone in the committed code. Thirty turn the test named here red:
 
 - the menu's words, and the sections', out of the page with `display: none`: `TestAFoldedLinkKeepsItsAccessibleName`;
 - the menu's width set at every width, and the sections'; folded links lower than 44px; the space meter's sides in rem:
@@ -118,7 +127,9 @@ Twenty-eight, each one mistake made alone in the committed code. Twenty-seven tu
 - Manage, Sign out and the trash button left on the strip: `TestNothingThatTakesTheFocusIsOnlyClipped`;
 - the menu folded under `(min-width: 1024px)`, which leaves a gap below it:
   `TestWhatStandsBesideTheSidebarFlipsWithTheShell`;
-- the list sticking alone, and the column whole in a low window: `TestTheBrowseColumnSticksUnderTheShellsTopBar`.
+- the list sticking alone, the wide column whole in a low window, and the folded one there with its list alone, with no
+  account of the window's height, or with a ninth section and its height as it was:
+  `TestTheBrowseColumnSticksUnderTheShellsTopBar`.
 
 The last one, the menu not named again after a `sources` event, turns none red, and none could be: every media server's
 link has a title of its own today. The call is there for a link that comes without one.
@@ -127,8 +138,9 @@ link has a title of its own today. The call is there for a link that comes witho
 
 On go1.27.5, linux/amd64: all of `internal/admin` passes without `-race`, 1,630 tests, one of them skipped for want of a
 volume that ignores letter case. The new tests pass with `-race` too. gofmt, `go vet` of the package and the checks of
-the documents are clean. Of `cmd/bridge` only four tests that read the repository's sources ran. `make test`, which is
-the whole suite, and `make build-all` were not run.
+the documents are clean. Of the other packages only tests in files that read the repository's sources ran, 335 of
+`cmd/bridge` and one of `internal/player/playback`, and they pass. `make test`, which is the whole suite, and
+`make build-all` were not run.
 
 ### Not verified
 

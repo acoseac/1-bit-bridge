@@ -421,16 +421,23 @@
 
   The Browse column sticks whole from 769px, its button with its list, below the
   shell's top bar where there is one. The list alone had stuck 16px down, under
-  that bar at a tablet's width. In a window 500px tall or less the list sticks by
-  itself, as it did: stuck whole, the column's last two sections lay below a
-  932x430 window, a phone held sideways, where no scrolling reached them.
+  that bar at a tablet's width. In a window 500px tall or less the wide column's
+  list sticks by itself, as it did: stuck whole, its last two sections lay below
+  a 932x430 window, a phone held sideways, until the page's very end.
+
+  The folded column is 410px tall at any font size, a 44px button and eight 44px
+  links 2px apart, so it sticks whole in every window, and in one too low to hold
+  it under the top bar it stops with its last icon on the window's foot. With its
+  list by itself, the first icon lay under that bar on a scrolled page, in a
+  480px window with room for all eight too.
 
   **Don't take a folded link's word out with `display: none` or stand an
   `aria-label` in for it, only clip a control that takes the focus, fold the menu
   but under `not all and (max-width: 1023px)` or the column but from 769px, set
   or take back a folded link's title but in `nameColumn`, register the columns'
-  listeners in `mountShell`, or let the column stick whole in a window 500px tall
-  or less.** `TestAFoldedColumnsRulesHoldOnlyWhereItIsAColumn`,
+  listeners in `mountShell`, let the wide column stick whole in a window 500px
+  tall or less, or let the folded one's last icon fall below the window's
+  foot.** `TestAFoldedColumnsRulesHoldOnlyWhereItIsAColumn`,
   `TestTheBrowseColumnSticksUnderTheShellsTopBar`,
   `TestWhatStandsBesideTheSidebarFlipsWithTheShell` and, under node over the
   console's own page, inline script and stylesheets,
