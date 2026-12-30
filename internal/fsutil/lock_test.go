@@ -99,6 +99,42 @@ func TestTryLockAnswersErrInvalidForNoFile(t *testing.T) {
 	}
 }
 
+// TestWaitLockTakesALockOnceItsHolderLetsGo requires WaitLock to ask again
+// while another open holds the lock, to say once that it waits, and to give up
+// with ErrLocked when its wait is over; and to return any other answer of the
+// lock's as it is, at the first ask.
+func TestWaitLockTakesALockOnceItsHolderLetsGo(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lock")
+	holder, waiter := openForLock(t, path), openForLock(t, path)
+	if err := TryLock(holder); err != nil {
+		t.Fatal(err)
+	}
+	if err := WaitLock(waiter, 3*lockRetry, TryLock, nil); !errors.Is(err, ErrLocked) {
+		t.Fatalf("WaitLock while another open holds the lock = %v, want ErrLocked", err)
+	}
+
+	tries, waits := 0, 0
+	try := func(f *os.File) error {
+		if tries++; tries == 3 {
+			if err := Unlock(holder); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return TryLock(f)
+	}
+	if err := WaitLock(waiter, time.Minute, try, func() { waits++ }); err != nil || tries != 3 || waits != 1 {
+		t.Errorf("WaitLock over a lock let go before the third ask = %v after %d asks, waiting said %d times; want nil after 3, said once",
+			err, tries, waits)
+	}
+
+	refused := errors.New("no lock to give")
+	tries, waits = 0, 0
+	if err := WaitLock(waiter, time.Minute, func(*os.File) error { tries++; return refused }, func() { waits++ }); err != refused || tries != 1 || waits != 0 {
+		t.Errorf("WaitLock over another answer = %v after %d asks, waiting said %d times; want that answer after 1, never said",
+			err, tries, waits)
+	}
+}
+
 // TestALockIsReleasedWhenItsFileCloses requires a lock whose file is
 // closed without an Unlock to be free again. On Windows the release a
 // close makes may lag (LockFileEx's documentation), so the second open is
