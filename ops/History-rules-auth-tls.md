@@ -164,3 +164,76 @@ and `TestACheckThatIsNoActivityLeavesTheStoreAsItWas` (internal/adminauth);
 `TestTheLiveFeedsChecksAreNoActivity`, `TestTheLiveFeedEndsPastTheIdleLimit` and
 `TestTheLiveFeedEndsPastTheSevenDayLimit` (internal/admin) pin it. The record is
 `ops/engineering-log/2026-12/2026-12-27-b1792--fix-b1792-live-updates.md`.
+
+- **A token that can only add music (`auth.UploadStore`, made by `bridge pair --upload-only`) is never written to `tokens.json`; its own file, `upload-tokens.json`, is read at every check, and unreadable it refuses every one of them** (2026-12-30, backlog B2023). **Don't put one into `tokens.json` under a field an older bridge does not know, answer a check from memory or a last good copy, write the file without its lock or a last use into it, let a snapshot carry it, or count or take such a token as a paired device's.** → History-rules-auth-tls.md
+
+*A store of its own, not a mode of `Store`.* `auth.Store` answers from memory,
+reads `tokens.json` again only when its size or its time moved, keeps the last
+good copy while the file does not read, and writes when a token is used. For a
+phone each of the four is right: a file that a root command left unreadable
+unpairs nobody. Here each of them lets a revoked token go on.
+
+*A file of its own.* A row of `tokens.json` with a mark that says "upload only"
+is a whole device to every bridge that does not know the mark: an older program
+put back on the machine, or one that restores the backup. So the two kinds never
+share a file. An id here begins with `up_` (`IsUploadID`), a device's is hex
+digits alone, and a row without the prefix makes the file a damaged one.
+
+*Every check, look-up and list reads the file, and there are three answers.* This
+token; no such token (`ErrNotFound`, also where there is no file); or
+`ErrUploadTokensUnreadable`, for every token, one that was good a second ago
+included: the file cannot be read, holds no JSON list (no byte, or `null`, which
+Go reads into a slice without an error), or one row of it is wrong, an id without
+the prefix, a hash that is not 64 hex digits, a grant that is not 1 to 64 of
+`A-Z a-z 0-9 _ -`, an id or a grant twice (`parseUploadTokens`). No writer
+rewrites such a file. Whole again, it works at the next check with no restart,
+and a damaged one stops neither serve's start nor a device.
+
+*Make and revoke are the only writers.* `change` takes the kernel's lock on
+`.upload-tokens.json.lock`, reads, changes, stages, renames and lets go, so
+nothing comes between a read and its rename. The bounded wait for the lock is
+`fsutil.WaitLock`, which `adminauth`'s store uses too; what follows without it is
+each store's own. Here nothing is written: not where another holds it past the
+wait (`ErrUploadTokensBusy`), and not on storage that grants none
+(`ErrUploadTokensNoLock`; ENOLCK can stand beside a holder). The console's store
+goes on there, but two writers without a lock can put a revoked token back. A
+last use would be a third writer, so none is kept and the lists show a dash.
+
+*One token for a grant.* The grant is the word of whoever asks for the token. A
+make for a grant that has one replaces it in the same write, so a crash leaves
+the old one or the new one and never two. A call names one grant: of two
+`--grant` Go's flag package keeps the last, and the first one's token would
+stand while the command answers 0, so `bridge pair --upload-only` and
+`bridge token revoke` refuse a second one, the same word twice included
+(`refuseSecondGrant`). Revoking the last token leaves `[]`: `null` would refuse
+every one from then on.
+
+*Nobody's phone.* What counts the paired devices or hands on their ids reads
+`tokens.json` alone: the device count, the updater's gate in serve and in
+`bridge update`, the checklists of the console and the doctor, and the
+retention's live ids, where one id too many turns an empty list, which reaps
+nothing, into one that reaps every device.
+
+*In no snapshot.* `buildBackupSources` and `buildRestoreTargets` leave the file
+out, for a restored one would let a token work again that was revoked since;
+`docs/backup.md` says what follows from it.
+
+*In the console* (`internal/admin/upload_tokens.go`) `tokenRows` builds the rows
+of the Devices page and of `GET /api/tokens` alike, the devices whole where the
+other file does not read. Every route that takes an id asks `IsUploadID` first,
+and a rotate or an expiry of such a token is a 409 `revoke-only`.
+
+`TestEveryCheckReadsTheUploadTokensFile`, `TestAnUploadTokensFileIsJudgedWhole`,
+`TestAnUploadTokensFileThatCannotBeReadRefusesEveryToken`,
+`TestTwoWritersOfTheUploadTokensLoseNothing`,
+`TestNoUploadTokenIsWrittenWithoutTheLock`,
+`TestATokenForAGrantThatHasOneReplacesIt` and `TestTheTwoKindsOfTokenNeverMix`
+(internal/auth); `TestNoRouteTakesATokenThatCanOnlyAddMusic` and
+`TestNoPairingTakesATokenThatCanOnlyAddMusic` (internal/api);
+`TestAFileOfUploadTokensThatCannotBeReadHidesNoDevice` and
+`TestTheConsoleNeitherRotatesNorExpiresAnUploadToken` (internal/admin); and
+cmd/bridge's `TestWhatReadsTheDevicesHearsOfNoOtherToken`,
+`TestADamagedFileOfDevicesStopsNoUploadToken`,
+`TestTokenRevokeTakesOneGrantACall`, `TestPairUploadOnlyTakesOneGrantACall` and
+`TestARestoreBringsBackNoRevokedUploadToken` pin it. The record is
+`ops/engineering-log/2026-12/2026-12-30-b2023--fix-b2023a-upload-token.md`.

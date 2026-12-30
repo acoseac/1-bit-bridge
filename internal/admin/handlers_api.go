@@ -348,9 +348,13 @@ type tokenRow struct {
 	LastUsedAt *time.Time `json:"lastUsedAt,omitempty"`
 	RotatedAt  *time.Time `json:"rotatedAt,omitempty"`
 	ExpiresAt  *time.Time `json:"expiresAt,omitempty"`
-	// ExpiresText is the Devices page's words for ExpiresAt, which
-	// pageDevices alone sets. Never in the JSON.
+	// ExpiresText is the Devices page's words for ExpiresAt. Never in the
+	// JSON.
 	ExpiresText string `json:"-"`
+	// UploadOnly marks a token that can only add music to the library
+	// (auth.UploadStore). It belongs to no device, and a device's row leaves
+	// the member out.
+	UploadOnly bool `json:"uploadOnly,omitempty"`
 	// ClientVersion is the device's most recent self-reported
 	// X-Client-Version (auth.Token.LastClientVersion). Empty for
 	// devices that have never presented the header (older iOS builds,
@@ -2367,20 +2371,8 @@ func (s *Server) applyRootRemoval(w http.ResponseWriter, r *http.Request, newLis
 // --- GET /api/tokens ---
 
 func (s *Server) apiTokensList(w http.ResponseWriter, r *http.Request) {
-	tokens := s.deps.Auth.List()
-	out := make([]tokenRow, 0, len(tokens))
-	for _, t := range tokens {
-		out = append(out, tokenRow{
-			ID:            t.ID,
-			Name:          t.Name,
-			CreatedAt:     t.CreatedAt,
-			LastUsedAt:    zeroTime(t.LastUsedAt),
-			RotatedAt:     zeroTime(t.RotatedAt),
-			ExpiresAt:     t.ExpiresAt,
-			ClientVersion: t.LastClientVersion,
-		})
-	}
-	writeJSON(w, http.StatusOK, out)
+	rows, _, _ := s.tokenRows()
+	writeJSON(w, http.StatusOK, rows)
 }
 
 // What the console answers a write of the device tokens that failed, after
@@ -2488,6 +2480,10 @@ func (s *Server) apiTokensMint(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) apiTokensRevoke(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	if auth.IsUploadID(id) {
+		s.revokeUploadToken(w, id)
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.deps.Auth.Revoke(id); err != nil {

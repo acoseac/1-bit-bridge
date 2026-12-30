@@ -6,6 +6,13 @@ state and player identity with its counter floor, when present. A running
 service can be backed up. Protect snapshots: they contain credentials. Each
 run then prunes older snapshots by the configuration's retention (below).
 
+A snapshot leaves out the tokens that can only add music to the library
+(`upload-tokens.json`): restored from it, one that you revoked in the meantime
+would work again. So on a new machine such permissions are made anew, and a
+restore keeps the ones that stand there, also when the snapshot came from
+another installation. `bridge token list` shows them, and `bridge token revoke`
+takes one away.
+
 ## Verified snapshots
 
 Each snapshot is checked as it is taken. The snapshot records every file's
@@ -337,7 +344,8 @@ and the player's identity and floor (below). The console account is written
 signed out, ending every console session, and `player-dsd.json` without what
 the snapshot's box observed (as the snapshot holds it, where it does not
 decode). A file the snapshot does not hold leaves its target as it is, but
-for the floor (below). Restore also writes or removes files no snapshot
+for the floor (below); `upload-tokens.json` is in no snapshot, so it always
+stays as it is. Restore also writes or removes files no snapshot
 holds, among them: the install marker (next);
 `player-initialized`, beside a restored floor and to complete a discard seal
 the box left incomplete, whether or not the snapshot holds an identity; and

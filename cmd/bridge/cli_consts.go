@@ -31,6 +31,9 @@ const (
 	configLoadFailedFormat     = "config load failed: %v\n"
 	tokensFileName             = "tokens.json"
 	openTokenStoreFailedFormat = "open token store: %v\n"
+	// uploadTokensFileName holds the tokens that can only add music to the
+	// library (auth.UploadStore), which are never written to tokensFileName.
+	uploadTokensFileName = "upload-tokens.json"
 	// errWrapDetailFormat is the canonical Go error-wrap-plus-detail
 	// format string used by mapUpdaterError to attach the underlying
 	// error message to a sentinel via errors.Is.

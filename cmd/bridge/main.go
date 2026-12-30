@@ -3108,7 +3108,8 @@ Subcommands:
            folders rows marked missing across recent scans (typed-WIPE confirmation;
            --yes for scripts).
   admin    Manage admin console credentials (public-mode deployments).
-  pair     Generate a new bearer token for an iOS client.
+  pair     Generate a new bearer token for an iOS client, or, with --upload-only, one
+           that can add music and do nothing else.
   scan     Force a full library rescan.
   analyze  Generate peak-envelope waveform sidecars for the iOS scrubber (requires sox +
            opt-in flag). bridge analyze --gc removes orphan sidecars.
@@ -3404,6 +3405,14 @@ type serveOpts struct {
 	// B1869); nil under bridge serve. A boot test stands in for an install of
 	// serve's own through it (updater.Updater.NoteArmedForTest).
 	updaterBuilt func(*updater.Updater)
+	// tokensWired is handed serve's store of the tokens that can only add
+	// music, and what serve gives the three that read the paired devices'
+	// tokens: the updater's compatibility gate, the player checklist and the
+	// retention sweep. Nil in production. A boot test asks the store, which no
+	// route does yet, and each of the three for its ids: a token of the other
+	// kind among them would show nowhere, since the gate passes over one that
+	// named no app version. Per invocation for tailscaleCLI's reason.
+	tokensWired func(uploads *auth.UploadStore, gate, checklist func() []auth.Token, live func() ([]string, error))
 	// backupProbeTimeout is how long the early rollback gives its backup to
 	// say its version (backupProbeBound). Zero in production, which gives it
 	// updater.VersionProbeTimeout. A boot test whose backup is a fresh copy
@@ -4204,6 +4213,11 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		fmt.Fprintf(stderr, "open token store: %v\n", err)
 		return 1
 	}
+	// The tokens that can only add music, in a file of their own. Building
+	// their store reads nothing, so nothing that file holds keeps serve from
+	// starting or a device from its library; the console lists and revokes
+	// them, and no route takes one yet.
+	uploadTokens := uploadTokensIn(cfg.DataDir)
 	if cfg.Demo.Enabled {
 		fmt.Fprintln(stdout, "demo mode: read-only posture — playlist backup, favorites, playback-history uploads and device registration are disabled")
 		if cfg.Demo.TokenSHA256 != "" {
@@ -5669,22 +5683,26 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 	//
 	// bgWriters-joined: these are writers, and shutdown must not race
 	// Store.Close.
+	retention := &retentionSweeper{
+		store: manifestStore,
+		// The paired devices' ids alone: a token that can only add music
+		// registers nothing, and its id here would make a list that is
+		// empty, which reaps nothing, one that reaps every device.
+		liveToken: func() ([]string, error) {
+			toks := store.List()
+			ids := make([]string, 0, len(toks))
+			for _, t := range toks {
+				ids = append(ids, t.ID)
+			}
+			return ids, nil
+		},
+		cfg: cfgHolder.Load,
+		now: time.Now,
+	}
 	bgWriters.Add(1)
 	go func() {
 		defer bgWriters.Done()
-		runRetentionSweeper(scanCtx, &retentionSweeper{
-			store: manifestStore,
-			liveToken: func() ([]string, error) {
-				toks := store.List()
-				ids := make([]string, 0, len(toks))
-				for _, t := range toks {
-					ids = append(ids, t.ID)
-				}
-				return ids, nil
-			},
-			cfg: cfgHolder.Load,
-			now: time.Now,
-		})
+		runRetentionSweeper(scanCtx, retention)
 	}()
 
 	stopManifestRL := apiSrv.StartTokenRateLimitReapers()
@@ -6800,6 +6818,9 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		Tokens:          store.List,
 		BridgePlayerOn:  playerView.Enabled,
 	}
+	if opts.tokensWired != nil {
+		opts.tokensWired(uploadTokens, updOpts.TokenSnapshot, checklistSrc.Tokens, retention.liveToken)
+	}
 	// The console's doctor reads its own process's home-network socket
 	// (backlog B989) through this, set once the console exists.
 	var consoleLANServer atomic.Pointer[admin.Server]
@@ -6807,6 +6828,7 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		CfgHolder:    cfgHolder,
 		CfgPath:      absCfgPath,
 		Auth:         store,
+		UploadTokens: uploadTokens,
 		Manifest:     manifestStore,
 		Scanner:      scanner,
 		Upload:       uploadMgr,
@@ -7744,25 +7766,33 @@ func pairCmd(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	configPath := fs.String("config", "", configFlagUsage)
 	name := fs.String("name", "", "client name (e.g. \"iPhone 15 Pro\")")
+	uploadOnly := fs.Bool("upload-only", false, "make a token that can add music and do nothing else, not one for a device; prints its id and the token as one line of JSON")
+	var grants grantFlag
+	fs.Var(&grants, "grant", "with --upload-only: your own word for this permission, 1 to 64 characters of A-Z a-z 0-9 _ -; a token it has already is replaced")
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if refuseStrayArgument(fs, "pair", stderr) || refuseSecondGrant("pair", grants, stderr) {
+		return 2
+	}
+	// By the flag, not by its value: --grant "" must not pair a device.
+	if *uploadOnly != (len(grants) > 0) {
+		fmt.Fprintln(stderr, "pair: --upload-only and --grant go together")
+		return 2
+	}
+	if *uploadOnly && refuseBadGrant("pair", grants[0], stderr) {
 		return 2
 	}
 	if *name == "" {
 		fmt.Fprintln(stderr, "pair: --name is required")
 		return 2
 	}
-	cfg, cfgPath, err := loadCLIConfig(*configPath)
-	if err != nil {
-		fmt.Fprintf(stderr, configLoadFailedFormat, err)
-		return 2
+	if *uploadOnly {
+		return pairUploadOnly(*configPath, grants[0], *name, stdout, stderr)
 	}
-	if refuseDataDirAway("pair", cfgPath, cfg.DataDir, stderr) {
-		return 1
-	}
-	store, err := auth.OpenStore(filepath.Join(cfg.DataDir, tokensFileName))
-	if err != nil {
-		fmt.Fprintf(stderr, "open token store: %v\n", err)
-		return 1
+	store, exit := openTokenStoreFromCfg(*configPath, "pair", stderr)
+	if exit != 0 {
+		return exit
 	}
 	raw, tok, err := store.Mint(*name)
 	if err != nil {

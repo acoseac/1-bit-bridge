@@ -128,6 +128,7 @@ func awayCommands(snap, dacRoot string) []awayCommand {
 	return []awayCommand{
 		{name: "scan", run: cli("scan", "CFG")},
 		{name: "pair", run: cli("pair", "CFG", "--name", "phone")},
+		{name: "pair", label: "an upload token", run: cli("pair", "CFG", "--upload-only", "--grant", "box", "--name", "Old bridge")},
 		{name: "upscale", run: cli("upscale", "CFG", "--gc")},
 		{name: "optimize", run: cli("optimize", "CFG", "--gc")},
 		{name: "render", run: cli("render", "CFG", "--gc")},
@@ -143,6 +144,8 @@ func awayCommands(snap, dacRoot string) []awayCommand {
 		{name: "token rotate", run: cli("token", "rotate", "CFG", "token-id")},
 		{name: "token expire", run: cli("token", "expire", "CFG", "--in", "1h", "token-id")},
 		{name: "token revoke", run: cli("token", "revoke", "CFG", "token-id")},
+		{name: "token revoke", label: "an upload token", run: cli("token", "revoke", "CFG", "up_token-id")},
+		{name: "token revoke", label: "a grant's upload token", run: cli("token", "revoke", "CFG", "--grant", "box")},
 		{name: "admin reset-password", run: func(t *testing.T, a awayDataDir) (int, string) {
 			var stdout, stderr bytes.Buffer
 			code := adminResetPasswordCmd([]string{"--config", a.cfg, "--from-stdin"}, strings.NewReader("a new password\n"), &stdout, &stderr)

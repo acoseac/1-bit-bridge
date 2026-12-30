@@ -54,25 +54,27 @@ Subcommands:
   expire    Set or clear the ExpiresAt cutoff for a token.
   revoke    Permanently delete a token.
 
+A token that can only add music (bridge pair --upload-only) has an ID that
+begins with up_. It is in the list too, and it can only be revoked, by its ID
+or with --grant.
+
 Run "bridge token <subcommand> -h" for subcommand-specific flags.
 `)
 }
 
-// openTokenStoreFromCfg is the shared config-load + token-store-open
-// tail used by every `bridge token <subcommand>` after each subcommand's
-// own flag.Parse runs. Each token subcommand has its own flag shape
-// (rotate / revoke take a positional id, expire adds --in / --clear),
-// so the FlagSet itself can't be shared — only the load+open pair can.
-// Returns (store, exitCode); exitCode != 0 means the caller should
-// return exitCode immediately and `store` is nil. Extracted to
-// eliminate the four-way duplicate the SonarCloud per-PR duplication
-// gate flagged.
+// tokenDataDir is the config-load tail shared by `bridge pair` and every
+// `bridge token <subcommand>` after each command's own flag.Parse runs: each
+// has its own flag shape (rotate / revoke take a positional id, expire adds
+// --in / --clear), so the FlagSet itself can't be shared. Returns (dataDir,
+// exitCode); exitCode != 0 means the caller should return exitCode
+// immediately. It opens no token store: the caller opens the one it was asked
+// for, so a damaged tokens.json stops nobody who works on an upload token.
 //
-// writer names the subcommand when it writes the token store (rotate,
+// writer names the command when it writes a token store (pair, rotate,
 // expire, revoke), which then asks the record of the data dir first
 // (refuseDataDirAway, backlog B727): a write would make the data dir and its
 // tokens.json where its volume is not mounted. "" for list, a read.
-func openTokenStoreFromCfg(configPath, writer string, stderr io.Writer) (*auth.Store, int) {
+func tokenDataDir(configPath, writer string, stderr io.Writer) (string, int) {
 	// loadCLIConfig, not config.Load: the flag's default is the EMPTY
 	// string, so config.Load received "" and every `bridge token`
 	// subcommand died with `read config "": open : no such file or
@@ -86,17 +88,33 @@ func openTokenStoreFromCfg(configPath, writer string, stderr io.Writer) (*auth.S
 	cfg, cfgPath, err := loadCLIConfig(configPath)
 	if err != nil {
 		fmt.Fprintf(stderr, configLoadFailedFormat, err)
-		return nil, 2
+		return "", 2
 	}
 	if writer != "" && refuseDataDirAway(writer, cfgPath, cfg.DataDir, stderr) {
-		return nil, 1
+		return "", 1
 	}
-	store, err := auth.OpenStore(filepath.Join(cfg.DataDir, tokensFileName))
+	return cfg.DataDir, 0
+}
+
+// openDeviceTokens opens the paired devices' tokens under dataDir, or says on
+// stderr why it cannot and returns the exit code for it.
+func openDeviceTokens(dataDir string, stderr io.Writer) (*auth.Store, int) {
+	store, err := auth.OpenStore(filepath.Join(dataDir, tokensFileName))
 	if err != nil {
 		fmt.Fprintf(stderr, openTokenStoreFailedFormat, err)
 		return nil, 1
 	}
 	return store, 0
+}
+
+// openTokenStoreFromCfg is tokenDataDir and openDeviceTokens in one, for a
+// command that works on a paired device's token.
+func openTokenStoreFromCfg(configPath, writer string, stderr io.Writer) (*auth.Store, int) {
+	dataDir, exit := tokenDataDir(configPath, writer, stderr)
+	if exit != 0 {
+		return nil, exit
+	}
+	return openDeviceTokens(dataDir, stderr)
 }
 
 func tokenListCmd(args []string, stdout, stderr io.Writer) int {
@@ -106,14 +124,27 @@ func tokenListCmd(args []string, stdout, stderr io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	store, exit := openTokenStoreFromCfg(*configPath, "", stderr)
+	dataDir, exit := tokenDataDir(*configPath, "", stderr)
 	if exit != 0 {
 		return exit
 	}
-	tokens := store.List()
-	if len(tokens) == 0 {
-		fmt.Fprintln(stdout, "No paired tokens. Run `bridge pair --name <device>` to mint one.")
-		return 0
+	// A file that does not read hides none of the other's rows: it is said on
+	// stderr and is exit 1, so the list is never taken for a whole one.
+	var tokens []auth.Token
+	store, exit := openDeviceTokens(dataDir, stderr)
+	if exit == 0 {
+		tokens = store.List()
+	}
+	uploads, err := uploadTokensIn(dataDir).List()
+	if err != nil {
+		fmt.Fprintf(stderr, "list: %v\n", err)
+		exit = 1
+	}
+	if len(tokens)+len(uploads) == 0 {
+		if exit == 0 {
+			fmt.Fprintln(stdout, "No paired tokens. Run `bridge pair --name <device>` to mint one.")
+		}
+		return exit
 	}
 	tw := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "ID\tNAME\tCREATED\tLAST USED\tROTATED\tEXPIRES")
@@ -139,8 +170,13 @@ func tokenListCmd(args []string, stdout, stderr io.Writer) int {
 			expires,
 		)
 	}
+	for _, t := range uploads {
+		// A dash for the last use, which nobody records (auth.UploadStore).
+		fmt.Fprintf(tw, "%s\t%s (can add music, nothing else)\t%s\t—\t—\tnever\n",
+			t.ID, t.Name, t.CreatedAt.UTC().Format(time.RFC3339))
+	}
 	_ = tw.Flush()
-	return 0
+	return exit
 }
 
 func tokenRotateCmd(args []string, stdout, stderr io.Writer) int {
@@ -159,6 +195,9 @@ func tokenRotateCmd(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	id := fs.Arg(0)
+	if refuseUploadToken("rotate", id, stderr) {
+		return 2
+	}
 	store, exit := openTokenStoreFromCfg(*configPath, "token rotate", stderr)
 	if exit != 0 {
 		return exit
@@ -202,6 +241,10 @@ func tokenExpire(args []string, stdout, stderr io.Writer,
 		fmt.Fprintln(stderr, "Usage: bridge token expire [--config X] (--in <duration> | --clear) <id>")
 		return 2
 	}
+	id := fs.Arg(0)
+	if refuseUploadToken("expire", id, stderr) {
+		return 2
+	}
 	if *in == 0 && !*clear {
 		fmt.Fprintln(stderr, "expire: must specify either --in <duration> or --clear")
 		return 2
@@ -210,7 +253,6 @@ func tokenExpire(args []string, stdout, stderr io.Writer,
 		fmt.Fprintln(stderr, "expire: --in and --clear are mutually exclusive")
 		return 2
 	}
-	id := fs.Arg(0)
 	store, exit := openTokenStoreFromCfg(*configPath, "token expire", stderr)
 	if exit != 0 {
 		return exit
@@ -242,11 +284,23 @@ func tokenRevokeCmd(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("token revoke", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	configPath := fs.String("config", "", configFlagUsage)
+	var grants grantFlag
+	fs.Var(&grants, "grant", "in place of a token ID: revoke the token bridge pair --upload-only made for this grant (exit 0 also when it has none)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if refuseSecondArgument(fs, "token revoke", "token ID", stderr) {
+	if refuseSecondArgument(fs, "token revoke", "token ID", stderr) || refuseSecondGrant("revoke", grants, stderr) {
 		return 2
+	}
+	if len(grants) > 0 {
+		if fs.NArg() > 0 {
+			fmt.Fprintln(stderr, "revoke: name one token, by its ID or with --grant, not both")
+			return 2
+		}
+		if refuseBadGrant("revoke", grants[0], stderr) {
+			return 2
+		}
+		return revokeUploadToken(*configPath, "", grants[0], stdout, stderr)
 	}
 	if fs.NArg() < 1 {
 		fmt.Fprintln(stderr, "revoke: missing token ID argument")
@@ -254,6 +308,9 @@ func tokenRevokeCmd(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	id := fs.Arg(0)
+	if auth.IsUploadID(id) {
+		return revokeUploadToken(*configPath, id, "", stdout, stderr)
+	}
 	store, exit := openTokenStoreFromCfg(*configPath, "token revoke", stderr)
 	if exit != 0 {
 		return exit

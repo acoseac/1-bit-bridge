@@ -777,6 +777,11 @@ func stillRunningEnd(err error, others string) string {
 // buildBackupSources resolves the live state-file paths from a
 // loaded config. Used by the CLI and by the periodic ticker in
 // serveCmd so both paths land identical bundles.
+//
+// The upload tokens (uploadTokensFileName) are left out on purpose, here and
+// in buildRestoreTargets: a restored snapshot would let one work again that was
+// revoked since it was taken. A restore leaves the file that stands as it is,
+// and a machine built anew makes its tokens anew (docs/backup.md).
 func buildBackupSources(cfg *config.Config, configPath string) backup.Sources {
 	certPath, keyPath := cfg.TLSCertPath, cfg.TLSKeyPath
 	if certPath == "" || keyPath == "" {

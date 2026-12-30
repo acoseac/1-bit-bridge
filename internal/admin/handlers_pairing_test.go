@@ -78,6 +78,8 @@ func newPairingTestServer(t *testing.T, fingerprint string) (*Server, http.Handl
 		Restart:     func() {},
 		ScanCtx:     scanCtx,
 		Pairing:     pstore,
+
+		UploadTokens: auth.NewUploadStore(filepath.Join(cfg.DataDir, "upload-tokens.json")),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -197,7 +199,8 @@ func TestApiPairingListNilStore(t *testing.T) {
 	resolver := bridgefs.New(cfg.LibraryRoots)
 	srv, err := New(Deps{
 		CfgHolder: config.NewRuntimeConfig(cfg), CfgPath: cfgPath, Auth: astore, Manifest: mstore,
-		Scanner: scanner, Resolver: resolver,
+		UploadTokens: auth.NewUploadStore(filepath.Join(cfg.DataDir, "upload-tokens.json")),
+		Scanner:      scanner, Resolver: resolver,
 		Fingerprint: "FP", StartedAt: time.Now(), Restart: func() {},
 		ScanCtx: context.Background(),
 		// Pairing intentionally nil

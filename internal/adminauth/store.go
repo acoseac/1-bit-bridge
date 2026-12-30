@@ -1209,9 +1209,6 @@ func (s *Store) unchangedSince(read storeContents) error {
 // bound is also how long one such stall can hold the console up.
 var storeLockWait = atomicwrite.RenameRetryBudget() + time.Second
 
-// storeLockRetry is how often a write asks again for a lock another holds.
-const storeLockRetry = 10 * time.Millisecond
-
 // lockStoreLocked takes the store's interprocess lock, the exclusive
 // kernel lock (fsutil.TryLock: flock on unix, LockFileEx on Windows) on
 // LockFileName beside the store, and returns what releases it, which
@@ -1228,8 +1225,8 @@ const storeLockRetry = 10 * time.Millisecond
 // still open it. Not on the store file itself: every write replaces that
 // by a rename, which a lock on the old file would not follow.
 //
-// A lock another open holds is asked for again every storeLockRetry, up
-// to s.lockWait, then refused with ErrStoreBusy. A filesystem that gives
+// A lock another open holds is asked for again (fsutil.WaitLock) for up to
+// s.lockWait, then refused with ErrStoreBusy. A filesystem that gives
 // no lock at all (fsutil.KeepsNoLocks: ENOLCK or EOPNOTSUPP from flock,
 // ERROR_NOT_SUPPORTED from LockFileEx, a platform with none) is no
 // refusal: the write goes on unlocked, as every write did before B881's
@@ -1244,38 +1241,28 @@ func (s *Store) lockStoreLocked() (release func(), err error) {
 	if err != nil {
 		return nil, fmt.Errorf("open the adminauth store's lock: %w", err)
 	}
-	deadline := time.Now().Add(s.lockWait)
-	waited := false
-	for {
-		err := s.tryLock(f)
-		switch {
-		case err == nil:
-			return func() {
-				_ = fsutil.Unlock(f)
-				_ = f.Close()
-			}, nil
-		case errors.Is(err, fsutil.ErrLocked):
-			if !waited {
-				waited = true
-				if hook := s.lockWaitHook.Load(); hook != nil {
-					(*hook)()
-				}
-			}
-			if !time.Now().Before(deadline) {
-				_ = f.Close()
-				return nil, ErrStoreBusy
-			}
-			time.Sleep(storeLockRetry)
-		case fsutil.KeepsNoLocks(err):
-			_ = f.Close()
-			warnUnlocked(s.path, err)
-			return func() {
-				// No lock was taken, so none is released.
-			}, nil
-		default:
-			_ = f.Close()
-			return nil, fmt.Errorf("take the adminauth store's lock: %w", err)
+	err = fsutil.WaitLock(f, s.lockWait, s.tryLock, func() {
+		if hook := s.lockWaitHook.Load(); hook != nil {
+			(*hook)()
 		}
+	})
+	if err == nil {
+		return func() {
+			_ = fsutil.Unlock(f)
+			_ = f.Close()
+		}, nil
+	}
+	_ = f.Close()
+	switch {
+	case errors.Is(err, fsutil.ErrLocked):
+		return nil, ErrStoreBusy
+	case fsutil.KeepsNoLocks(err):
+		warnUnlocked(s.path, err)
+		return func() {
+			// No lock was taken, so none is released.
+		}, nil
+	default:
+		return nil, fmt.Errorf("take the adminauth store's lock: %w", err)
 	}
 }
 
