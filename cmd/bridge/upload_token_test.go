@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/acoseac/1-bit-bridge/internal/auth"
@@ -90,6 +91,10 @@ func writeTokenFile(t *testing.T, path, body string) {
 	}
 }
 
+// windowsLockViolation is Windows' ERROR_LOCK_VIOLATION; the number means
+// something else on other systems.
+const windowsLockViolation = syscall.Errno(33)
+
 // requireNoRawTokenIn fails the test where any of raws is in one of said or in
 // any file under dir.
 func requireNoRawTokenIn(t *testing.T, dir string, raws []string, said ...string) {
@@ -109,11 +114,11 @@ func requireNoRawTokenIn(t *testing.T, dir string, raws []string, said ...string
 		if err != nil || !e.Type().IsRegular() {
 			return err
 		}
-		files++
 		data, err := os.ReadFile(p)
-		if err != nil && runtime.GOOS == "windows" && strings.HasSuffix(p, ".lock") {
+		if runtime.GOOS == "windows" && strings.HasSuffix(p, ".lock") && errors.Is(err, windowsLockViolation) {
 			return nil // a running serve holds it, and Windows refuses a read of what is locked
 		}
+		files++
 		for _, raw := range raws {
 			if bytes.Contains(data, []byte(raw)) {
 				t.Errorf("%s holds a raw token", p)
