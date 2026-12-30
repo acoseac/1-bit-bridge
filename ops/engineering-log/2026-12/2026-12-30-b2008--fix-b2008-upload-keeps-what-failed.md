@@ -17,6 +17,7 @@ commit looks at the part and at the destination (`settled`):
 
 | The part | At the destination | A session that does not overwrite | A session that overwrites |
 |---|---|---|---|
+| there, of another length | nothing | starts over | starts over |
 | there | nothing | brought in | brought in |
 | there | something | skipped, as before | brought in, over it |
 | there | nobody can tell | failed, all kept | brought in without a look, as before |
@@ -26,8 +27,9 @@ commit looks at the part and at the destination (`settled`):
 | gone | nobody can tell | failed, all kept | failed, all kept |
 | cannot be looked at | nothing | failed, all kept | failed, all kept |
 
-A file starts over as well where its staged bytes are no longer what was uploaded, which only a session staged on another
-disk finds out, as it copies. Starting over writes the file's record anew, with offset 0 and the time of its last chunk;
+A file starts over as well where its staged bytes are no longer what was uploaded. A session staged on another disk
+finds that out as it copies. One in the library's own folder is renamed and reads nothing, so only a part of another
+length shows there. Starting over writes the file's record anew, with offset 0 and the time of its last chunk;
 the page then sends that one file again. The library is asked for before that, since with its volume away every file that
 landed is missing from it.
 
@@ -94,6 +96,18 @@ Each break was made alone, on a copy built in through `go test -overlay`, and tu
 | the containment refusal quotes the destination | `TestAnUploadItsFirstCheckRefusesAsksNothingMore` |
 | no line in the log | `TestEveryFileThatCouldNotBeAddedIsLogged` |
 
+### What a review changed
+
+Two gaps that no test had shown. A part of another length was renamed into the library as it was, by a retry as by a
+first commit. And a staging disk that went away after a file's record was read, but before its part was looked for, let
+an old file of the same length pass for the new one where the session overwrites; the commit then ended the upload. The
+record is read again now before a file is taken for landed. Both tests turned red with their line taken out:
+
+| Break | Test |
+|---|---|
+| the length of a part not asked | `TestAnUploadedCopyOfAnotherLengthIsNotBroughtIn` |
+| the record not read again | `TestAStagingDiskThatGoesBeforeItsFileIsLookedForIsNoLanding` |
+
 ### Older tests that changed
 
 `TestACopyThatFailsLeavesTheLibraryAsItWas`, `TestAStagedFileChangedAfterItsUploadIsNotCopiedIn` and the case of
@@ -118,5 +132,10 @@ nothing has to be sent again (`TestAFileIsNotCopiedToWhereItsLibraryWas`, `TestN
   one.
 - A session none of whose files has an offset above 0 is not found by choosing the same folder again. Try again carries
   it on.
+- A part whose bytes changed at the same length, in the library's own folder, is brought in as it is. Comparing it would
+  read every file once more at the end of each upload.
+- Where the library's volume goes away in the middle of a commit, the page reads its list back and finds no upload on it.
+  Try again still carries the upload on once the volume is there. The same files chosen again on that page begin a new
+  one; after a reload they do not.
 - A file that was sent only in part and whose staged copy is gone still answers each chunk with "start the upload again".
   Discard it ends that upload, as before.

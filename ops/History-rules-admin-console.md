@@ -1101,12 +1101,17 @@
   everything), a regular file of the declared size at the destination is the
   one that landed, and is skipped too. With nothing there, or a file of another
   size, neither copy is left, and the file starts over. The file's record is
-  read before that. It lies beside the part, so a staging disk that went away
-  makes the file incomplete and lets nothing pass for landed.
+  read before that, and once more before a file is taken for the one that
+  landed. It lies beside the part, so a staging disk that went away, between the
+  first of these reads and the look at the part too, makes the file incomplete
+  and lets nothing pass for landed.
 
   **A file that starts over** (`startOver`) is one whose part is gone as above,
   or whose staged bytes are not what the session recorded (`errPartChanged`),
-  which Try again would otherwise meet for ever. Its meta is written again with
+  which Try again would otherwise meet for ever. A copy compares them all
+  (`copyIn`). A rename reads none, so there the part's length alone is asked:
+  one of the right length whose bytes changed on the library's own disk is
+  brought in as it is, by the first commit as by any later one. Its meta is written again with
   offset 0, no hash and the time of its last chunk, so the page sends this file
   again and no other. The meta is never removed and gets no new time, since the
   sweep ages the session by it (B213). What is left of the part is cut by the
@@ -1161,6 +1166,8 @@
   `TestADestinationThatCannotBeReadKeepsAnOverwrite`,
   `TestARetryWhoseVolumeGoesStartsNothingOver`,
   `TestAStagingDiskThatGoesLetsNothingPassForLanded`,
+  `TestAStagingDiskThatGoesBeforeItsFileIsLookedForIsNoLanding`,
+  `TestAnUploadedCopyOfAnotherLengthIsNotBroughtIn`,
   `TestAFileThatStartsOverMakesItsUploadNoYounger`,
   `TestAnEmptyFileIsAddedWithoutAChunk`,
   `TestAnEmptyFileThatCannotBeStagedFailsAlone`,
