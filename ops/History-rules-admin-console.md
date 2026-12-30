@@ -1288,6 +1288,10 @@
   cleared or pruned can lower the mark. `builtAt` stays what it was, so the
   refresh after `catalogCacheTTL` still comes: it finds the one thing the
   catalog reads that moves no mark, which upstream server a song comes from.
+  A catalog of a later epoch than the one a reader has read was kept or
+  built meanwhile and stands as it is: stored again under the earlier one it
+  would look out of date to the next warm, which would then build a library
+  that has not changed.
   A mark that cannot be read keeps nothing. A delete's retired rows and the
   console's folder scans go by the same question, since what they change
   moves the mark. The mark is read on the reader's own context: one who left
@@ -1317,17 +1321,19 @@
   copies go to, which need not be the data folder's, has less room than the
   automatic CarPlay copies leave free on theirs (`EffectiveMinFreeBytes`; the
   bridge has no floor of its own for that disk), a probe that fails counting
-  as no room. **Don't read the store's
+  as no room. That disk is asked through the nearest folder that exists
+  above the copies' own: `artwork/` can be a link to another disk. **Don't read the store's
   watermark after the fold, compare it by anything but equality, move
-  `builtAt` with a catalog that is kept, build ahead for anything but a full
-  scan, run the build or the covers in the loop that moves the epoch or
-  unjoined at shutdown, make a cover ahead in any way but a request's, twice
-  in a pass or without the rest after it, or make one under a size cap or on
-  a disk with little room.**
+  `builtAt` with a catalog that is kept, store one of a later epoch again
+  under an earlier one, build ahead for anything but a full scan, make a cover
+  ahead in any way but a request's, twice in a pass or without the rest after
+  it, or make one under a size cap or where the disk the copies go to has
+  little room.**
   `TestAFullScanThatChangedNothingKeepsTheCatalog`,
   `TestAFullScanThatChangedASongMakesANewCatalog`,
   `TestAWatermarkThatCannotBeReadKeepsNoCatalog`,
   `TestAnOldCatalogAfterAnIdleScanIsServedAndRefreshedBehind`,
+  `TestACatalogOfALaterEpochStandsAsItIs`,
   `TestASongWrittenDuringABuildIsInTheNextCatalog`,
   `TestABuildThatEndsWhileACatalogIsKeptWins`,
   `TestAReaderWhoLeftStartsNoCatalogBuild` and
@@ -1352,8 +1358,6 @@
   `TestNoCopyIsMadeAheadWhereNoneMayBe`,
   `TestAStopEndsThePassBetweenTwoCovers`,
   `TestAStopDuringTheLookAtTheDiskMakesNoCopy`, `TestAStopEndsTheRest` and
-  `TestCoversAreMadeInTheSizeTheAlbumsPageAsksFor` the covers; and
-  `TestServeHasAlbumCoversReadyWithNobodyAsking` and
-  `TestServeJoinsItsWorkersAhead` serve's wiring.
+  `TestCoversAreMadeInTheSizeTheAlbumsPageAsksFor` the covers.
 
 - **The redacted log export and the bug-report bundle keep a `dac` attribute's USB IDs alone: `redactLogLine`'s first rule (`dacTextRe`, `dacJSONRe`) takes a quoted `dac` value as slog's text handler writes it (`dac="vvvv:pppp …"`) and as its JSON handler does (`"dac":"vvvv:pppp …"`), with any spacing around the key and the `=` or the `:`, reads it whole to its own closing quote, escapes included, and keeps `vvvv:pppp`; an unquoted `dac=vvvv:pppp`, and a quoted value that does not begin with the IDs, stay as they are; the bundle's header and the Diagnostics page's text for the redacted export say so** (2026-11-14, B882L; the player's labels are `player.md`'s). Both handlers escape a quote and a backslash in a value, and a product string may hold either (`dacprofile`'s `checkProduct`), so a rule that stopped at the next quote would leave the rest of the product string behind; and the rule runs before `quotedPathRe`, which reads a quoted path to the next quote whatever escapes it, so inside a product string that holds one it would end the value's escaping early. The export without redaction gives the lines as written; the bundle is redacted whatever is asked (B1830). **Don't run another rule before it, read the value to the next quote, take a backslash for anything but an escape, or redact the export the operator asked for unredacted.** `TestTheRedactedExportDropsADACsProductString`, `TestTheBundleDropsADACsProductString`, `TestTheUnredactedExportKeepsADACsProductString`, `TestTheDACRuleReadsTheWholeQuotedValue`, `TestADACLineFixtureIsWhatTheHandlersWrite` and `TestTheBundleAndTheConsoleSayWhatTheRedactionDrops` pin it.

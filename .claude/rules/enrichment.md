@@ -434,6 +434,7 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   key does (the B141 bullet under Scanner). The disc-subfolder
   parent fallback climbs EXACTLY ONE level, gated on an anchored disc-folder
   name and bounded by the absolute library roots.
+- **A thumbnail whose picture was replaced while it was made is removed, and the next request makes the new picture's (`EnsureThumb`)** (2026-12-30, backlog B1997) **Don't drop the second look at the source, leave the thumbnail there with the error, or give one its source's time: the size cap evicts by that time.** → History-rules-enrichment.md
 - **iTunes is a fallback, not a primary source, and the bridge as shipped
   never asks it: no production path calls `WithITunes`**
   (`TestNoProductionPathAsksITunes`, B617), so no text names iTunes among

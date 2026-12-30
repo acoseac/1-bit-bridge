@@ -110,16 +110,21 @@ albums and 1,688 covers in the sizes a scan stores, 600 to 1,200 px. The median 
 - **A bridge that holds ready copies of its songs counts them again for the first album list after each full scan**
   (`albumCoverageFor`), whatever the scan found, and this does not change that. With a copy of every song, that list
   went from 817 / 820 ms to 169 / 170 ms (3).
-- None of it was measured on a Raspberry Pi. By the 272 ms above, a first pass over these covers takes about a quarter of
-  an hour there.
+- **On a Raspberry Pi 400** (22,000 songs, 1,900 albums; the median, main and then this change): the first album list
+  after a scan 4,530 ms and 5.1 ms; one cover nobody had asked for 274 ms and 1.2 ms, made by the pass by then; 24
+  covers at once that the pass had not reached 4,549 ms and 3,892 ms; the list as the console begins to listen
+  4,659 ms and 4,768 ms, with Folders' first page now prepared beside it. The peak memory was 203 MB and 179 MB.
+  A whole pass was not waited for there: by the 272 ms above it takes about a quarter of an hour, with its rests.
 
 ### Tests and controls
 
-34 tests are new. Of the first 29, twenty were red on the old behaviour or, for the covers, on a simple loop over the
+35 tests are new. Of the first 29, twenty were red on the old behaviour or, for the covers, on a simple loop over the
 catalog, and the other nine were each shown red by a change to the code. The next two came with a last reading of the
 change, for faults it had brought in itself: a reader who left was logged as an error, and a build that the stop had cut
 short as a warning. A review brought three more, each red before its change: `TestACatalogOfALaterEpochStandsAsItIs`,
 `TestAPictureReplacedDuringItsCopyIsCopiedAgain` and `TestAPortraitReplacedDuringItsCopyIsServedAsItIsNow`.
+The last, `TestAStopDuringTheLookAtTheDiskMakesNoCopy`, came with a second review: a stop during a slow look at the disk
+still began one copy.
 
 - `TestASongWrittenDuringABuildIsInTheNextCatalog` writes its song between the fold's end and the catalog's being
   stored, and moves the epoch only later. With the epoch moved at once, its own check throws that build away, and a mark
