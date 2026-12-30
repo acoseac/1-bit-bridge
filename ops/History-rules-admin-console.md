@@ -376,15 +376,21 @@
   layout.html's inline script before the first paint, and holds only at the
   widths where its column is one; the widths are `--sidebar-w`'s and `--nav-w`'s
   alone; a word is clipped, so its link keeps its name; what takes the focus and
-  could not be read is not drawn** (2026-12-29, backlog B1998). The menu
-  (`header.sidebar`, 248px) and the Browse column (`.player-nav`, 172px) took
-  480px of a player page with their gutters, a third of a 1440px window. Folded
-  they are 64 and 52px, which gives the page 184px, 120px or, with both, 304px.
+  could not be read is not drawn; the home network's line leaves a mark at the
+  menu's head; the column fits the window over the bar, its list scrolling
+  inside** (2026-12-29, backlog B1998). The menu (`header.sidebar`, 248px) and
+  the Browse column (`.player-nav`, 172px) took 480px of a player page with their
+  gutters, a third of a 1440px window. Folded they are 64 and 52px, which gives
+  the page 184px, 120px or, with both, 304px.
 
   Only the stored value `icons` folds, any other reads as wide, and wide removes
   the key. The inline script reads each choice in a `try` of its own, so a read
   that fails takes no other choice with it. Where storage refuses the write, the
-  choice lasts until the next load (`foldColumn`).
+  choice lasts until the next load (`foldColumn`). In a browser that refuses
+  storage whole, reading `sessionStorage` itself throws: `browserOutputEnv` reads
+  it in a `try` and hands output.js null, each of whose uses of it stands in a
+  `try` too. Read bare, it stopped `boot()` there, with neither column wired and
+  the page left empty.
 
   The page's grid, the grey band, the skip link and the bar's left edge read the
   two tokens, so they move with a fold and nothing else has to; nothing
@@ -408,6 +414,19 @@
   sets a `display` by its id, so the rule that hides Manage names that id too:
   without it Manage stayed on the strip and in the Tab order.
 
+  The version line and the home network's line under it (backlog B989) have no
+  room in the strip either. The second says when the console answers on the home
+  network, where it asks for no password, and `TurnOff`'s fourth step has the
+  operator look for it: with nothing in its place, a folded menu reads as closed
+  while the console is open. So where `ConsoleLANLine` is not empty the menu's
+  head holds a button with a warning glyph, `.lan-mark`, under the one that folds
+  the menu, drawn only while the menu is folded. It stands in the head because
+  the menu scrolls as a whole and its foot is often below the window. Its name is
+  one for every state of the line, "About your home network: show the menu", and
+  `nameColumn` leaves it alone. A press (`showLANLine`) unfolds the menu, scrolls
+  the menu alone to the line's first words and gives the line the focus. The step
+  says to open the menu "if it is collapsed or shown as icons".
+
   `nameColumn` alone sets a column's button and its links' titles. The button's
   name and title say what its next press does; there is no `aria-expanded`,
   since nothing is hidden. The titles follow the screen and not the choice: a
@@ -420,38 +439,65 @@
   unfold it.
 
   The Browse column sticks whole from 769px, its button with its list, below the
-  shell's top bar where there is one. The list alone had stuck 16px down, under
-  that bar at a tablet's width. In a window 500px tall or less the wide column's
-  list sticks by itself, as it did: stuck whole, its last two sections lay below
-  a 932x430 window, a phone held sideways, until the page's very end.
+  shell's top bar where there is one, wide and folded and at every height of the
+  window. The list alone had stuck 16px down, under that bar at a tablet's width.
+  The column is no taller than the window leaves over the play bar while the page
+  is not scrolled, when it stands at `main`'s padding (`--nav-from`, 34px beside
+  the menu and 22px below 1024px), lower than where it sticks. Its button keeps
+  its place at the top; the list takes the rest and scrolls inside where it must,
+  so no number of sections stands in the stylesheet. The column never gets lower
+  than 104px, its button and one whole link: at 250px with More open the window
+  left it 38px, and no section was whole however far the list was scrolled. The
+  play bar starts beside the column, so nothing covers it there. The list's 4px of padding,
+  which its margin takes back, keeps its links' focus rings whole inside the
+  overflow. The column's bottom margin of -88px lets it stand in `main`'s 96px
+  foot; without it a page's very end pushed the column up in a low window, its
+  button under the top bar. Rules for low windows alone were tried first: the
+  wide column's list stuck by itself, and the folded column stopped with its last
+  icon on the window's foot. In both the button went under the top bar or off the
+  page, the focus with it.
 
-  The folded column is 410px tall at any font size, a 44px button and eight 44px
-  links 2px apart, so it sticks whole in every window, and in one too low to hold
-  it under the top bar it stops with its last icon on the window's foot. With its
-  list by itself, the first icon lay under that bar on a scrolled page, in a
-  480px window with room for all eight too.
+  The section the reader is in stays inside the part of the list that shows.
+  `revealActiveSection` brings it in along the height as it does along the
+  phone's strip, only where it is outside, by the list's `scrollTop` and never
+  the window's. A page swap builds the list anew, and the bar's height reaches
+  the page after the route has looked, so one `ResizeObserver` (`sectionsBox`),
+  which `renderSections` moves to each new list, looks again at every change of
+  the list's box: the bar growing for More, a fold, a resized window. A list the
+  reader has scrolled stays where it is while the current section shows. While the
+  page stays the same, a redraw or a change of size, the link with the keyboard's
+  focus comes before the current section: a variant job's redraw had scrolled the
+  focused link out of the list. A navigation brings in the current one. The
+  phone's strip has the same look after a change of its width, where a current
+  section past its edge stayed out of sight until then.
 
   **Don't take a folded link's word out with `display: none` or stand an
-  `aria-label` in for it, only clip a control that takes the focus, fold the menu
-  but under `not all and (max-width: 1023px)` or the column but from 769px, set
-  or take back a folded link's title but in `nameColumn`, register the columns'
-  listeners in `mountShell`, let the wide column stick whole in a window 500px
-  tall or less, or let the folded one's last icon fall below the window's
-  foot.** `TestAFoldedColumnsRulesHoldOnlyWhereItIsAColumn`,
+  `aria-label` in for it, only clip a control that takes the focus, hide the home
+  network's line without its mark, fold the menu but under
+  `not all and (max-width: 1023px)` or the column but from 769px, title a folded
+  link but in `nameColumn`, register the columns' listeners in `mountShell`, size
+  the column by a count of its sections or under a height query, or bring the
+  current section in but by the list's scroll.**
+  `TestAFoldedColumnsRulesHoldOnlyWhereItIsAColumn`,
   `TestTheBrowseColumnSticksUnderTheShellsTopBar`,
-  `TestWhatStandsBesideTheSidebarFlipsWithTheShell` and, under node over the
-  console's own page, inline script and stylesheets,
+  `TestWhatStandsBesideTheSidebarFlipsWithTheShell`,
+  `TestTheFourthStepOpensAMenuShownAsIcons` (internal/consolelan) and, under node
+  over the console's own page, inline script and stylesheets,
   `TestTheInlineScriptFoldsEachColumnOnlyForItsStoredChoice`,
   `TestAPressFoldsAColumnAndAnotherUnfoldsIt`,
   `TestAColumnFoldsWhereTheChoiceCannotBeKept`,
+  `TestAColumnFoldsWhereTheBrowserGivesNoStorage`,
   `TestAFoldedColumnIsFoldedAgainOnTheNextLoad`,
   `TestEverySectionHasAnIconTheSpriteHolds`,
   `TestAFoldedLinkKeepsItsAccessibleName`,
   `TestNothingThatTakesTheFocusIsOnlyClipped`,
+  `TestTheFoldedMenuKeepsAMarkForItsLineOnTheHomeNetwork`,
   `TestAFoldedColumnsLinksCarryTheirWordsAsTitles`,
-  `TestAMediaServerThatGoesOfflineInTheFoldedMenu` and
-  `TestTheBrowseColumnAfterAPageSwap` pin it. What a browser draws of it, the
-  first paint and what lies over what among it, is the record's Chrome evidence.
+  `TestAMediaServerThatGoesOfflineInTheFoldedMenu`,
+  `TestTheBrowseColumnAfterAPageSwap` and
+  `TestTheCurrentSectionStaysInsideTheListInALowWindow` pin it. What a browser
+  draws of it, the first paint and what lies over what among it, is the record's
+  evidence, from Chrome and, for low windows, WebKit too.
 
 - **A control the server will refuse must not look live, and the panel
   reads the refusal's own predicate** (2026-09-28). With upscaling on and

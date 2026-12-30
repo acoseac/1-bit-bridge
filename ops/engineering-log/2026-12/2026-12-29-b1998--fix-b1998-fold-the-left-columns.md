@@ -133,6 +133,10 @@ Sixty-five, each one mistake made alone in the committed code. Sixty-four turn a
 The last one, the menu not named again after a `sources` event, turns none red, and none could be: every media server's
 link has a title of its own today. The call is there for a link that comes without one.
 
+A review found two more cases in a low window, both mended with a test. A redraw or a change of size scrolled the link
+with the keyboard's focus out of the list, and the column could get lower than its button. Four mistakes made for them
+(the redraw, the observer, a navigation that keeps to the focus, no flex on the column) each turn their test red.
+
 ### Checks
 
 On go1.27.5, linux/amd64: all of `internal/admin` passes without `-race`, 1,633 tests, one of them skipped for want of a
