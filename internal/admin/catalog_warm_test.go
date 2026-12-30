@@ -7,6 +7,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/acoseac/1-bit-bridge/internal/logging/loggingtest"
 )
 
 // holdCatalogBuilds holds every build at its fold's end until letGo, says so
@@ -296,6 +298,50 @@ func TestAStopDuringAWarmWaitsForItsBuildAndStartsNone(t *testing.T) {
 	}
 	if n := builds.Load(); n != 1 {
 		t.Errorf("%d builds, want the one that was under way at the stop and no other", n)
+	}
+}
+
+// endsOnceAsked is a context that ends right after somebody asked it whether it
+// had. A warm asks before each build, so the end comes during that build.
+type endsOnceAsked struct {
+	context.Context
+	end context.CancelFunc
+}
+
+func (c endsOnceAsked) Err() error {
+	defer c.end()
+	return c.Context.Err()
+}
+
+// TestABuildThatFailsAfterTheStopIsNotLogged: serve waits only so long for a
+// build at its stop, and then closes the store under it. What such a build ends
+// with is the stop's doing. One that fails while the bridge runs is logged.
+func TestABuildThatFailsAfterTheStopIsNotLogged(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		stopped bool
+		want    int
+	}{
+		{"after the stop", true, 0},
+		{"while the bridge runs", false, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _, _ := newTestServer(t)
+			if err := srv.deps.Manifest.Close(); err != nil {
+				t.Fatal(err)
+			}
+			running, stop := context.WithCancel(context.Background())
+			defer stop()
+			ctx := running
+			if tc.stopped {
+				ctx = endsOnceAsked{running, stop}
+			}
+			logs := loggingtest.Record(t)
+			srv.WarmLibraryCatalog(ctx)
+			if got := logs.Failures(); len(got) != tc.want {
+				t.Errorf("the build that failed was logged as %q, want %d lines", got, tc.want)
+			}
+		})
 	}
 }
 

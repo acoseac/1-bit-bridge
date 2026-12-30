@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/acoseac/1-bit-bridge/internal/dsn"
 	"github.com/acoseac/1-bit-bridge/internal/librarycat"
+	"github.com/acoseac/1-bit-bridge/internal/logging/loggingtest"
 	"github.com/acoseac/1-bit-bridge/internal/manifest"
 )
 
@@ -348,5 +351,37 @@ func TestAReaderWhoLeftStartsNoCatalogBuild(t *testing.T) {
 	}
 	if readCatalog(t, srv) != first {
 		t.Error("the next reader did not get the catalog that stood")
+	}
+}
+
+// TestAReaderWhoLeftIsNoFaultInTheLog: a page that is left while its request
+// reads the watermark is an everyday thing, and neither of the two places that
+// log a catalog they could not have says anything of it. A catalog that cannot
+// be read is still logged by both.
+func TestAReaderWhoLeftIsNoFaultInTheLog(t *testing.T) {
+	srv, root := newSpellingServer(t)
+	seedAndScan(t, srv, root, albumA)
+	readCatalog(t, srv)
+	srv.InvalidateLibraryCatalog()
+	faults := func(ctx context.Context) []string {
+		t.Helper()
+		logs := loggingtest.Record(t)
+		album := "an-album"
+		r := httptest.NewRequest(http.MethodGet, "/", nil).WithContext(ctx)
+		srv.playerCatalog(httptest.NewRecorder(), r)
+		srv.expandTracks(httptest.NewRecorder(), r, &controlEditBody{Album: &album})
+		return logs.Failures()
+	}
+
+	gone, leave := context.WithCancel(context.Background())
+	leave()
+	if got := faults(gone); len(got) != 0 {
+		t.Errorf("a reader who left was logged as a failure: %q", got)
+	}
+	if err := srv.deps.Manifest.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := faults(context.Background()); len(got) != 2 {
+		t.Errorf("a catalog that cannot be read was logged as %q, want a line from each of the two", got)
 	}
 }

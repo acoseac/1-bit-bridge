@@ -275,7 +275,9 @@ func (s *Server) playerCatalog(w http.ResponseWriter, r *http.Request) (*library
 				"this library is too large for the in-memory catalog the player uses")
 			return nil, false
 		}
-		logger.Error("build library catalog", "err", err)
+		if r.Context().Err() == nil { // a reader who left is no fault
+			logger.Error("build library catalog", "err", err)
+		}
 		writeError(w, http.StatusInternalServerError, "internal", "could not build the library catalog")
 		return nil, false
 	}

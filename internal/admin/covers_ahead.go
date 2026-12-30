@@ -53,7 +53,7 @@ func (s *Server) askCovers() {
 // that fails is not tried again in it.
 //
 // After each copy it wrote it rests for as long as that copy took. So it uses
-// half of one processor at most, and a person waits for one cover at most.
+// about half of one processor, and a person waits for one cover at most.
 func (s *Server) makeCovers(ctx context.Context) {
 	start, made := s.covers.now(), 0
 	done := make(map[string]bool)

@@ -136,11 +136,11 @@ func (s *Server) libraryCatalog(ctx context.Context) (*librarycat.Catalog, error
 //
 // A snapshot of an older epoch still answers while the store's watermark is
 // the one read before its build. Every write that changes a served row's
-// path, tags, stat or cover, or takes a row out of the served set, moves the
-// watermark strictly up, in the write's own transaction, so two equal
-// readings mean that none landed between them, and the build read the rows
-// after the first. It is stored again under the new epoch with the time it
-// was BUILT, never the time it was kept: the clock's refresh is what finds
+// path, tags, stat or cover, brings a row into the served set or takes one
+// out moves the watermark strictly up, in the write's own transaction, so two
+// equal readings mean that none landed between them, and the build read the
+// rows after the first. It is stored again under the new epoch with the time
+// it was BUILT, never the time it was kept: the clock's refresh is what finds
 // the one thing the catalog reads that no watermark tells of, which upstream
 // a track comes from, and a scan every few minutes would otherwise put that
 // refresh off for good.
@@ -392,7 +392,9 @@ func (s *Server) WarmLibraryCatalog(ctx context.Context) {
 		}
 		cat, err := s.rebuildCatalog(ctx)
 		if err != nil {
-			logger.Warn("warm library catalog", "err", err)
+			if ctx.Err() == nil { // a stop may close the store under a build
+				logger.Warn("warm library catalog", "err", err)
+			}
 			return
 		}
 		if stands() {
