@@ -451,31 +451,45 @@ func TestAStagingDiskThatGoesLetsNothingPassForLanded(t *testing.T) {
 
 // TestAStagingDiskThatGoesBeforeItsFileIsLookedForIsNoLanding: the same disk goes
 // away once the record of a file is read and before its staged file is looked
-// for. The file it replaces is as long as the new one, and is not taken for it.
+// for, and stays away or is back a moment later, as its destination is looked at.
+// The file it replaces is as long as the new one, and is not taken for it. Where
+// nothing is there to replace, the upload does not start over either.
 func TestAStagingDiskThatGoesBeforeItsFileIsLookedForIsNoLanding(t *testing.T) {
-	r := way{elsewhere: true, overwrite: true}.rig(t)
 	song, old := pattern(1, 5000), pattern(2, 5000)
-	dest := filepath.Join(r.roots[0], "Album", "01.flac")
-	putFile(t, dest, old)
-	s := r.staged(t, CreateOptions{Overwrite: true}, upFile{"Album/01.flac", song})
-	doc, err := r.findSession(s.ID)
-	must(t, err)
-	fd := doc.Files[0]
-	st, err := doc.readState(fd.ID)
-	must(t, err)
-	ask := func() string {
-		status, reason := r.settled(doc, fd, st, doc.path(fd.ID+PartSuffix), dest)
-		return status + ": " + reason
-	}
+	for _, back := range []bool{false, true} {
+		for _, replaces := range []bool{false, true} {
+			t.Run(fmt.Sprintf("back at once %t, replaces %t", back, replaces), func(t *testing.T) {
+				aside := filepath.Join(t.TempDir(), "disk")
+				looked := func() {}
+				r := way{elsewhere: true, overwrite: true}.rig(t, WithDestStat(func(path string) (os.FileInfo, error) {
+					looked()
+					return os.Stat(path)
+				}))
+				dest := filepath.Join(r.roots[0], "Album", "01.flac")
+				if replaces {
+					putFile(t, dest, old)
+				}
+				s := r.staged(t, CreateOptions{Overwrite: true}, upFile{"Album/01.flac", song})
+				doc, err := r.findSession(s.ID)
+				must(t, err)
+				st, err := doc.readState(doc.Files[0].ID)
+				must(t, err)
 
-	aside := filepath.Join(t.TempDir(), "disk")
-	must(t, os.Rename(r.staging, aside))
-	if got := ask(); got != "failed: incomplete" {
-		t.Errorf("with the disk away the file is %q, want it failed as incomplete", got)
+				must(t, os.Rename(r.staging, aside))
+				comeBack := sync.OnceFunc(func() { must(t, os.Rename(aside, r.staging)) })
+				if back {
+					looked = comeBack
+				}
+				if status, reason := r.settled(doc, doc.Files[0], st, dest); status != "failed" || reason != "incomplete" {
+					t.Errorf("the file is %q (%s), want it failed as incomplete", status, reason)
+				}
+				comeBack()
+				wantLines(t, "the upload after it", sentOf(r.kept(t, s.ID)), []string{"Album/01.flac 5000/5000 whole"})
+				wantLines(t, "the commit then", reportOf(r.Commit(s.ID)), []string{"committed Album/01.flac"})
+				wantFile(t, dest, song)
+			})
+		}
 	}
-	must(t, os.Rename(aside, r.staging))
-	wantLines(t, "the commit once it is back", reportOf(r.Commit(s.ID)), []string{"committed Album/01.flac"})
-	wantFile(t, dest, song)
 }
 
 // TestAnUploadedCopyOfAnotherLengthIsNotBroughtIn: a staged file is cut short, or
