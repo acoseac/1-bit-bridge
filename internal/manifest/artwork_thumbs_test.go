@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/acoseac/1-bit-bridge/internal/atomicwrite"
 )
 
 // writeArtFixture drops an encoded image at path and returns it.
@@ -148,6 +150,64 @@ func TestEnsureThumbRederivesWhenSourceIsNewer(t *testing.T) {
 	w, h, _ := decodeDims(t, second)
 	if w != 250 || h != 166 {
 		t.Errorf("re-derived dims = %dx%d, want 250x166 (longest side capped)", w, h)
+	}
+	if wrote, err := EnsureThumb(src, dst, 250); err != nil || wrote {
+		t.Errorf("a source from the future = %v, %v; want its thumb found, not made at every call", wrote, err)
+	}
+}
+
+// TestAPictureReplacedDuringItsCopyIsCopiedAgain: the new picture takes the
+// old one's place once that was read, and the old one's copy, written after it,
+// is the younger file: left there it would pass for fresh for good. The times
+// are set by hand, since two writes can share one tick of the clock.
+func TestAPictureReplacedDuringItsCopyIsCopiedAgain(t *testing.T) {
+	old, next := encodeTestImage(t, 1000, 1000, 90), encodeTestImage(t, 900, 600, 70)
+	asLong := append(bytes.Clone(next), make([]byte, len(old)-len(next))...)
+	read := time.Now().Add(-time.Minute)
+	put := func(src string, picture []byte, at time.Time) error {
+		return errors.Join(os.WriteFile(src, picture, 0o600), os.Chtimes(src, at, at))
+	}
+	for name, replace := range map[string]func(src string) error{
+		"as long": func(src string) error { return put(src, asLong, read.Add(30*time.Second)) },
+		"as old":  func(src string) error { return put(src, next, read) },
+		"gone":    os.Remove,
+	} {
+		src := filepath.Join(t.TempDir(), "artist-x.jpg")
+		dst := src + "-250"
+		if err := put(src, old, read); err != nil {
+			t.Fatal(err)
+		}
+		prev := atomicwrite.SetRenameFuncForTest(func(from, to string) error {
+			if to != dst {
+				return os.Rename(from, to)
+			}
+			return errors.Join(replace(src), os.Rename(from, to))
+		})
+		wrote, err := EnsureThumb(src, dst, 250)
+		atomicwrite.SetRenameFuncForTest(prev)
+		_, left := os.Stat(dst)
+		if wrote || !errors.Is(err, errThumbSourceReplaced) || !errors.Is(left, os.ErrNotExist) {
+			t.Errorf("%s: wrote %v, error %v, the old picture's copy: %v; want it gone and the error to say why", name, wrote, err, left)
+		}
+		if name == "gone" {
+			continue
+		}
+		for _, want := range []bool{true, false} {
+			if wrote, err := EnsureThumb(src, dst, 250); err != nil || wrote != want {
+				t.Errorf("%s: the next call wrote a copy: %v, %v; want %v", name, wrote, err, want)
+			}
+		}
+		copied, err := os.ReadFile(dst)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if w, h, _ := decodeDims(t, copied); w != 250 || h != 166 {
+			t.Errorf("%s: the copy there now is %dx%d, want the new picture's 250x166", name, w, h)
+		}
+		// The cache's cap evicts by a copy's time, so that is its own.
+		if fi, err := os.Stat(dst); err != nil || fi.ModTime().Before(read.Add(45*time.Second)) {
+			t.Errorf("%s: the copy has the time of its picture, or an older one: %v, %v", name, fi, err)
+		}
 	}
 }
 

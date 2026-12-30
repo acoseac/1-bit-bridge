@@ -111,6 +111,10 @@ var errThumbNotNeeded = errors.New("artwork already within the requested tier")
 // the source tier exactly as it did before this module existed.
 func ErrThumbNotNeeded(err error) bool { return errors.Is(err, errThumbNotNeeded) }
 
+// errThumbSourceReplaced means the source is not the file the thumb was made
+// from any more. No thumb is left; the next call makes the new source's.
+var errThumbSourceReplaced = errors.New("artwork replaced while its thumbnail was made")
+
 // EnsureThumb makes dst a JPEG of src whose longest side is at most
 // targetPx. dst is usable when the error is nil; wrote says whether this
 // call wrote it or found it fresh, which the console's covers-ahead pass
@@ -185,6 +189,11 @@ func EnsureThumb(src, dst string, targetPx int) (wrote bool, err error) {
 	}
 	if err := atomicwrite.WriteBytes(dst, scaled, ".thumb-*.jpg.tmp"); err != nil {
 		return false, err
+	}
+	// A source replaced since it was read leaves a thumb of the old picture,
+	// which is the younger file and would pass for fresh above for good.
+	if now, err := os.Stat(src); err != nil || !now.ModTime().Equal(srcInfo.ModTime()) || now.Size() != srcInfo.Size() {
+		return false, errors.Join(errThumbSourceReplaced, err, os.Remove(dst))
 	}
 	// A derived tier must never look older than its source, or the
 	// freshness check above would re-derive it on every request. Rename
