@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -98,6 +99,9 @@ type Store struct {
 	// syncHooks publishes user-data change events after commit. Nil
 	// publishes nothing. See sync_notify.go.
 	syncHooks *SyncHooks
+
+	// unmarkedWrites is UnmarkedWrites' number.
+	unmarkedWrites atomic.Uint64
 
 	// migrationPermit is serve's admission's permission its own store's open
 	// carries into the ladder (OpenStoreAdmitted; backlog B660's second
@@ -4774,7 +4778,9 @@ func (s *Store) DeleteTrack(ctx context.Context, path string) error {
 	// Step 2: parent delete. CASCADE clears `track_variants`
 	// rows; sidecar files we just enumerated will be unlinked
 	// next.
-	if _, err = s.db.ExecContext(ctx, `DELETE FROM tracks WHERE path = ?`, path); err != nil {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM tracks WHERE path = ?`, path)
+	s.noteUnmarked(res, err)
+	if err != nil {
 		return err
 	}
 	// Step 3: best-effort filesystem cleanup, shared with the
@@ -7166,11 +7172,22 @@ func (s *Store) TrackPathsUnder(ctx context.Context, relDir string) ([]string, e
 // UpsertFolder records a folder's mtime so the scanner can skip unchanged
 // subtrees.
 //
+// A folder that has a row is updated by a statement of its own, so that the
+// INSERT is reached, and UnmarkedWrites moved, by a new folder alone.
+//
 // Holds `s.mu` per the writer contract on Store.
 func (s *Store) UpsertFolder(ctx context.Context, f *Folder) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, err := s.db.ExecContext(ctx, `
+	res, err := s.db.ExecContext(ctx, `UPDATE folders SET mtime_ns = ?, missing_count = 0 WHERE path = ?`,
+		f.ModTime.UnixNano(), f.Path)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err == nil && n > 0 {
+		return nil
+	}
+	res, err = s.db.ExecContext(ctx, `
 		INSERT INTO folders(path, mtime_ns) VALUES (?, ?)
 		ON CONFLICT(path) DO UPDATE SET
 			mtime_ns      = excluded.mtime_ns,
@@ -7179,6 +7196,7 @@ func (s *Store) UpsertFolder(ctx context.Context, f *Folder) error {
 			-- rationale (silent-empty-enumeration grace period).
 			missing_count = 0
 	`, f.Path, f.ModTime.UnixNano())
+	s.noteUnmarked(res, err)
 	return err
 }
 
@@ -7307,7 +7325,8 @@ func (s *Store) FolderPathsUnder(ctx context.Context, relDir string) ([]string, 
 func (s *Store) DeleteFolder(ctx context.Context, path string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, err := s.db.ExecContext(ctx, `DELETE FROM folders WHERE path = ?`, path)
+	res, err := s.db.ExecContext(ctx, `DELETE FROM folders WHERE path = ?`, path)
+	s.noteUnmarked(res, err)
 	return err
 }
 
@@ -7755,6 +7774,7 @@ func (s *Store) IncrementMissingFoldersAndDeleteAtThreshold(ctx context.Context,
 	// this twin has.
 	valid, illFormed := splitIllFormedUTF8Paths(missingPaths)
 	var deleted int64
+	gone := false
 	if len(valid) > 0 {
 		missingBlob, err := json.Marshal(valid)
 		if err != nil {
@@ -7774,6 +7794,7 @@ func (s *Store) IncrementMissingFoldersAndDeleteAtThreshold(ctx context.Context,
 			// rather than logging a silent 0-row undercount, still commit.
 			logger.Warn("IncrementMissingFolders: RowsAffected after threshold delete failed", "err", raErr)
 		}
+		gone = rowsChanged(res)
 		deleted += n
 	}
 	if len(illFormed) > 0 {
@@ -7796,10 +7817,15 @@ func (s *Store) IncrementMissingFoldersAndDeleteAtThreshold(ctx context.Context,
 				logger.Warn("IncrementMissingFolders: RowsAffected after ill-formed-path delete failed",
 					"err", raErr)
 			}
+			gone = gone || rowsChanged(res)
 			deleted += n
 		}
 	}
-	if err := tx.Commit(); err != nil {
+	err = tx.Commit()
+	if gone {
+		s.unmarkedWrites.Add(1)
+	}
+	if err != nil {
 		return 0, err
 	}
 	return deleted, nil
@@ -8021,7 +8047,9 @@ func (s *Store) ClearMissingCounts(ctx context.Context) (int64, error) {
 	if pErr != nil {
 		logger.Warn("ClearMissingCounts: RowsAffected for playlist files delete failed", "err", pErr)
 	}
-	if err := tx.Commit(); err != nil {
+	err = tx.Commit()
+	s.noteUnmarked(fRes, err)
+	if err != nil {
 		return 0, err
 	}
 	// After the commit, as the threshold reap does. A remove that fails

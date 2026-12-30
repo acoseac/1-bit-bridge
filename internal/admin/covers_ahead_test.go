@@ -589,6 +589,19 @@ func TestAStopEndsThePassBetweenTwoCovers(t *testing.T) {
 	}
 }
 
+// TestAStopDuringTheLookAtTheDiskMakesNoCopy: that look can take long on a
+// disk that sleeps, and no copy is begun after a stop that came during it.
+func TestAStopDuringTheLookAtTheDiskMakesNoCopy(t *testing.T) {
+	r := newCoverRig(t)
+	r.albums(r.cover(t, "next", 640))
+	ctx, stop := context.WithCancel(t.Context())
+	r.srv.deps.DBFreeBytes = func(string) (int64, error) { stop(); return math.MaxInt64, nil }
+	r.srv.makeCovers(ctx)
+	if got := r.done(); len(got) != 0 {
+		t.Errorf("copies made after the stop: %q, want none", got)
+	}
+}
+
 // TestAStopEndsTheRest: after a copy that took an hour the pass rests for an
 // hour, and a stop does not wait for that.
 func TestAStopEndsTheRest(t *testing.T) {

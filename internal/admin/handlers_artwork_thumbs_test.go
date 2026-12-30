@@ -266,11 +266,11 @@ func TestAPortraitReplacedDuringItsCopyIsServedAsItIsNow(t *testing.T) {
 	put(encodeSquareJPEG(t, 900), time.Minute)
 
 	joining, held, out := r.secondAsk(key), make(chan struct{}), make(chan struct{})
-	letGo := sync.OnceFunc(func() { close(out) })
+	letGo, holds := sync.OnceFunc(func() { close(out) }), sync.OnceFunc(func() { close(held) })
 	var asked sync.WaitGroup
 	prev := atomicwrite.SetRenameFuncForTest(func(from, to string) error {
 		if to == dst { // the old picture was read, and has the one copy made here
-			close(held)
+			holds() // once: a rename that Windows refuses is tried again
 			<-out
 		}
 		return os.Rename(from, to)

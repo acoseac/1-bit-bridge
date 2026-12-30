@@ -78,7 +78,9 @@ func playerSessionAdapter(t *updater.Tracker) func() func() {
 
 // startCatalogInvalidator drains the post-scan nudge and tells the console
 // that a full scan ended (LibraryScanned): the player's library catalog is
-// marked stale, and a warm of it is asked for.
+// marked stale, and a warm of it is asked for. Then it passes the nudge on
+// through `again`, for the first page of Folders to be prepared anew
+// (keepFolderRootReady).
 //
 // Until 2026-12-29 (backlog B1997) it only marked the catalog stale, and the
 // next reader rebuilt it. That cost nothing while nobody had the player open,
@@ -101,7 +103,7 @@ func playerSessionAdapter(t *updater.Tracker) func() func() {
 // for does read the store: that runs beside this loop, in KeepCatalogWarm,
 // which bgWriters joins, and so a second nudge moves the epoch while the
 // first one's build is still under way.
-func startCatalogInvalidator(ctx context.Context, nudge <-chan struct{}, srv *admin.Server) {
+func startCatalogInvalidator(ctx context.Context, nudge <-chan struct{}, srv *admin.Server, again chan<- struct{}) {
 	if nudge == nil || srv == nil {
 		return
 	}
@@ -120,9 +122,37 @@ func startCatalogInvalidator(ctx context.Context, nudge <-chan struct{}, srv *ad
 					return
 				}
 				srv.LibraryScanned()
+				// After the epoch has moved, and never waited for: one
+				// request is enough, since whoever takes it reads the
+				// library as it is by then.
+				select {
+				case again <- struct{}{}:
+				default:
+				}
 			}
 		}
 	}()
+}
+
+// keepFolderRootReady computes the first page of Folders ahead of its first
+// visitor, at once and again each time `again` asks.
+//
+// Serve's first scan runs beside it, and the end of every scan puts a page
+// prepared earlier out of date. So the first page waits for no scan, which may
+// fail and then asks for nothing, and is prepared once more after every one
+// that ends well. It waits for no build of the catalog either: after a scan
+// that is the longer of the two.
+//
+// It returns once ctx has ended. The caller joins it before Store.Close: it
+// reads the store.
+func keepFolderRootReady(ctx context.Context, prepare func(context.Context), again <-chan struct{}) {
+	for ctx.Err() == nil {
+		prepare(ctx)
+		select {
+		case <-ctx.Done():
+		case <-again:
+		}
+	}
 }
 
 // playerUPnPSourcesAdapter lists the configured upstream MediaServers

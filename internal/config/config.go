@@ -149,6 +149,10 @@ type Config struct {
 	// before it adds a library root (CheckFiledStagingOverlap). Clone copies
 	// them.
 	filedStagingDir, filedStagingAt string
+	// filedLibraryLimitFile is upload.libraryLimitFile as that file writes it,
+	// before any variable, which the same writers save (backlog B2004). Clone
+	// copies it.
+	filedLibraryLimitFile string
 }
 
 // OutputConfig is the bridge reporting the player beside it. MPD is
@@ -654,6 +658,16 @@ type UploadConfig struct {
 	// to start with one it cannot use (CheckUploadStagingDir,
 	// upload.PrepareStaging).
 	StagingDir string `yaml:"stagingDir,omitempty"`
+
+	// LibraryLimitFile names a file with one number in it, the bytes the
+	// library may hold, for a host who runs the bridge for somebody else
+	// (backlog B2004). An upload that would take the library over it is
+	// refused (internal/upload, limit.go, which says what counts). The file is
+	// read anew for each such question, and one that is missing or holds
+	// anything else pauses the uploads that add bytes: it is no reason for
+	// serve not to start. Empty, the default, sets no limit. The setting is
+	// read at startup only, and no console page or API shows or writes it.
+	LibraryLimitFile string `yaml:"libraryLimitFile,omitempty"`
 }
 
 // AtlasConfig governs the optional rich-tier Atlas metadata integration
@@ -3275,6 +3289,7 @@ func loadData(path string, data []byte) (*Config, error) {
 		cfg.fileLANKey = key
 	}
 	cfg.filedStagingDir = cfg.Upload.StagingDir
+	cfg.filedLibraryLimitFile = cfg.Upload.LibraryLimitFile
 	cfg.applyDefaults()
 	cfg.applyEnvOverrides()
 	absPath, err := filepath.Abs(path)
@@ -3418,6 +3433,7 @@ func (c *Config) resolvePaths(baseDir string) {
 	c.Upscale.VariantsDir = ResolvePath(baseDir, c.Upscale.VariantsDir)
 	c.Upscale.TempDir = ResolvePath(baseDir, c.Upscale.TempDir)
 	c.Upload.StagingDir = ResolvePath(baseDir, c.Upload.StagingDir)
+	c.Upload.LibraryLimitFile = ResolvePath(baseDir, c.Upload.LibraryLimitFile)
 	// Direct media's paths (backlog B1004), so a variable's relative or
 	// unclean path resolves and cleans as the file's does, and libraryRoot
 	// compares with libraryRoots as both are written here.

@@ -68,7 +68,7 @@ func (s *Server) makeCovers(ctx context.Context) {
 		if err := ctxerr.WithoutCancellation(ctx, err); err != nil {
 			logger.Warn("resolve artwork version", "version", id, "err", err)
 		}
-		if key == "" || done[key] {
+		if key == "" || done[key] || ctx.Err() != nil { // a stop may come during the looks above
 			continue
 		}
 		done[key] = true

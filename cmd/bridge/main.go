@@ -6769,6 +6769,7 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		// tests, which is why they were green.
 		upload.WithReclaimable(trashMgr.Reclaimable),
 		upload.WithStagingDir(cfg.Upload.StagingDir),
+		upload.WithLibraryLimitFile(cfg.Upload.LibraryLimitFile),
 		upload.WithDataDir(dataDir),
 		upload.WithRootGuard(writeGuard))
 	// A restore and a commit of one path share the commit's destination lock.
@@ -7247,16 +7248,20 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 	// Started here, after adminSrv exists; the nudge channel's buffer
 	// carries anything fired in the gap.
 	consoleLANServer.Store(adminSrv)
-	startCatalogInvalidator(scanCtx, catalogNudge, adminSrv)
+	folderRootAgain := make(chan struct{}, 1)
+	startCatalogInvalidator(scanCtx, catalogNudge, adminSrv, folderRootAgain)
 
-	// Build the player's library snapshot ahead of its readers, now and
-	// after each full scan the loop above hears of. Without this the first
-	// person to open the console after a restart or a scan pays the whole
-	// fold synchronously. Each time it stands, a worker of its own makes the
-	// album covers' missing 500 px copies: a first pass takes minutes, which
-	// the next build must not wait for. Both are joined to bgWriters so
-	// neither can still be reading the store after Store.Close.
-	for _, ahead := range []func(context.Context){adminSrv.KeepCatalogWarm, adminSrv.RunCoversAhead} {
+	// What a visitor would otherwise wait for is made ahead of them, now and
+	// after each full scan the loop above hears of, by three workers that do
+	// not wait for each other: the player's library snapshot; the album
+	// covers' missing 500 px copies, whose first pass takes minutes; and the
+	// first page of Folders. Joined to bgWriters so that none can still be
+	// reading the store after Store.Close.
+	for _, ahead := range []func(context.Context){
+		adminSrv.KeepCatalogWarm,
+		adminSrv.RunCoversAhead,
+		func(ctx context.Context) { keepFolderRootReady(ctx, adminSrv.PrepareFolderRoot, folderRootAgain) },
+	} {
 		bgWriters.Add(1)
 		go func() {
 			defer bgWriters.Done()

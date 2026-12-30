@@ -56,24 +56,25 @@ func TestServeHasAlbumCoversReadyWithNobodyAsking(t *testing.T) {
 	}
 }
 
-// TestServeJoinsTheCatalogsWarmAndTheCovers reads runServe's wiring: both
-// loops read the store, so both run on scanCtx, which the teardown cancels,
-// and are joined through bgWriters, which it waits for before the store
-// closes.
-func TestServeJoinsTheCatalogsWarmAndTheCovers(t *testing.T) {
+// TestServeJoinsItsWorkersAhead reads runServe's wiring: the catalog's warm, the
+// covers and the first page of Folders all read the store, so each runs on
+// scanCtx, which the teardown cancels, and is joined through bgWriters, which it
+// waits for before the store closes.
+func TestServeJoinsItsWorkersAhead(t *testing.T) {
 	src, err := os.ReadFile("main.go")
 	if err != nil {
 		t.Fatal(err)
 	}
-	const loop = "\n\tfor _, ahead := range []func(context.Context){adminSrv.KeepCatalogWarm, adminSrv.RunCoversAhead} {\n"
+	const loop = "\n\tfor _, ahead := range []func(context.Context){\n\t\tadminSrv.KeepCatalogWarm,\n\t\tadminSrv.RunCoversAhead,\n" +
+		"\t\tfunc(ctx context.Context) { keepFolderRootReady("
 	_, body, found := strings.Cut(strings.ReplaceAll(string(src), "\r\n", "\n"), loop)
 	if !found {
-		t.Fatalf("main.go does not hold the loop that starts both:%s", loop)
+		t.Fatalf("main.go does not hold the loop that starts them:%s", loop)
 	}
 	body, _, _ = strings.Cut(body, "\n\t}\n")
 	for _, want := range []string{"bgWriters.Add(1)", "defer bgWriters.Done()", "ahead(scanCtx)"} {
 		if !strings.Contains(body, want) {
-			t.Errorf("serve starts both without %q:\n%s", want, body)
+			t.Errorf("serve starts them without %q:\n%s", want, body)
 		}
 	}
 }
