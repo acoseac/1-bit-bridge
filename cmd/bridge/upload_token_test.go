@@ -176,14 +176,16 @@ func TestPairUploadOnlyAgainReplacesTheToken(t *testing.T) {
 	}
 }
 
-// TestPairUploadOnlySaysWhenItsLineIsLost: the token is made before its line is
-// printed and kept nowhere else, so a line that cannot be printed is exit 1, with
-// the way on: the same command again replaces the token nobody has.
-func TestPairUploadOnlySaysWhenItsLineIsLost(t *testing.T) {
+// TestPairUploadOnlySaysWhenAWriteOfItsLineFails: the token is made before its
+// line is written and kept nowhere else, so where that write returns an error, as
+// on a full disk, the command is exit 1 with the cause and the way on: the same
+// command again replaces the token nobody has. A closed pipe is not this case: on
+// Unix it normally ends the process by a signal, and nothing is said.
+func TestPairUploadOnlySaysWhenAWriteOfItsLineFails(t *testing.T) {
 	in := newUploadInstall(t)
 	var stderr bytes.Buffer
-	code := pairCmd([]string{"--config", in.cfg, "--upload-only", "--grant", "box", "--name", "Old bridge"}, brokenWriter{}, &stderr)
-	if code != 1 || !strings.Contains(stderr.String(), "the pipe is gone") || !strings.Contains(stderr.String(), "run the same command again") {
+	code := pairCmd([]string{"--config", in.cfg, "--upload-only", "--grant", "box", "--name", "Old bridge"}, fullDisk{}, &stderr)
+	if code != 1 || !strings.Contains(stderr.String(), "no space left on device") || !strings.Contains(stderr.String(), "run the same command again") {
 		t.Errorf("exit %d, stderr %q; want 1, the cause and what to do", code, stderr.String())
 	}
 	_, raw := in.pairUpload(t, "box", "Old bridge")
@@ -193,10 +195,10 @@ func TestPairUploadOnlySaysWhenItsLineIsLost(t *testing.T) {
 	requireNoRawTokenIn(t, in.data, []string{raw}, stderr.String())
 }
 
-// brokenWriter takes nothing.
-type brokenWriter struct{}
+// fullDisk answers every write with an error, as a full disk does.
+type fullDisk struct{}
 
-func (brokenWriter) Write([]byte) (int, error) { return 0, errors.New("the pipe is gone") }
+func (fullDisk) Write([]byte) (int, error) { return 0, errors.New("no space left on device") }
 
 // TestPairRefusesWhatWouldMakeAnotherToken: every call that does not say plainly
 // which of the two kinds it means is exit 2 with nothing on stdout, and not a
