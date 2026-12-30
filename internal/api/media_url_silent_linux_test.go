@@ -354,24 +354,28 @@ func TestADeadlineOnceAnAnswerHasBegunIsNoSilence(t *testing.T) {
 			fake := directmediatest.Start(t, directmediatest.Answer{Raw: []byte(raw), Left: left})
 			link := linked(t, fake.Path)
 			fx := newResolverFixture(t)
-			resolve := func() (*http.Response, []byte, bool) {
-				fx.set(beforeCutoff)
-				resp, body := fx.resolveAs("2.4")
-				return resp, body, within(t, left, "the connection's end")
-			}
 			// A bound that passed before those bytes were read is a silence,
 			// another case: the client then left them unread, and twice the time
 			// is given.
-			for bound := 50 * time.Millisecond; ; bound *= 2 {
+			asked := 0
+			for bound := 50 * time.Millisecond; asked < 2; bound *= 2 {
+				if bound > 10*time.Second {
+					t.Fatal("no bound was long enough for the answer's first bytes to be read")
+				}
+				// A resolver of its own a bound, so no silence stands before the
+				// first of its two resolves.
 				fx.signerAt(link, bound)
-				resp, body, read := resolve()
-				if !read {
-					continue
+				for asked = 0; asked < 2; asked++ {
+					fx.set(beforeCutoff)
+					resp, body := fx.resolveAs("2.4")
+					// Both ask the signer: each waits to see its connection end.
+					if !within(t, left, "the connection's end") {
+						break
+					}
+					if wantRouteError(t, resp, body, http.StatusServiceUnavailable, "media_unavailable"); t.Failed() {
+						return
+					}
 				}
-				if wantRouteError(t, resp, body, http.StatusServiceUnavailable, "media_unavailable"); !t.Failed() {
-					resolve() // a connection of its own, which it waits to see end
-				}
-				return
 			}
 		})
 	}

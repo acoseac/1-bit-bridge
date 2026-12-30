@@ -332,7 +332,7 @@ A client fetches from the bridge exactly as without `directMediaV1`, on the endp
 | 503 | `media_unavailable` | Direct delivery cannot be resolved now, and this bridge does not offer the track itself (where it does, the answer is `bridge` with `signer_unavailable`, above); may carry `Retry-After`, 1 to 60 seconds |
 | 503 | `policy_unavailable` | The delivery policy that decides this track cannot be read now, the bridge's or the media signer's |
 
-A `503` never means "fetch from the bridge instead": a client fetches from the bridge only on a `bridge` answer. This route draws from no rate-limit bucket of the bridge's: it is a read, and the media signer's own limit answers its `429`. It never answers `forbidden`, which is the media host's word alone; a bridge's routes for a mirrored library, where it has them, are another surface with a contract of their own.
+A `503` never means "fetch from the bridge instead": a client fetches from the bridge only on a `bridge` answer, with the one exception under "When the media host cannot be reached", below. This route draws from no rate-limit bucket of the bridge's: it is a read, and the media signer's own limit answers its `429`. It never answers `forbidden`, which is the media host's word alone; a bridge's routes for a mirrored library, where it has them, are another surface with a contract of their own.
 
 #### Fetching from the bridge under direct delivery (additive; `directMediaV1`)
 
@@ -349,7 +349,7 @@ There, every error `/v1/read` and `/v1/download` write carries `X-Onebit-Error-C
 
 The media host, not the bridge, serves a capability URL. Its errors carry `X-Onebit-Error-Code` and a JSON body that repeats the code (a HEAD's error, the header alone); an edge block of the host's network may carry none, and never means the bridge will serve the bytes. Its codes: `400` `invalid_range`, `unsupported_range`; `401` `invalid_token`, `token_expired`, `unknown_key_id`; `403` `forbidden`, `fair_use_refused`, `direct_disabled`; `404` `not_found`; `405` `method_not_allowed` with `Allow`; `412` `object_changed`, `precondition_failed`; `416` `range_not_satisfiable` with `Content-Range: bytes */<size>`; `429` `rate_limited` with `Retry-After`; `503` `media_unavailable`, `policy_unavailable`.
 
-**What a client does on each refusal.** It fetches from the bridge only on an explicit `bridge` answer: a refusal, and a failure of authentication, TLS or transport, never sends it there by itself.
+**What a client does on each refusal.** It fetches from the bridge only on an explicit `bridge` answer: a refusal, and a failure of authentication, TLS or transport, never sends it there by itself, with the one exception below the table.
 
 | Code | From | The client |
 |---|---|---|
@@ -367,6 +367,8 @@ The media host, not the bridge, serves a capability URL. Its errors carry `X-One
 | `not_found`, `invalid_path` | this route | surfaces it: nothing at that path is this library's music now |
 | `bad_request`, `invalid_variant`, `method_not_allowed` | this route | surfaces it: the request is the client's to correct |
 | `unauthorized`, `internal` | this route | as on every route |
+
+**When the media host cannot be reached.** A client that is starting a track for a listener who is waiting for it may go on through the bridge where its first request for that track at the media host failed in transport (the name did not resolve, no connection, a connection lost or timed out) before one byte of the file came. A TLS failure, any answer of the media host's and a device with no network are not that. The client asks `POST /v1/media-url` again, once, and only a `200`, `direct` or `bridge`, lets it go on: it then fetches the track's original from this bridge once, whole and from byte 0. Any other answer, or none, stops it, and so does a refusal of that fetch, which the bridge judges as any other; `direct_media_not_supported` stops it too, until the next time the track is played. It never does this for a download, a preload or any other transfer no listener is waiting for, and never to continue bytes it already has.
 
 ### `GET /v1/manifest?since=<rfc3339-mtime>`
 

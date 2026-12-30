@@ -33,7 +33,7 @@ const SignerUnavailable = "signer_unavailable"
 
 // silenceLasts is how long after a mint went unanswered the signer is asked
 // nothing about a file the byte route would serve: a signer that hangs costs
-// one listener the exchange's bound, not every song.
+// the songs already waiting on it the exchange's bound, not every song.
 const silenceLasts = 10 * time.Second
 
 // Resolver is the one resolver. Safe for concurrent use.
@@ -168,17 +168,19 @@ func (r *Resolver) Resolve(ctx context.Context, a Ask) Resolution {
 // is in its place. Where the signer is silent, or says itself that it cannot
 // decide now, that is bridge SignerUnavailable if the byte route would serve
 // the file, and what it was otherwise; while a silence stands it is so
-// without asking. The byte route is judged once a resolve: a file it would
-// not serve while a silence stands is put to the signer, and whatever comes
-// of that is the answer.
+// without asking. A file it would not serve while a silence stands is put to
+// the signer, and judged again where that decides nothing either: the state
+// can have moved meanwhile. A caller gone is asked for nothing.
 func (r *Resolver) ask(ctx context.Context, rel, path string, a Ask) (*Answer, Resolution) {
+	if err := ctx.Err(); err != nil {
+		return nil, Resolution{Outcome: OutcomeUnavailable, Err: err}
+	}
 	fallback := Resolution{Outcome: OutcomeBridge, Reason: SignerUnavailable}
-	silent := r.silenceStands()
-	if silent && r.byteRouteServes(path, a) {
+	if r.silenceStands() && r.byteRouteServes(path, a) {
 		return nil, fallback
 	}
 	ans, res := r.mint(ctx, rel, a)
-	if res.undecided && !silent && r.byteRouteServes(path, a) {
+	if res.undecided && r.byteRouteServes(path, a) {
 		return nil, fallback
 	}
 	return ans, res

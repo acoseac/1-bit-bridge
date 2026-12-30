@@ -135,15 +135,16 @@
   refuses, the answer is 503 `media_unavailable`, with the signer's bounded
   `Retry-After` where its own 503 led there, never the refusal's code: this
   route did not promise it. The fetch that follows is judged again as it comes,
-  like any other.
+  like any other. A song that route refuses while a silence stands is put to the
+  signer, and judged again where that decides nothing either.
   **No answer means not one byte of one**: nothing at the socket, no listener
   there, a connection that ended unread, a bound that passed with nothing read.
   Anything else may hide a refusal and is answered as it was.
   **What it costs, known and accepted.** A signer that gives no answer cannot
   give the refusals only it can give, `fair_use_refused` among them. After a
   silence the bridge asks it nothing for ten seconds about a file the byte route
-  would serve, so that one that hangs costs one listener its bound and not every
-  song; for up to ten seconds after the signer is back such a refusal is
+  would serve, so that one that hangs costs the songs already waiting on it its
+  bound and not every song; for up to ten seconds after the signer is back such a refusal is
   therefore not seen either. No rate limit or quota of the bridge's own counts
   the bytes it then serves: what bounds them is the judgement of each fetch, by
   the app's version, the delivery policy and the library hold. They are counted

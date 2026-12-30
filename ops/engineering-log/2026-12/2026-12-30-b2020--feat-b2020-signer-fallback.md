@@ -49,7 +49,8 @@ a current policy are 503 `media_unavailable` too. The table was written down fro
 - **Asking a hanging signer for every song.** Each would cost its listener the exchange's five seconds. After a silence
   the resolver asks nothing for ten seconds about a file the byte route would serve. A song it would not serve is still
   put to the signer, whose answer, of any status, ends the ten seconds; so of two mints at once the one that ends last
-  decides.
+  decides. Where that mint decides nothing either, the byte route is asked again, since the state can have moved while
+  the signer was silent.
 - **The signer's health as the end of a silence.** It says nothing about a mint, so it neither ends one nor starts one,
   and neither does a caller who went away.
 - **A line in the log for every song.** An outage is said as it begins and once a mint is answered again, both lines by
@@ -62,11 +63,21 @@ a current policy are 503 `media_unavailable` too. The table was written down fro
 A silent signer cannot give a refusal of its own, `fair_use_refused` among them, and for up to ten seconds after it is
 back a request the byte route admits is not put to it either. No rate limit or quota of the bridge's own counts the
 bytes the byte routes then serve: what bounds them is the judgement of each fetch as it comes, by the app's version, the
-delivery policy and the library hold. They are counted as before, `eligible` or `pre_cutoff` in the metrics document.
-`PROTOCOL.md` says both in the reason's row.
+delivery policy and the library hold. They are counted as before, `eligible`, `pre_cutoff` or `publication_pending` in
+the metrics document. `PROTOCOL.md` says in the reason's row what a silent signer cannot refuse and what bounds the bytes.
+
+The ten seconds spare the songs that come after a silence. The ones already waiting on the signer each wait out the
+exchange's five seconds, and so do those that arrive together when the ten seconds are over.
 
 The accepted plan, `ops/plan-b1004-direct-media-bridge.md`, answers `503` `media_unavailable` for both cases (§2.7,
 §5.3). It stays as it was accepted; `PROTOCOL.md`, the rules and this entry say what the code does since.
+
+### The app's half
+
+`PROTOCOL.md` also says now what an app may do when the media host itself cannot be reached ("When the media host cannot
+be reached"): for the song a listener waits for, before its first byte, one more question to this route and one fetch
+from the bridge, from byte 0. The bridge needs no code for it: it judges that fetch as any other. The app's part is a
+change of its own.
 
 ### Two readings
 
@@ -82,6 +93,9 @@ before and after. They drive both routes of the real handler with a fake signer 
 on a clock only the test moves. `TestTheProtocolsReasonTableIsTheRoutes` failed until `PROTOCOL.md` had the reason's
 row: it holds that table of reasons to the code, which no guard did.
 
+The byte read after a failed write is the transport's, so the signer's health check has it too: a signer that answers and
+closes with the request unread is `malformed` in the doctors' line where it could be `closed_unread`.
+
 ### Negative controls
 
 Each is one edit of the committed code, the tests it had to turn red written down before it ran, and each turned those
@@ -89,14 +103,15 @@ red and no other.
 
 | What was broken | Red |
 |---|---|
-| The second classification left out, a file that is still the one resolved being enough | `TestASilentSignersResolveFollowsTheTable`, `TestASilentSignersAnswerIsTheByteRoutesOwnDecision`, `TestASilentSignerTurnsNoRefusalIntoADelivery` (its seven rows of a decision), `TestAnyAnswerToAMintEndsTheSilence`, `TestWhatIsNeitherAnAnswerNorASilenceLeavesTheMemoryAsItWas`, `TestASongIsJudgedForTheBridgeOnce`, `TestRetryAfterIsHeldToItsBounds`, `TestExportIOSMediaURLFixtures` |
+| The second classification left out, a file that is still the one resolved being enough | `TestASilentSignersResolveFollowsTheTable`, `TestASilentSignersAnswerIsTheByteRoutesOwnDecision`, `TestASilentSignerTurnsNoRefusalIntoADelivery` (its seven rows of a decision), `TestAnyAnswerToAMintEndsTheSilence`, `TestWhatIsNeitherAnAnswerNorASilenceLeavesTheMemoryAsItWas`, `TestASongRefusedInASilenceIsJudgedAgain`, `TestRetryAfterIsHeldToItsBounds`, `TestExportIOSMediaURLFixtures` |
 | The app's version not handed on by the route | `TestASongGoesOnThroughTheBridgeWhileTheSignerGivesNoAnswer` (after the cutoff), `TestASilentSignersAnswerIsTheByteRoutesOwnDecision`, `TestAfterASilenceNoSongAsksTheSignerForTenSeconds`, `TestEachSignerAnswerIsItsRoutesCode`, `TestExportIOSMediaURLFixtures` |
 | A silence that no answer ends | `TestAnyAnswerToAMintEndsTheSilence`, `TestTheMintThatEndsLastDecidesWhetherASilenceStands` (the refusal last) |
 | The signer's `fair_use_refused` treated as its own `503` is | `TestEachSignerAnswerIsItsRoutesCode`, `TestTheMintThatEndsLastDecidesWhetherASilenceStands`, `TestTheSignersSilenceIsSaidOnceAndSoIsItsEnd` |
 | A bound that passed once an answer had begun taken for a silence | `TestADeadlineOnceAnAnswerHasBegunIsNoSilence` |
 | The file not compared on the second look | `TestASilentSignerTurnsNoRefusalIntoADelivery` (another size, another time), `TestASecondStatThatMovedIsRecordedAndClassifiedAgain` (its `503`) |
 | No byte read after a failed write | `TestAnAnswerGivenBeforeTheRequestWasReadIsNoSilence`, `TestEachSignerFailureIsItsClosedOutcome` |
-| The byte route judged a second time while a silence stands | `TestASongIsJudgedForTheBridgeOnce` |
+| The byte route not asked again where a silence stood before the mint | `TestASongRefusedInASilenceIsJudgedAgain` (the two whose policy is current by then) |
+| A caller gone answered from a remembered silence | `TestACallerGoneInASilenceIsAnsweredNothing` |
 
 The first of them found a hole on its first run. `TestExportIOSMediaURLFixtures` held only the fixtures of a `bridge`
 answer to their names and stayed green, though its `503 media_unavailable` would have gone to the app's fixtures as a

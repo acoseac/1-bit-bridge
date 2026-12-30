@@ -312,13 +312,14 @@ func TestExportIOSMediaURLFixtures(t *testing.T) {
 		case strings.Contains(name, "direct"):
 			want = []string{"delivery", "url", "expiresAt", "size", "objectVersion", "etag"}
 		}
-		// A case is named for its answer: direct, bridge and its reason, or an
-		// error's status and code.
-		answer := "direct"
-		if reason := body["reason"]; reason != nil {
-			answer = "bridge " + strings.Trim(string(reason), `"`)
-		} else if rr.Code != http.StatusOK {
-			answer = strconv.Itoa(rr.Code) + " " + rr.Header().Get(directmedia.HeaderErrorCode)
+		// A case is named for its answer: an error's status and code, or a
+		// 200's own delivery, a bridge's with its reason.
+		answer := strconv.Itoa(rr.Code) + " " + rr.Header().Get(directmedia.HeaderErrorCode)
+		if rr.Code == http.StatusOK {
+			answer = strings.Trim(string(body["delivery"]), `"`)
+			if reason := body["reason"]; reason != nil {
+				answer += " " + strings.Trim(string(reason), `"`)
+			}
 		}
 		if answer != name {
 			t.Errorf("%s: answered %d %s", name, rr.Code, rr.Body.Bytes())

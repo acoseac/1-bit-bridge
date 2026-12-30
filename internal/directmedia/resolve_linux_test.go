@@ -368,21 +368,47 @@ func TestTheMintThatEndsLastDecidesWhetherASilenceStands(t *testing.T) {
 	}
 }
 
-// TestASongIsJudgedForTheBridgeOnce: a song the byte route refuses while a
-// silence stands is put to the signer, and what comes of that is the answer as
-// it was before, though the byte route would serve it by then: no second look
-// follows, whether the signer is silent again, which is remembered anew, or
-// says itself that it cannot decide, which ends the silence.
-func TestASongIsJudgedForTheBridgeOnce(t *testing.T) {
+// TestACallerGoneInASilenceIsAnsweredNothing: a caller who went away before
+// the resolve is answered its own context's error while a silence stands, as
+// without one: neither served from the bridge nor put to the signer.
+func TestACallerGoneInASilenceIsAnsweredNothing(t *testing.T) {
+	for _, stood := range []bool{true, false} {
+		t.Run(fmt.Sprintf("a silence standing %v", stood), func(t *testing.T) {
+			r := newResolveRig(t, unanswered)
+			if stood {
+				r.wants("2.4", "signer_unavailable", 1)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			before := r.fake.Accepted()
+			res := r.res.Resolve(ctx, r.ask)
+			if n := r.fake.Accepted() - before; res.Outcome != dm.OutcomeUnavailable || !errors.Is(res.Err, context.Canceled) || n != 0 {
+				t.Errorf("a caller who went away is answered %+v, the signer asked %d times", res, n)
+			}
+		})
+	}
+}
+
+// TestASongRefusedInASilenceIsJudgedAgain: a song the byte route refuses while
+// a silence stands is put to the signer, and where that decides nothing
+// either, it is answered by what the byte route would do then: from the bridge
+// where the policy became current meanwhile, 503 media_unavailable where it
+// did not. The signer silent again is remembered anew; its own word that it
+// cannot decide ends the silence.
+func TestASongRefusedInASilenceIsJudgedAgain(t *testing.T) {
 	ownWord := refusedMint(http.StatusServiceUnavailable, "media_unavailable")
 	for _, c := range []struct {
 		name       string
 		answer     directmediatest.Answer
+		current    bool // the policy is taken again while the signer is asked
+		want       string
 		retryAfter string
 		asked      int
 	}{
-		{"silent again", directmediatest.Answer{Raw: []byte{}}, "", 0},
-		{"its own 503", ownWord, "20", 1},
+		{"silent again, the policy current by then", directmediatest.Answer{Raw: []byte{}}, true, "signer_unavailable", "", 0},
+		{"its own 503, the policy current by then", ownWord, true, "signer_unavailable", "", 1},
+		{"silent again, the policy still past its time", directmediatest.Answer{Raw: []byte{}}, false, "media_unavailable", "", 0},
+		{"its own 503, the policy still past its time", ownWord, false, "media_unavailable", "20", 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := newResolveRig(t, unanswered)
@@ -391,11 +417,15 @@ func TestASongIsJudgedForTheBridgeOnce(t *testing.T) {
 			past := eligibleSnapshot(r.facts.Now(), 7)
 			past.Policy.Taken.ValidUntil = r.facts.Now()
 			r.facts.Publish(past)
-			c.answer.Read = r.confirm
+			if c.current {
+				c.answer.Read = r.confirm
+			}
 			r.fake.Program(c.answer, unanswered)
+			before := r.fake.Accepted()
 			res := r.res.Resolve(context.Background(), r.ask)
-			if said(res) != "media_unavailable" || res.RetryAfter != c.retryAfter {
-				t.Errorf("the resolve is %s, Retry-After %q, want media_unavailable and %q", said(res), res.RetryAfter, c.retryAfter)
+			if n := r.fake.Accepted() - before; said(res) != c.want || res.RetryAfter != c.retryAfter || n != 1 {
+				t.Errorf("the resolve is %s, Retry-After %q, the signer asked %d times, want %s, %q and once",
+					said(res), res.RetryAfter, n, c.want, c.retryAfter)
 			}
 			r.facts.Advance(9 * time.Second)
 			r.wants("2.4", "signer_unavailable", c.asked)
