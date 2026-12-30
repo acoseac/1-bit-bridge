@@ -355,6 +355,7 @@ func TestTheBrowseColumnSticksUnderTheShellsTopBar(t *testing.T) {
 		{"", "main", "padding", "34px var(--shell-gutter) 96px"},
 		{"(min-width: 769px)", ".player-nav nav", "min-height", "0"},
 		{"(min-width: 769px)", ".player-nav nav", "overflow-y", "auto"},
+		{"(min-width: 769px)", ".player-nav nav", "padding", "4px"}, // the links' focus rings, which the list would cut off
 	} {
 		if !slices.ContainsFunc(rules, func(r queriedRule) bool {
 			return r.query == w.query && r.selects(w.sel) && r.declares(w.prop, w.value)
