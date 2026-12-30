@@ -324,7 +324,8 @@ func TestAFoldedColumnsRulesHoldOnlyWhereItIsAColumn(t *testing.T) {
 // tablet's width its first entries went under the 65px bar. It does so at every
 // height, folded as wide: the column is never taller than the window leaves over
 // the bar at its foot, counted from where the column stands on a page not
-// scrolled (--nav-from, main's padding), and its list scrolls inside it. Nor
+// scrolled (--nav-from, main's padding), but for the 104px its button and one
+// whole section need, and its list scrolls inside it. Nor
 // does a page's end lift it: main's 96px foot is the column's too, but for 8px.
 func TestTheBrowseColumnSticksUnderTheShellsTopBar(t *testing.T) {
 	const folded = `:root[data-sections="icons"] `
@@ -347,7 +348,10 @@ func TestTheBrowseColumnSticksUnderTheShellsTopBar(t *testing.T) {
 		t.Errorf("the Browse column stands so, in this order:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 	for _, w := range []struct{ query, sel, prop, value string }{
-		{"(min-width: 769px)", ".player-nav", "max-height", "calc(100dvh - var(--list-head-top) - var(--nav-from) - var(--np-bar-h, var(--bar-h)) - 8px)"},
+		{"(min-width: 769px)", ".player-nav", "max-height", "max(104px, calc(100dvh - var(--list-head-top) - var(--nav-from) - var(--np-bar-h, var(--bar-h)) - 8px))"},
+		{"(min-width: 769px)", ".player-nav", "display", "flex"},
+		{"(min-width: 769px)", ".player-nav", "flex-direction", "column"},
+		{"(min-width: 769px)", ".sections-fold", "flex", "none"},
 		{"(min-width: 769px)", ".player-nav", "margin-bottom", "-88px"},
 		{"(min-width: 769px)", ".player-nav", "--nav-from", "22px"},
 		{"(max-width: 1023px)", "main", "padding", "22px var(--shell-gutter) 96px"},

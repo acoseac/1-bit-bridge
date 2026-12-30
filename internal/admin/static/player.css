@@ -124,12 +124,13 @@ body.has-player-bar main { padding-bottom: var(--player-bottom-inset); }
   /* The column sticks whole, its button with its list (B1998), under the
    * shell's top bar where there is one, and is no taller than the window leaves
    * over the play bar while the page is not scrolled, main's padding down
-   * (--nav-from). Its list takes what the button leaves and scrolls inside.
+   * (--nav-from), nor so low that no whole section fits under the button (the
+   * bar starts beside it). Its list takes what the button leaves and scrolls.
    * It may stand in main's 96px foot, or a page's end would lift the button. */
   .player-nav {
     --nav-from: 22px;
     display: flex; flex-direction: column; margin-bottom: -88px;
-    max-height: calc(100dvh - var(--list-head-top) - var(--nav-from) - var(--np-bar-h, var(--bar-h)) - 8px);
+    max-height: max(104px, calc(100dvh - var(--list-head-top) - var(--nav-from) - var(--np-bar-h, var(--bar-h)) - 8px));
     background: none; border-radius: 0; padding: 0;
     align-self: start; position: sticky; top: calc(var(--list-head-top) + var(--space-4));
   }

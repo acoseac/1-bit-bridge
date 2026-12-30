@@ -4468,6 +4468,18 @@ S.TestTheCurrentSectionStaysInsideTheListInALowWindow = async () => {
   win.dispatchEvent({ type: "player:rerender" });
   await settle();
   check("a list the reader scrolled stays there while the section shows, More opened and the page drawn again", list().scrollTop === 100 && shows(), list().scrollTop);
+  // Playlists is the page's; the keyboard's focus is on Folders, at the list's other end.
+  const held = linksOf("sections").at(-1);
+  const holds = () => { const a = held.box(), b = list().box(); return doc.activeElement === held && a.top >= b.top && a.bottom <= b.bottom; };
+  held.focus();
+  list().scrollTop = 1000;
+  check("the focused section's link begins inside the list", holds(), list().scrollTop);
+  win.dispatchEvent({ type: "player:rerender" });
+  await settle();
+  check("the page drawn again leaves the focused section's link in the list", holds(), list().scrollTop);
+  await barAt(230);
+  check("and so does a list grown shorter", holds(), list().scrollTop);
+  await after("Albums, opened while the focus was on Folders", () => navigate(linksOf("sections")[0]));
 };
 
 const name = scenarioName;

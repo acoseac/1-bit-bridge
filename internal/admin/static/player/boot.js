@@ -694,14 +694,15 @@ export function sectionScrollLeft({ navLeft, navWidth, scrollLeft, maxScroll, it
   return Math.round(Math.max(0, Math.min(scrollLeft + itemStart - margin, maxScroll)));
 }
 
-/** Apply sectionScrollLeft to the live strip, and to the column along its height. */
-function revealActiveSection() {
+/** Apply sectionScrollLeft to the live strip, and to the column along its height:
+ *  for the page's section or, while the page `stays`, for the one the focus is on. */
+function revealActiveSection(stays) {
   const nav = document.getElementById("player-sections");
   // aria-current, not the .active class: that attribute is the SEMANTIC
   // marker for "you are here", so this keeps working for any future row
   // in the rail that is not a .player-section — and route() already sets
   // the two together, so it is not a second thing to remember.
-  const active = nav?.querySelector('[aria-current="page"]');
+  const active = stays && nav?.contains(document.activeElement) ? document.activeElement : nav?.querySelector('[aria-current="page"]');
   if (!active) return;
   const navBox = nav.getBoundingClientRect();
   const itemBox = active.getBoundingClientRect();
@@ -722,7 +723,7 @@ function revealActiveSection() {
 // The list's size changes after route() has looked: the bar's height comes
 // later, and More, a fold or the window changes it (B1998). One observer, which
 // renderSections moves to each new list.
-const sectionsBox = typeof ResizeObserver === "function" ? new ResizeObserver(() => revealActiveSection()) : null;
+const sectionsBox = typeof ResizeObserver === "function" ? new ResizeObserver(() => revealActiveSection(true)) : null;
 
 // The sections a source scope actually narrows.
 //
@@ -905,7 +906,7 @@ function route() {
   // Revealed once the view is named, on the strip shown: Now Playing's view
   // hides it (player.css), so measured before this, leaving /now after a
   // reload left a late section off a phone's strip (CON025).
-  revealActiveSection();
+  revealActiveSection(redraw && same);
 
   titleEl.textContent = title;
   document.title = `${title} — ${seed.libraryName || "Library"}`;
