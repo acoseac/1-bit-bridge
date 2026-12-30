@@ -184,16 +184,20 @@ func TestAPressFoldsAColumnAndAnotherUnfoldsIt(t *testing.T) { foldScenario(t, 1
 // refuses every call, a press still folds a column and another unfolds it.
 func TestAColumnFoldsWhereTheChoiceCannotBeKept(t *testing.T) { foldScenario(t, 5, false) }
 
+// TestAColumnFoldsWhereTheBrowserGivesNoStorage: so too, and the page boots,
+// where the browser refuses both of its storages whole.
+func TestAColumnFoldsWhereTheBrowserGivesNoStorage(t *testing.T) { foldScenario(t, 5, false) }
+
 // TestAFoldedColumnIsFoldedAgainOnTheNextLoad: with both choices kept the next
 // page is folded before a module has run, its buttons and titles right once
 // they have, and with both taken back the load after that is wide.
 func TestAFoldedColumnIsFoldedAgainOnTheNextLoad(t *testing.T) { foldScenario(t, 4, false) }
 
 // TestEverySectionHasAnIconTheSpriteHolds: each of the Browse column's sections,
-// their words and order as they were, has a glyph of its own that the page's
+// their words and order as they were, has its own glyph, that the page's
 // sprite holds, drawn only while the column is folded and is a column; and both
 // buttons' one glyph is there too.
-func TestEverySectionHasAnIconTheSpriteHolds(t *testing.T) { foldScenario(t, 8, false) }
+func TestEverySectionHasAnIconTheSpriteHolds(t *testing.T) { foldScenario(t, 7, false) }
 
 // TestAFoldedLinkKeepsItsAccessibleName: every link of a folded column has the
 // accessible name it has wide, from its content, the pairing count and a media

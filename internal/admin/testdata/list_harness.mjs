@@ -401,7 +401,7 @@ function styled(n, prop) {
   }
   return won?.value;
 }
-const undrawn = (n) => styled(n, "display") === "none";
+const undrawn = (n) => styled(n, "display") === "none" || styled(n, "visibility") === "hidden";
 // clippedAway says whether n, or what holds it, is clipped to nothing: still in
 // the accessibility tree, and still in the way of the Tab key.
 function clippedAway(n) {
@@ -4251,7 +4251,7 @@ S.TestAPressFoldsAColumnAndAnotherUnfoldsIt = async () => {
 
 S.TestAColumnFoldsWhereTheChoiceCannotBeKept = async () => {
   localRefuses.get = localRefuses.set = localRefuses.remove = true;
-  await rig("/albums");
+  await rig("/albums").catch((e) => check("the page boots", false, String(e)));
   for (const key of BOTH) {
     await press(key);
     check(`${key}: a press folds it though the choice cannot be kept`, stands(key, true) && titled(key, true), [says(key), titles(key)]);
@@ -4259,6 +4259,10 @@ S.TestAColumnFoldsWhereTheChoiceCannotBeKept = async () => {
     check(`${key}: and another unfolds it`, !!foldButton(key) && stands(key, false) && titled(key, false), [says(key), titles(key)]);
   }
   check("nothing was kept", localStore.size === 0, [...localStore]);
+};
+S.TestAColumnFoldsWhereTheBrowserGivesNoStorage = () => {
+  for (const s of ["sessionStorage", "localStorage"]) Object.defineProperty(globalThis, s, { configurable: true, get() { throw refusal(s); } });
+  return S.TestAColumnFoldsWhereTheChoiceCannotBeKept();
 };
 
 S.TestAFoldedColumnIsFoldedAgainOnTheNextLoad = async () => {
@@ -4280,9 +4284,8 @@ S.TestEverySectionHasAnIconTheSpriteHolds = async () => {
     ["Smart Mixes", "/mixes"], ["Composers", "/composers"], ["Genres", "/genres"], ["Folders", "/folders"]];
   check("the column's eight sections are what they were, in their order", same(links.map((a) => [a.textContent, a.attrs["data-base"]]), want), links.map((a) => a.textContent));
   const uses = links.map((a) => a.querySelectorAll("use").map((u) => u.attrs.href));
-  check("each has one glyph, no two the same", uses.every((u) => u.length === 1) && new Set(uses.flat()).size === want.length, uses);
+  check("each has its own glyph, Folders the Roots entry's", same(uses, ["albums", "artists", "favorites", "playlists", "mixes", "composers", "genres", "roots"].map((g) => [`#i-${g}`])), uses);
   check("the sprite holds every one", uses.flat().length === want.length && uses.flat().every((h) => PAGE.sprite.includes(h.slice(1))), [uses, PAGE.sprite]);
-  check("Folders' is the Roots entry's", same(uses.at(-1), ["#i-roots"]), uses.at(-1));
   const icons = () => new Set(links.map((a) => drawn(a.querySelector("svg"))));
   check("wide, none is drawn", same([...icons()], [false]), [...icons()]);
   await press("sections");

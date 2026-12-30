@@ -93,9 +93,12 @@ function boot() {
 // browser's fetch, session storage and clocks, and audio.js's halves of the
 // switch between the two outputs.
 function browserOutputEnv() {
+  // Read apart: a browser that refuses storage throws here. output.js tries each use.
+  let storage = null;
+  try { storage = sessionStorage; } catch { /* nothing is kept */ }
   return {
     fetch: (url, init) => fetch(url, init),
-    storage: sessionStorage,
+    storage,
     random: (b) => crypto.getRandomValues(b),
     now: () => Date.now(),
     perf: () => performance.now(),
