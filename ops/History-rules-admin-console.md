@@ -1170,6 +1170,26 @@
   `TestACommitThatLeavesAFileOutIsRefusedAndTheNextAddsIt` and, under node,
   where node is installed, `TestAFileACommitLeftOutIsAddedFromThePage` pin it.)
 
+- **A library path is never trimmed** (2026-10-09, backlog B178).
+  `validRel` and `splitID` refuse a path or id that `strings.TrimSpace`
+  would change, and `ValidateRelPath` refuses the same shape, so an upload
+  cannot create a file the trash API cannot name. The refusal is for the
+  whole trash request, before any move: one padded path answers 400 and
+  leaves every file where it was. `validRel` removes one leading `/` and
+  then checks, so `"/ Various/Album/01.flac"` is the padded name
+  `" Various/..."`. Checking before the strip let it through, Trash moved
+  that file, and `List`'s id failed `splitID`, so Restore and `Purge(nil)`
+  could not name it. `ValidateRelPath` refuses a leading `/` as absolute
+  and does not strip one, so its padding check stays on the raw string.
+  A space inside a segment (`Artist/ Album/01.flac`) is that segment's
+  own name. Upload can create it (a segment that ends in a space or a dot
+  is what Windows strips, and a leading space inside a segment is kept),
+  and trash must still be able to name it. (`TestAPaddedPathDoesNotTrashTheUnpaddedFile`,
+  `TestALeadingSlashThenASpaceIsRefused`, `TestValidateRelPath`.)
+  `planScanDirs` trims nothing either: a folder may end in a no-break
+  space, and trimmed it can be its neighbour's name (B1651,
+  `TestAnUploadsScanReadsItsOwnFolderNotItsNeighbourWithoutTheSpace`).
+
 - **An upload may name a dot-named folder where a scan walks it ("...And
   Justice for All", ".38 Special") and no other: each folder of its path is
   asked `fsutil.HiddenDir`, and the file its leading dot alone, since a scan
