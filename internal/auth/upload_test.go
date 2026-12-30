@@ -315,38 +315,48 @@ func TestARevokeWhereThereIsNoDirectoryMakesNone(t *testing.T) {
 
 // TestAnUploadTokensFileThatCannotBeReadRefusesEveryToken: a file this process
 // may not open is no "no such token": its tokens may be good, so the answer is
-// an error for each, until it opens again.
+// an error for each, until it opens again. Each case has a store of its own, and
+// that store took the token just before, so one that falls back on its last good
+// read takes it again and fails in every case.
 func TestAnUploadTokensFileThatCannotBeReadRefusesEveryToken(t *testing.T) {
-	path := uploadFile(t)
-	s := NewUploadStore(path)
-	raw, tok := makeUpload(t, s, "box")
-	good := readUploadFile(t, path)
+	for name, fault := range map[string]func(t *testing.T, path string) (mend func(good []byte)){
+		"a directory in its place": func(t *testing.T, path string) func([]byte) {
+			if err := errors.Join(os.Remove(path), os.Mkdir(path, 0o700)); err != nil {
+				t.Fatal(err)
+			}
+			return func(good []byte) {
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+				writeUploadFile(t, path, good)
+			}
+		},
+		"a file this user may not read": func(t *testing.T, path string) func([]byte) {
+			makeTokenFileUnreadable(t, path)
+			return func([]byte) {
+				if err := os.Chmod(path, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := uploadFile(t)
+			s := NewUploadStore(path)
+			raw, tok := makeUpload(t, s, "box")
+			good := readUploadFile(t, path)
+			requireTaken(t, s, raw, "the good file")
 
-	t.Run("a directory in its place", func(t *testing.T) {
-		if err := os.Remove(path); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Mkdir(path, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		requireUploadsUnreadable(t, s, raw, tok.ID)
-		if err := os.Remove(path); err != nil {
-			t.Fatal(err)
-		}
-		writeUploadFile(t, path, good)
-		requireTaken(t, s, raw, "the file back in its place")
-	})
-	t.Run("a file this user may not read", func(t *testing.T) {
-		makeTokenFileUnreadable(t, path)
-		requireUploadsUnreadable(t, s, raw, tok.ID)
-		if err := os.Chmod(path, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if got := readUploadFile(t, path); !bytes.Equal(got, good) {
-			t.Errorf("the unreadable file was written over:\n%s", got)
-		}
-		requireTaken(t, s, raw, "the file readable again")
-	})
+			mend := fault(t, path)
+			requireUploadsUnreadable(t, s, raw, tok.ID)
+
+			mend(good)
+			if got := readUploadFile(t, path); !bytes.Equal(got, good) {
+				t.Errorf("the unreadable file was written over:\n%s", got)
+			}
+			requireTaken(t, s, raw, "the file readable again")
+		})
+	}
 }
 
 // requireUploadsUnreadable requires every answer of s to say that its file
