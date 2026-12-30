@@ -2,9 +2,12 @@ package admin
 
 import (
 	"context"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/ctxerr"
+	"github.com/acoseac/1-bit-bridge/internal/transcode"
 )
 
 // coverAheadSize is the size the Albums page asks for: coverURL's default in
@@ -106,8 +109,9 @@ func (s *Server) coverIDs() []string {
 
 // coversWanted says whether a copy may be made ahead now. Not where the
 // artwork cache has a size cap: such copies would push out covers people have
-// looked at. And not where the data folder's disk has less room than the
-// automatic CarPlay copies leave free on theirs, or does not say how much.
+// looked at. And not where the disk the copies go to has less room than the
+// automatic CarPlay copies leave free on theirs, or does not say how much. It
+// need not be the data folder's disk: artwork/ can be a link to another.
 func (s *Server) coversWanted() bool {
 	if s.deps.ArtworkPath == nil || s.deps.ArtworkThumbPath == nil {
 		return false
@@ -119,7 +123,9 @@ func (s *Server) coversWanted() bool {
 	if s.deps.DBFreeBytes == nil {
 		return true
 	}
-	free, err := s.deps.DBFreeBytes(cfg.DataDir)
+	// One folder holds them all, whatever the key, and the first copy makes it.
+	dst := s.deps.ArtworkThumbPath("local-"+strings.Repeat("0", 64), coverAheadSize)
+	free, err := s.deps.DBFreeBytes(transcode.NearestExistingDir(filepath.Dir(dst)))
 	return err == nil && free >= cfg.Upscale.AutoOptimize.EffectiveMinFreeBytes()
 }
 

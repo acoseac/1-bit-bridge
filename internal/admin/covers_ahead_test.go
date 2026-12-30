@@ -520,15 +520,15 @@ func TestANewAlbumsCoverIsNextAfterTheOneInHand(t *testing.T) {
 
 // TestNoCopyIsMadeAheadWhereNoneMayBe: under a size cap, whose sweeper would
 // drop covers people have looked at for them; without either of the cache's
-// paths; and where the data folder's disk is low or does not say how much room
-// it has.
+// paths; and where the disk the copies go to is low or does not say how much
+// room it has. Every other one, the data folder's too, says the opposite here.
 func TestNoCopyIsMadeAheadWhereNoneMayBe(t *testing.T) {
 	const floor = config.DefaultAutoOptimizeMinFreeBytes
 	free := func(n int64, err error) func(*coverRig) {
 		return func(r *coverRig) {
 			r.srv.deps.DBFreeBytes = func(dir string) (int64, error) {
-				if want := r.srv.deps.CfgHolder.Load().DataDir; dir != want {
-					return 0, fmt.Errorf("asked for the room at %q, want %q", dir, want)
+				if _, err := os.Stat(dir); err != nil || !strings.HasPrefix(dir, r.dir) {
+					return 2*floor - 1 - n, err // a folder that is not there has no room to tell
 				}
 				return n, err
 			}
