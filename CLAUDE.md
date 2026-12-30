@@ -52,7 +52,7 @@ Cross-platform Go companion server for the [1-bit](https://apps.apple.com/us/app
 | `cmd/bridge` | CLI: **32 subcommands** dispatched in `run()` — `init` / `serve` / `pair` / `scan` / `upscale` / `analyze` / `optimize` / `render` / `variants` / `artwork` / `enrichment` / `duplicates` / `fingerprint` / `doctor` / `update` / `backup` / `restore` / `reset-player` / `token` / `cert` / `status` / `health` / `logs` / `library` / `admin` / `manifest` / `output` / `tsnet` / `start` / `stop` / `restart` / `version`. Bare `bridge` on a real TTY drops into a context-aware launcher menu (`menu.go`); pipes / non-TTY callers fall through to `usage + exit 2` so automation is unchanged. Box / frame / shell-aware handoff helpers in `styles.go`. |
 | `internal/config` | YAML loader with defaults + path-relative resolution + `Save()`, which writes only in a turn of the lock beside the file (`LockFile`, `Edit`) that every writer of `bridge.yaml` takes (B506) |
 | `internal/tls` | Self-signed ECDSA P-256 cert minter, SHA-256 fingerprint for iOS pinning |
-| `internal/auth` | Bearer-token store (hashed, atomic persist, cross-process pickup) |
+| `internal/auth` | Bearer-token store (hashed, atomic persist, cross-process pickup); and beside it `UploadStore`, the tokens that can only add music, in a file of their own that every check reads (B2023) |
 | `internal/fs` | Path-safe resolver (traversal-rejection, multi-root routing, hot-reload via SetRoots) |
 | `internal/manifest` | SQLite library index + tag extractors (FLAC / DSF / MP3 / M4A) + JSON serializer; Scanner roots are hot-reloadable |
 | `internal/enrich` | MusicBrainz + Cover Art Archive + Deezer clients, rate-limited (1.1s / 500ms / 120ms) |

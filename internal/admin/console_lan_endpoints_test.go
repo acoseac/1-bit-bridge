@@ -120,7 +120,8 @@ func consoleBesideTheAPIIssuing(t *testing.T, status admin.TailscaleProvider, co
 	apiSrv.WithTailscaleStatus(status)
 	srv, err := admin.New(admin.Deps{
 		CfgHolder: config.NewRuntimeConfig(cfg), CfgPath: cfgPath, Auth: tokens, Manifest: store,
-		Scanner: manifest.NewScanner(cfg.LibraryRoots, store, ""), Resolver: bridgefs.New(cfg.LibraryRoots),
+		UploadTokens: auth.NewUploadStore(filepath.Join(cfg.DataDir, "upload-tokens.json")),
+		Scanner:      manifest.NewScanner(cfg.LibraryRoots, store, ""), Resolver: bridgefs.New(cfg.LibraryRoots),
 		StartedAt: time.Now(), Restart: func() {}, Endpoints: apiSrv.ReachableEndpoints, PairingCodes: codes,
 	})
 	if err != nil {

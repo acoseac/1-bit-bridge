@@ -13,6 +13,10 @@
 // advanced. Writes use atomic rename so a reader never sees a torn file, and
 // re-read the file just before that rename so they never replace a sibling's
 // write they were not built from (commitLocked).
+//
+// All of that is a paired device's token. A token that can only add music to
+// the library is another kind, kept by another store in another file:
+// UploadStore.
 package auth
 
 import (
@@ -571,6 +575,17 @@ func (s *Store) unchangedSinceReadLocked() error {
 	return nil
 }
 
+// newSecret draws a raw token and the hash it is stored as.
+func newSecret() (rawToken, hashHex string, err error) {
+	var buf [rawTokenBytes]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return "", "", fmt.Errorf("random: %w", err)
+	}
+	rawToken = base64.RawURLEncoding.EncodeToString(buf[:])
+	hashBytes := sha256.Sum256([]byte(rawToken))
+	return rawToken, hex.EncodeToString(hashBytes[:]), nil
+}
+
 // Mint creates a new token with the given human-readable name (e.g. "iPhone
 // 15 Pro"), persists the hash, and returns both the raw token (show once,
 // to the user) and the stored record. Names need not be unique.
@@ -578,13 +593,10 @@ func (s *Store) Mint(name string) (rawToken string, tok Token, err error) {
 	if name == "" {
 		return "", Token{}, errors.New("name must not be empty")
 	}
-	var buf [rawTokenBytes]byte
-	if _, err := rand.Read(buf[:]); err != nil {
-		return "", Token{}, fmt.Errorf("random: %w", err)
+	rawToken, hashHex, err := newSecret()
+	if err != nil {
+		return "", Token{}, err
 	}
-	rawToken = base64.RawURLEncoding.EncodeToString(buf[:])
-	hashBytes := sha256.Sum256([]byte(rawToken))
-	hashHex := hex.EncodeToString(hashBytes[:])
 
 	tok = Token{
 		ID:        hashHex[:tokenIDLen],
@@ -927,13 +939,10 @@ func (s *Store) RotateIfHash(id, wantHash string) (rawToken string, tok Token, e
 // rotate is Rotate and RotateIfHash: check judges the token as the commit
 // reads it, and an error from it ends the rotation with nothing written.
 func (s *Store) rotate(id string, check func(cur Token) error) (rawToken string, tok Token, err error) {
-	var buf [rawTokenBytes]byte
-	if _, err := rand.Read(buf[:]); err != nil {
-		return "", Token{}, fmt.Errorf("random: %w", err)
+	rawToken, hashHex, err := newSecret()
+	if err != nil {
+		return "", Token{}, err
 	}
-	rawToken = base64.RawURLEncoding.EncodeToString(buf[:])
-	hashBytes := sha256.Sum256([]byte(rawToken))
-	hashHex := hex.EncodeToString(hashBytes[:])
 
 	rotatedAt := time.Now().UTC()
 

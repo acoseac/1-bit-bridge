@@ -85,7 +85,7 @@ func newBatchAnswerRig(t *testing.T) *batchAnswerRig {
 	variants := func() string { return filepath.Join(dir, "variants") }
 	console, err := admin.New(admin.Deps{
 		CfgHolder: config.NewRuntimeConfig(cfg), CfgPath: filepath.Join(dir, "bridge.yaml"),
-		Auth: tokens, Manifest: f.store, Resolver: resolver,
+		Auth: tokens, Manifest: f.store, Resolver: resolver, UploadTokens: uploadTokensIn(dir),
 		Scanner:          manifest.NewScanner(cfg.LibraryRoots, f.store, ""),
 		UpscaleActive:    on,
 		BatchCoordinator: &adminBatchCoordinatorAdapter{coord: coord, store: f.store, outputDir: variants},

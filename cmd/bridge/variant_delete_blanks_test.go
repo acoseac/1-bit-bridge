@@ -84,6 +84,7 @@ func newBlankTwinLibrary(t *testing.T) blankTwinLibrary {
 		CfgHolder: config.NewRuntimeConfig(cfg), CfgPath: filepath.Join(dir, "bridge.yaml"), Auth: tokens,
 		Manifest: store, Scanner: manifest.NewScanner(cfg.LibraryRoots, store, ""), Resolver: bridgefs.New(cfg.LibraryRoots),
 		StartedAt: time.Now(), Restart: func() {}, VariantDeleter: &adminVariantDeleterAdapter{apiSrv: public},
+		UploadTokens: uploadTokensIn(dir),
 	})
 	if err != nil {
 		t.Fatal(err)

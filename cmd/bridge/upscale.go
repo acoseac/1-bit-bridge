@@ -264,7 +264,7 @@ func refusePositionalScope(fs *flag.FlagSet, cmd, scopeFlag string, stderr io.Wr
 // the DB and the filesystem, no sox required. cmd names the command in a
 // refusal of its data dir (refuseDataDirAway).
 func bootstrapTranscodeCmd(ctx context.Context, stderr io.Writer, cmd, configPath, qualityFlag string, gcMode bool) (*transcodeBootstrapResult, int) {
-	// loadCLIConfigFile, not config.Load — see openTokenStoreFromCfg for the
+	// loadCLIConfigFile, not config.Load — see tokenDataDir for the
 	// same fix. This tail is shared by `bridge upscale` and
 	// `bridge optimize`, so both were unusable without an explicit
 	// --config.

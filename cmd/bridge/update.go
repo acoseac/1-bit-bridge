@@ -100,20 +100,8 @@ func updateCmd(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 		cfgPath = abs
 	}
 
-	// Open the token store so the compat gate has a snapshot to
-	// consult on install. A failure here is non-fatal — without
-	// the snapshot, the gate stays permissive (matches the
-	// pre-Phase-C behaviour); the operator just won't get the
-	// MinClientVersion-would-orphan refusal.
-	var tokenSnapshot func() []auth.Token
-	if store, err := auth.OpenStore(filepath.Join(cfg.DataDir, tokensFileName)); err == nil {
-		tokenSnapshot = store.List
-	} else {
-		fmt.Fprintf(stderr, "warning: token store unavailable (%v) — compat gate will be permissive\n", err)
-	}
-
 	upd := updater.New(updater.Options{
-		TokenSnapshot: tokenSnapshot,
+		TokenSnapshot: updateTokenSnapshot(cfg.DataDir, stderr),
 		Client:        updateReleases,
 		// The switch as the config loaded says it, which the refusal above
 		// read: the updater's own gates ask it too.
@@ -212,6 +200,19 @@ func updateCmd(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 		"then reports; and a restart that does not come up as version %s within %s puts the backup back too.\n",
 		binaryPath, st.LatestVersion, updater.ProbationWindow, updater.ProbationFailedStarts, st.LatestVersion, updater.RecencyWindow())
 	return restartAfterInstall(*yes, stdin, stdout, stderr)
+}
+
+// updateTokenSnapshot is the paired devices' tokens, for the compatibility
+// gate `bridge update` asks before it installs. A device store that does not
+// open is no error here: without it the gate lets the install through, and the
+// operator is told that nothing checked their devices' app versions.
+func updateTokenSnapshot(dataDir string, stderr io.Writer) func() []auth.Token {
+	store, err := auth.OpenStore(filepath.Join(dataDir, tokensFileName))
+	if err != nil {
+		fmt.Fprintf(stderr, "warning: token store unavailable (%v) — compat gate will be permissive\n", err)
+		return nil
+	}
+	return store.List
 }
 
 // restartService is packaging.Restart, which asks this host's service manager:

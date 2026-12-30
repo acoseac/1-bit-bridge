@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 // ErrLocked is TryLock's answer when another open of the file holds its
@@ -108,6 +109,37 @@ func Unlock(f *os.File) error {
 		return &os.PathError{Op: "unlock", Err: os.ErrInvalid}
 	}
 	return unlock(f)
+}
+
+// lockRetry is how often WaitLock asks again for a lock another open holds.
+const lockRetry = 10 * time.Millisecond
+
+// WaitLock asks try for f's lock until it answers something other than
+// ErrLocked or wait has passed, and returns try's last answer as it is: nil
+// with the lock held, an error wrapping ErrLocked where another open held it
+// all along, and at once whatever else it answers, which the caller reads
+// (KeepsNoLocks). try is TryLock, but in a test; waiting, where it is not nil,
+// is called once, as the lock is first found held.
+//
+// The wait alone is shared, by the two credential files more than one process
+// writes (internal/adminauth's store and internal/auth's upload tokens). What
+// a write does without the lock is each one's own: the first goes on where the
+// storage keeps none, the second writes nothing.
+func WaitLock(f *os.File, wait time.Duration, try func(*os.File) error, waiting func()) error {
+	deadline := time.Now().Add(wait)
+	for first := true; ; first = false {
+		err := try(f)
+		if !errors.Is(err, ErrLocked) {
+			return err
+		}
+		if first && waiting != nil {
+			waiting()
+		}
+		if !time.Now().Before(deadline) {
+			return err
+		}
+		time.Sleep(lockRetry)
+	}
 }
 
 // lockFileOpenTries is how many times OpenLockFile asks for its file.
