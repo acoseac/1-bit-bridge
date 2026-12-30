@@ -211,6 +211,8 @@ function renderSections() {
   }
   // The links are new, and after a boosted swap the button is too.
   nameColumn("sections");
+  sectionsBox?.disconnect();
+  sectionsBox?.observe(nav);
 }
 
 // ---- The two columns at the left (B1998) ----
@@ -663,8 +665,8 @@ function splitPath(pathname) {
  * the part worth pinning, and it is testable without a browser.
  */
 export function sectionScrollLeft({ navLeft, navWidth, scrollLeft, maxScroll, itemLeft, itemWidth }) {
-  // Not scrollable: the desktop rail is a vertical column, where every
-  // entry is visible and there is nothing to correct.
+  // Not scrollable this way: every entry is in view and there is nothing
+  // to correct.
   if (!(maxScroll > 0)) return null;
   const itemStart = itemLeft - navLeft;
   if (itemStart >= 0 && itemStart + itemWidth <= navWidth) return null;
@@ -677,7 +679,7 @@ export function sectionScrollLeft({ navLeft, navWidth, scrollLeft, maxScroll, it
   return Math.round(Math.max(0, Math.min(scrollLeft + itemStart - margin, maxScroll)));
 }
 
-/** Apply sectionScrollLeft to the live strip. */
+/** Apply sectionScrollLeft to the live strip, and to the column along its height. */
 function revealActiveSection() {
   const nav = document.getElementById("player-sections");
   // aria-current, not the .active class: that attribute is the SEMANTIC
@@ -694,7 +696,18 @@ function revealActiveSection() {
     itemLeft: itemBox.left, itemWidth: itemBox.width,
   });
   if (next !== null) nav.scrollLeft = next;
+  const down = sectionScrollLeft({
+    navLeft: navBox.top, navWidth: nav.clientHeight,
+    scrollLeft: nav.scrollTop, maxScroll: nav.scrollHeight - nav.clientHeight,
+    itemLeft: itemBox.top, itemWidth: itemBox.height,
+  });
+  if (down !== null) nav.scrollTop = down;
 }
+
+// The list's size changes after route() has looked: the bar's height comes
+// later, and More, a fold or the window changes it (B1998). One observer, which
+// renderSections moves to each new list.
+const sectionsBox = typeof ResizeObserver === "function" ? new ResizeObserver(() => revealActiveSection()) : null;
 
 // The sections a source scope actually narrows.
 //

@@ -603,18 +603,18 @@ globalThis.IntersectionObserver = class {
   }
 };
 // A ResizeObserver as far as the bar asks one: each observed element's height
-// (offsetHeight) told to its observer at its first look and at each look that
+// (offsetHeight), or a case's box of it, told to its observer at its first look and at each look that
 // finds it changed, grown or shrunk, as a browser tells it at its next
 // rendering step; settle() looks.
 const resizeObservers = new Set();
 globalThis.ResizeObserver = class {
   constructor(cb) { this.cb = cb; this.heights = new Map(); resizeObservers.add(this); }
-  observe(t) { this.heights.set(t, undefined); }
+  observe(t) { this.heights.set(t, undefined); resizeObservers.add(this); }
   disconnect() { this.heights.clear(); resizeObservers.delete(this); }
   check() {
     let told = false;
     for (const [t, last] of this.heights) {
-      const h = t.offsetHeight;
+      const h = t.box ? JSON.stringify(t.box()) : t.offsetHeight;
       if (h === last) continue;
       this.heights.set(t, h);
       this.cb([{ target: t, contentRect: { height: h } }], this);
@@ -863,10 +863,11 @@ const listGets = (path) => log.filter((e) => e.path === path && !e.partial);
 
 // ---- The page ----
 
+let sized = () => {}; // a case's, handed the list of sections of each shell a page file gives
 // shell builds templates/player.html's mount points inside main, or, with a
 // page file, the page's own.
 function shell(main) {
-  if (PAGE) { main.append(...PAGE.shell.map(grown)); return; }
+  if (PAGE) { main.append(...PAGE.shell.map(grown)); sized(main.querySelector("#player-sections")); return; }
   const seed = mk("script", { type: "application/json", id: "player-seed" });
   seed.textContent = "{}";
   main.append(seed,
@@ -4383,6 +4384,56 @@ S.TestTheBrowseColumnAfterAPageSwap = async () => {
   }
   const heard = ["not all and (max-width: 1023px)", "(min-width: 769px)"].map((q) => media.asked.filter((x) => x.media === q).reduce((n, x) => n + x.changes.length, 0));
   check("each column's width has one listener, whatever was swapped", same(heard, [1, 1]), heard);
+};
+
+// In a window 430px tall each list of sections a page brings has, from the
+// moment it comes, the sizes player.css gives it: as tall as what stands over
+// it and the play bar, by the root's height for that, leave it, and none, its
+// place lost, while Now Playing hides it.
+S.TestTheCurrentSectionStaysInsideTheListInALowWindow = async () => {
+  layout.innerHeight = 430;
+  sized = (nav) => {
+    let at = 0;
+    const step = () => (isFolded("sections") ? 46 : 35);
+    const tall = () => (styleHides(nav.parentNode) ? (at = 0) : Math.max(0, 291 - parseFloat(doc.documentElement.style["--np-bar-h"] ?? 68)));
+    const end = () => (tall() ? Math.max(0, nav.children.length * step() - 2 - tall()) : 0);
+    const box = (y, height) => ({ ...zero, top: y, bottom: y + height, height, width: step() });
+    Object.defineProperties(nav, {
+      clientHeight: { get: tall }, scrollHeight: { get: () => tall() + end() },
+      scrollTop: { get: () => (at = Math.max(0, Math.min(at, end()))), set: (y) => { at = y; } },
+    });
+    nav.box = () => box(131, tall());
+    const add = nav.appendChild;
+    nav.appendChild = (a) => {
+      a.box = () => box(131 + nav.children.indexOf(a) * step() - nav.scrollTop, step() - 2);
+      a.scrollIntoView = () => check("no section's link is scrolled into view, which scrolls the window too", false);
+      return add.call(nav, a);
+    };
+  };
+  const list = () => doc.getElementById("player-sections");
+  const shows = () => { const a = list().querySelector('[aria-current="page"]').box(), b = list().box(); return a.top >= b.top && a.bottom <= b.bottom; };
+  const barAt = async (h) => { layout.barH = h; await settle(); };
+  const after = async (what, does) => { await does(); check(`${what}: the whole of its link is inside the list`, shows(), [list().scrollTop, list().clientHeight]); };
+  lib.levels.set("", { folders: [], tracks: [] });
+  await after("Folders, the last section, loaded", () => bridgePlaying("/folders"));
+  scrollTo(300);
+  await advance(500);
+  await navigate(linksOf("menu").find((a) => wordOf(a) === "Stats"));
+  const writes = codeScrolls.length;
+  await after("swapped in again", back);
+  check("the swap wrote the window's scroll once, the route's return to the reader's place", same(codeScrolls.slice(writes), [["scrollTo", 300]]), codeScrolls.slice(writes));
+  const watched = [...resizeObservers].flatMap((o) => [...o.heights.keys()]).filter((t) => t.attrs.id === "player-sections");
+  check("one observer watches one list, the new one", watched.length === 1 && watched[0] === list(), watched.length);
+  await after("Back from Now Playing", async () => { await navigate(opener()); await back(); });
+  await after("More opened", () => barAt(200));
+  await after("folded", () => press("sections"));
+  await barAt(112);
+  await after("Playlists, above what the list showed", () => navigate(linksOf("sections")[3]));
+  list().scrollTop = 100;
+  await barAt(200);
+  win.dispatchEvent({ type: "player:rerender" });
+  await settle();
+  check("a list the reader scrolled stays there while the section shows, More opened and the page drawn again", list().scrollTop === 100 && shows(), list().scrollTop);
 };
 
 const name = scenarioName;

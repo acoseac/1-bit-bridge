@@ -2,7 +2,6 @@ package admin
 
 import (
 	"encoding/json"
-	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -226,6 +225,12 @@ func TestAMediaServerThatGoesOfflineInTheFoldedMenu(t *testing.T) { foldScenario
 // are there once whatever was swapped.
 func TestTheBrowseColumnAfterAPageSwap(t *testing.T) { foldScenario(t, 7, false) }
 
+// TestTheCurrentSectionStaysInsideTheListInALowWindow: where the list has to
+// scroll, the section the reader is in lies whole inside it, whatever brought
+// the list or changed its size, by the list's own scroll alone, which stays
+// where the reader left it while that section shows.
+func TestTheCurrentSectionStaysInsideTheListInALowWindow(t *testing.T) { foldScenario(t, 9, false) }
+
 // TestAFoldedColumnsRulesHoldOnlyWhereItIsAColumn holds the stylesheets to the
 // widths a column is a column at: every rule keyed on the menu's choice stands
 // in app.css under the complement of the shell's one breakpoint, and every one
@@ -289,37 +294,45 @@ func TestAFoldedColumnsRulesHoldOnlyWhereItIsAColumn(t *testing.T) {
 // button and list stick as one, .player-nav, clear of the shell's top bar where
 // there is one, by the height every other sticky head clears it by
 // (--list-head-top). Until B1998 the list alone stuck, 16px down, and at a
-// tablet's width its first entries went under the 65px bar. In a window of
-// 500px or less, too short for the whole column, the wide one still does that:
-// on a phone held sideways, 932x430, the last two sections of a wide column
-// stuck whole lay below the window until the page's very end.
-//
-// A folded column has one height at any font size, its button's 44px and 44px
-// for each section's link with 2px between the links, so it sticks whole at
-// every height, in a window too low for that with its last icon on the window's
-// foot. Its list by itself, 16px down, had its first icon under the top bar.
+// tablet's width its first entries went under the 65px bar. It does so at every
+// height, folded as wide: the column is never taller than the window leaves over
+// the bar at its foot, counted from where the column stands on a page not
+// scrolled (--nav-from, main's padding), and its list scrolls inside it. Nor
+// does a page's end lift it: main's 96px foot is the column's too, but for 8px.
 func TestTheBrowseColumnSticksUnderTheShellsTopBar(t *testing.T) {
 	const folded = `:root[data-sections="icons"] `
-	sections := len(parseSectionHrefs(t, readConsoleJS(t, "static/player/boot.js")))
 	want := []string{
 		"(min-width: 769px) .player-nav: sticky at calc(var(--list-head-top) + var(--space-4)), start",
 		"(min-width: 769px) .player-nav nav: relative at 0, ",
-		"(max-height: 500px) .player-nav: static at , stretch",
-		"(max-height: 500px) .player-nav nav: sticky at var(--space-4), ",
-		fmt.Sprintf("(min-width: 769px) %s.player-nav: sticky at min(var(--list-head-top) + var(--space-4), 100dvh - %dpx), start", folded, 44+44*sections+2*(sections-1)),
-		"(min-width: 769px) " + folded + ".player-nav nav: relative at 0, ",
 	}
 	var got []string
-	for _, r := range stylesheetRules(t, "static/player.css") {
+	rules := append(stylesheetRules(t, "static/player.css"), stylesheetRules(t, "static/app.css")...)
+	for _, r := range rules {
 		for _, s := range topLevelSelectors(r.sel) {
 			part := strings.TrimPrefix(s, folded)
 			// Not the plain rules, a phone's strip, nor the phone's own.
-			if p := r.declValue("position"); p != "" && (part == ".player-nav" || part == ".player-nav nav") && r.query != "" && r.query != "(max-width: 768px)" {
+			if p := r.declValue("position"); (p != "" || strings.Contains(r.query, "height")) && (part == ".player-nav" || part == ".player-nav nav") && r.query != "" && r.query != "(max-width: 768px)" {
 				got = append(got, r.query+" "+s+": "+p+" at "+r.declValue("top")+", "+r.declValue("align-self"))
 			}
 		}
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("the Browse column stands so, in this order:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	for _, w := range []struct{ query, sel, prop, value string }{
+		{"(min-width: 769px)", ".player-nav", "max-height", "calc(100dvh - var(--list-head-top) - var(--nav-from) - var(--np-bar-h, var(--bar-h)) - 8px)"},
+		{"(min-width: 769px)", ".player-nav", "margin-bottom", "-88px"},
+		{"(min-width: 769px)", ".player-nav", "--nav-from", "22px"},
+		{"(max-width: 1023px)", "main", "padding", "22px var(--shell-gutter) 96px"},
+		{"not all and (max-width: 1023px)", ".player-nav", "--nav-from", "34px"},
+		{"", "main", "padding", "34px var(--shell-gutter) 96px"},
+		{"(min-width: 769px)", ".player-nav nav", "min-height", "0"},
+		{"(min-width: 769px)", ".player-nav nav", "overflow-y", "auto"},
+	} {
+		if !slices.ContainsFunc(rules, func(r queriedRule) bool {
+			return r.query == w.query && r.selects(w.sel) && r.declares(w.prop, w.value)
+		}) {
+			t.Errorf("no rule under %q gives %s its %s: %s", w.query, w.sel, w.prop, w.value)
+		}
 	}
 }
