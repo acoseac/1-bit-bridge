@@ -113,6 +113,9 @@ nothing has to be sent again (`TestAFileIsNotCopiedToWhereItsLibraryWas`, `TestN
 - An old file of exactly the declared size reads as landed where somebody removed the new one's part by hand, and the
   session overwrites.
 - Where a part could not be removed once it had landed, a session that overwrites copies the same bytes over the same.
+- A file that landed and is deleted from the library before the next attempt is sent again. So is one that is given
+  another size meanwhile, by a tag editor say, where the session overwrites: the uploaded file then replaces the edited
+  one.
 - A session none of whose files has an offset above 0 is not found by choosing the same folder again. Try again carries
   it on.
 - A file that was sent only in part and whose staged copy is gone still answers each chunk with "start the upload again".

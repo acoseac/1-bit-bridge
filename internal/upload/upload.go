@@ -1171,8 +1171,10 @@ func (m *Manager) commitOne(doc sessionDoc, sid string, fd fileDoc) (CommitOutco
 // the library: where it is gone, the file is there already, or it is lost and
 // starts over. Under a session that overwrites, a file of its size is taken for
 // it. So an old file of exactly that size reads as landed where somebody removed
-// the new one's staged file by hand; and a staged file that could not be removed
-// once it had landed is brought in again, the same bytes over the same.
+// the new one's staged file by hand; a staged file that could not be removed once
+// it had landed is brought in again, the same bytes over the same; and a file
+// that landed and was deleted since, or was given another size where the session
+// overwrites, by a tag editor say, reads as lost and is sent again.
 func (m *Manager) settled(doc sessionDoc, fd fileDoc, st fileState, part, dest string) (status, reason string) {
 	_, err := os.Stat(part)
 	gone := errors.Is(err, fs.ErrNotExist)

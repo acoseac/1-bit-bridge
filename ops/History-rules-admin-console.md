@@ -1141,14 +1141,17 @@
   **Accepted.** An old file of exactly the declared size reads as landed where
   somebody removed the new one's part by hand. A part that could not be removed
   once it had landed is brought in again by a session that overwrites, the same
-  bytes over the same. A session none of whose files has an offset above 0 is
-  not found by choosing the folder again (`isSessionOfPick`); Try again carries
-  it on. **Don't end a session over a failure, judge one lasting, answer one
-  with a success, write down that a file landed or tell it by anything but its
-  missing part, start a file over for any cause but a part gone or changed,
-  without asking for the library, by removing its meta or making it younger, run
-  two commits of one session at once, or put a path of the host in a reason.**
-  (`TestAFileThatCannotBeAddedKeepsTheUpload`,
+  bytes over the same. A file that landed and is deleted before the next commit
+  reads as lost and is sent again. So is one that is given another size
+  meanwhile, by a tag editor say, where the session overwrites: the uploaded
+  file then replaces the edited one. A session none of whose files has an offset
+  above 0 is not found by choosing the folder again (`isSessionOfPick`); Try
+  again carries it on. **Don't end a session over a failure, judge one lasting,
+  answer one with a success, write down that a file landed or tell it by
+  anything but its missing part, start a file over for any cause but a part gone
+  or changed, without asking for the library, by removing its meta or making it
+  younger, run two commits of one session at once, or put a path of the host in
+  a reason.** (`TestAFileThatCannotBeAddedKeepsTheUpload`,
   `TestEveryFileThatCouldNotBeAddedIsLogged`,
   `TestARetryIsChargedForWhatIsMissingAlone`,
   `TestAKilledCommitIsFinishedByTheNext`,
