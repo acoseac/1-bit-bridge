@@ -15,6 +15,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/auth"
 	"github.com/acoseac/1-bit-bridge/internal/logging/loggingtest"
@@ -91,12 +92,17 @@ func writeTokenFile(t *testing.T, path, body string) {
 	}
 }
 
-// windowsLockViolation is Windows' ERROR_LOCK_VIOLATION; the number means
+// Windows' ERROR_SHARING_VIOLATION and ERROR_LOCK_VIOLATION; the numbers mean
 // something else on other systems.
-const windowsLockViolation = syscall.Errno(33)
+const (
+	windowsSharingViolation = syscall.Errno(32)
+	windowsLockViolation    = syscall.Errno(33)
+)
 
 // requireNoRawTokenIn fails the test where any of raws is in one of said or in
-// any file under dir.
+// any file under dir. A running serve may still be writing its backup there: a
+// file that goes away under the walk, or that Windows refuses while its writer
+// has it open, starts the walk again, for ten seconds at most.
 func requireNoRawTokenIn(t *testing.T, dir string, raws []string, said ...string) {
 	t.Helper()
 	for _, raw := range raws {
@@ -109,8 +115,23 @@ func requireNoRawTokenIn(t *testing.T, dir string, raws []string, said ...string
 			}
 		}
 	}
-	files := 0
-	if err := filepath.WalkDir(dir, func(p string, e fs.DirEntry, err error) error {
+	for giveUp := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		files, err := lookForRawTokens(t, dir, raws)
+		busy := errors.Is(err, fs.ErrNotExist) || runtime.GOOS == "windows" && errors.Is(err, windowsSharingViolation)
+		if busy && time.Now().Before(giveUp) {
+			continue
+		}
+		if err != nil || files == 0 {
+			t.Fatalf("read %d files under %s: %v", files, dir, err)
+		}
+		return
+	}
+}
+
+// lookForRawTokens is one walk of requireNoRawTokenIn, and the files it read.
+func lookForRawTokens(t *testing.T, dir string, raws []string) (files int, err error) {
+	t.Helper()
+	err = filepath.WalkDir(dir, func(p string, e fs.DirEntry, err error) error {
 		if err != nil || !e.Type().IsRegular() {
 			return err
 		}
@@ -125,9 +146,8 @@ func requireNoRawTokenIn(t *testing.T, dir string, raws []string, said ...string
 			}
 		}
 		return err
-	}); err != nil || files == 0 {
-		t.Fatalf("read %d files under %s: %v", files, dir, err)
-	}
+	})
+	return files, err
 }
 
 // TestPairUploadOnlyPrintsOneLineAndNothingElse: a script reads the token off
