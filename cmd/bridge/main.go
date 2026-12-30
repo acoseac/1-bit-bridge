@@ -3405,6 +3405,14 @@ type serveOpts struct {
 	// B1869); nil under bridge serve. A boot test stands in for an install of
 	// serve's own through it (updater.Updater.NoteArmedForTest).
 	updaterBuilt func(*updater.Updater)
+	// tokensWired is handed serve's store of the tokens that can only add
+	// music, and what serve gives the three that read the paired devices'
+	// tokens: the updater's compatibility gate, the player checklist and the
+	// retention sweep. Nil in production. A boot test asks the store, which no
+	// route does yet, and each of the three for its ids: a token of the other
+	// kind among them would show nowhere, since the gate passes over one that
+	// named no app version. Per invocation for tailscaleCLI's reason.
+	tokensWired func(uploads *auth.UploadStore, gate, checklist func() []auth.Token, live func() ([]string, error))
 	// backupProbeTimeout is how long the early rollback gives its backup to
 	// say its version (backupProbeBound). Zero in production, which gives it
 	// updater.VersionProbeTimeout. A boot test whose backup is a fresh copy
@@ -4205,6 +4213,11 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		fmt.Fprintf(stderr, "open token store: %v\n", err)
 		return 1
 	}
+	// The tokens that can only add music, in a file of their own. Building
+	// their store reads nothing, so nothing that file holds keeps serve from
+	// starting or a device from its library; the console lists and revokes
+	// them, and no route takes one yet.
+	uploadTokens := uploadTokensIn(cfg.DataDir)
 	if cfg.Demo.Enabled {
 		fmt.Fprintln(stdout, "demo mode: read-only posture — playlist backup, favorites, playback-history uploads and device registration are disabled")
 		if cfg.Demo.TokenSHA256 != "" {
@@ -5670,22 +5683,26 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 	//
 	// bgWriters-joined: these are writers, and shutdown must not race
 	// Store.Close.
+	retention := &retentionSweeper{
+		store: manifestStore,
+		// The paired devices' ids alone: a token that can only add music
+		// registers nothing, and its id here would make a list that is
+		// empty, which reaps nothing, one that reaps every device.
+		liveToken: func() ([]string, error) {
+			toks := store.List()
+			ids := make([]string, 0, len(toks))
+			for _, t := range toks {
+				ids = append(ids, t.ID)
+			}
+			return ids, nil
+		},
+		cfg: cfgHolder.Load,
+		now: time.Now,
+	}
 	bgWriters.Add(1)
 	go func() {
 		defer bgWriters.Done()
-		runRetentionSweeper(scanCtx, &retentionSweeper{
-			store: manifestStore,
-			liveToken: func() ([]string, error) {
-				toks := store.List()
-				ids := make([]string, 0, len(toks))
-				for _, t := range toks {
-					ids = append(ids, t.ID)
-				}
-				return ids, nil
-			},
-			cfg: cfgHolder.Load,
-			now: time.Now,
-		})
+		runRetentionSweeper(scanCtx, retention)
 	}()
 
 	stopManifestRL := apiSrv.StartTokenRateLimitReapers()
@@ -6801,6 +6818,9 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		Tokens:          store.List,
 		BridgePlayerOn:  playerView.Enabled,
 	}
+	if opts.tokensWired != nil {
+		opts.tokensWired(uploadTokens, updOpts.TokenSnapshot, checklistSrc.Tokens, retention.liveToken)
+	}
 	// The console's doctor reads its own process's home-network socket
 	// (backlog B989) through this, set once the console exists.
 	var consoleLANServer atomic.Pointer[admin.Server]
@@ -6808,6 +6828,7 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		CfgHolder:    cfgHolder,
 		CfgPath:      absCfgPath,
 		Auth:         store,
+		UploadTokens: uploadTokens,
 		Manifest:     manifestStore,
 		Scanner:      scanner,
 		Upload:       uploadMgr,

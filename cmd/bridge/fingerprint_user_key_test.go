@@ -130,7 +130,7 @@ func newSweptByConsole(t *testing.T, answer http.HandlerFunc, app, user string) 
 	console, err := admin.New(admin.Deps{
 		CfgHolder: holder, CfgPath: cfgPath, Auth: tokens,
 		Manifest: k.store, Scanner: manifest.NewScanner(cfg.LibraryRoots, k.store, ""), Resolver: bridgefs.New(cfg.LibraryRoots),
-		StartedAt: time.Now(), Restart: func() {},
+		StartedAt: time.Now(), Restart: func() {}, UploadTokens: uploadTokensIn(dataDir),
 		FingerprintState:        fingerprintStateClosure(alwaysOn, alwaysOn, nil, status),
 		TriggerFingerprintSweep: nudgeTriggerClosure(sweepNow),
 	})

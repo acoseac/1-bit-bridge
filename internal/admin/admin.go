@@ -107,6 +107,11 @@ type Deps struct {
 	Scanner   *manifest.Scanner
 	Resolver  *bridgefs.Resolver
 
+	// UploadTokens are the tokens that can only add music, a store beside
+	// Auth and no part of it: the Devices page lists and revokes them, and
+	// whatever counts or names devices reads Auth alone.
+	UploadTokens *auth.UploadStore
+
 	// Upload stages files uploaded through the console and commits them
 	// into a library root. Nil means the subsystem is not wired, which the
 	// handlers report as 503 — distinct from the operator having the
@@ -1969,6 +1974,9 @@ func New(deps Deps) (*Server, error) {
 	}
 	if deps.Auth == nil || deps.Manifest == nil || deps.Scanner == nil || deps.Resolver == nil {
 		return nil, fmt.Errorf("admin: Auth, Manifest, Scanner, Resolver are required")
+	}
+	if deps.UploadTokens == nil {
+		return nil, fmt.Errorf("admin: UploadTokens is required")
 	}
 	tmpls := make(map[string]*template.Template, len(pages))
 	for name, file := range pages {

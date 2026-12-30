@@ -451,26 +451,13 @@ func pairDialogData(cfg *config.Config, data map[string]any) {
 
 func (s *Server) pageDevices(w http.ResponseWriter, r *http.Request) {
 	cfg := s.deps.CfgHolder.Load()
-	tokens := s.deps.Auth.List()
-	rows := make([]tokenRow, 0, len(tokens))
-	for _, t := range tokens {
-		// ExpiresText is as load-bearing as the rest: the template renders
-		// "never" for an empty one, and `#tokens-body` is never repainted
-		// from /api/tokens — the only client-side write to `.expires-cell`
-		// is the in-session echo of the PATCH response. Omitting ExpiresAt
-		// here (as this did until 2026-08-06) meant an expiry set in one
-		// session reverted to "never" on the next page load, while
-		// auth.Store went on enforcing it and the device stopped working.
-		// apiTokensList already populates ExpiresAt and RotatedAt; keep the
-		// two projections in step.
-		rows = append(rows, tokenRow{
-			ID: t.ID, Name: t.Name,
-			CreatedAt: t.CreatedAt, LastUsedAt: zeroTime(t.LastUsedAt),
-			RotatedAt: zeroTime(t.RotatedAt), ExpiresAt: t.ExpiresAt,
-			ExpiresText: expiresText(t.ExpiresAt), ClientVersion: t.LastClientVersion,
-		})
+	rows, devices, unread := s.tokenRows()
+	data := map[string]any{
+		"Tokens":             rows,
+		"NoDevices":          devices == 0,
+		"UploadTokens":       len(rows) > devices,
+		"UploadTokensUnread": unread != nil,
 	}
-	data := map[string]any{"Tokens": rows}
 	pairDialogData(cfg, data)
 	// Console sign-ins, for the "Sign out all other sessions" panel the
 	// template renders in public mode, the one mode with sessions.

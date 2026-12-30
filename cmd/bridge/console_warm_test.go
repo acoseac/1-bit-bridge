@@ -33,7 +33,7 @@ func foldersConsole(t *testing.T, f *adapterFixture) *admin.Server {
 	srv, err := admin.New(admin.Deps{
 		CfgHolder: config.NewRuntimeConfig(cfg), CfgPath: filepath.Join(dir, "bridge.yaml"),
 		Auth: tokens, Manifest: f.store, Resolver: bridgefs.New(cfg.LibraryRoots),
-		Scanner: manifest.NewScanner(cfg.LibraryRoots, f.store, ""),
+		Scanner: manifest.NewScanner(cfg.LibraryRoots, f.store, ""), UploadTokens: uploadTokensIn(dir),
 	})
 	if err != nil {
 		t.Fatalf("admin.New: %v", err)

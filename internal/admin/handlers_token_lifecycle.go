@@ -46,6 +46,10 @@ func decodeOptionalJSONBody(w http.ResponseWriter, r *http.Request, dst any) (ok
 // row identity but produces a fresh secret on every call.
 func (s *Server) apiTokensRotate(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	if auth.IsUploadID(id) {
+		s.rotateUploadToken(w, id)
+		return
+	}
 	cfg := s.deps.CfgHolder.Load()
 
 	// Optional body for a re-pair URL override — mirrors apiTokensMint.
@@ -143,6 +147,10 @@ func (s *Server) apiTokensSetLifecycle(w http.ResponseWriter, r *http.Request) {
 func (s *Server) setTokenLifecycle(w http.ResponseWriter, r *http.Request,
 	setExpiry func(id string, exp *time.Time) (auth.Token, error)) {
 	id := r.PathValue("id")
+	if auth.IsUploadID(id) {
+		s.patchUploadToken(w, r, id)
+		return
+	}
 
 	// `*string` for expiresAt because the JSON null vs absent
 	// distinction matters: null = clear; absent = no change. A

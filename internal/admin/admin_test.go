@@ -96,6 +96,8 @@ func newTestServer(t *testing.T) (*Server, *config.Config, string) {
 		Manifest:  mstore,
 		Scanner:   scanner,
 		Resolver:  resolver,
+
+		UploadTokens: auth.NewUploadStore(filepath.Join(cfg.DataDir, "upload-tokens.json")),
 		// Wired unconditionally, like production: the gate is
 		// cfg.Upload.Enabled (default off), read per request, so a test
 		// that wants uploads flips the config rather than the wiring.

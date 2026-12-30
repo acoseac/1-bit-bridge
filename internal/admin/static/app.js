@@ -3745,7 +3745,11 @@ function initDevices() {
     btn.addEventListener("click", async () => {
       const tr = btn.closest("tr");
       const id = tr.dataset.id;
-      if (!confirm(`Revoke ${tr.querySelector("td").textContent}? It'll disconnect immediately.`)) return;
+      // A token that can only add music disconnects no device.
+      const ask = tr.dataset.uploadOnly !== undefined
+        ? `Revoke ${tr.dataset.name}? This token can add music to the library, and it stops working immediately.`
+        : `Revoke ${tr.querySelector("td").textContent}? It'll disconnect immediately.`;
+      if (!confirm(ask)) return;
       try {
         await API.delete(`/api/tokens/${id}`);
         tr.remove();

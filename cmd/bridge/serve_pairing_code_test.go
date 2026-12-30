@@ -121,8 +121,9 @@ func bootPairingServe(t *testing.T, extraConfig string) pairingServe {
 
 // bootPairingServeIn is bootPairingServe over dir's Music and data
 // directories, which may hold what an earlier boot or the test left there.
-// It writes dir/bridge.yaml for this boot's ports.
-func bootPairingServeIn(t *testing.T, dir, extraConfig string) pairingServe {
+// It writes dir/bridge.yaml for this boot's ports. with, where given, sets this
+// boot's seams.
+func bootPairingServeIn(t *testing.T, dir, extraConfig string, with ...func(*serveOpts)) pairingServe {
 	t.Helper()
 	lib := filepath.Join(dir, "Music")
 	if err := os.MkdirAll(lib, 0o755); err != nil {
@@ -140,12 +141,16 @@ func bootPairingServeIn(t *testing.T, dir, extraConfig string) pairingServe {
 	stdout, stderr := &safeBuffer{}, &safeBuffer{}
 	done := make(chan int, 1)
 	exited := make(chan struct{})
+	opts := serveOpts{
+		configPath: cfgPath, addrOverride: lan.addr,
+		lanListener: lan.ln, adminListener: admin.ln,
+	}
+	for _, set := range with {
+		set(&opts)
+	}
 	go func() {
 		defer close(exited)
-		done <- runServe(ctx, serveOpts{
-			configPath: cfgPath, addrOverride: lan.addr,
-			lanListener: lan.ln, adminListener: admin.ln,
-		}, stdout, stderr)
+		done <- runServe(ctx, opts, stdout, stderr)
 	}()
 	drainServeOnCleanup(t, cancel, exited, done, stderr)
 	addr, _ := waitForListening(t, stdout, exited, done, stderr)

@@ -1,9 +1,18 @@
 {{define "content"}}
 <section class="page devices">
   <h1>Paired devices</h1>
+  {{- /* Without a token that can only add music this page is what it was before
+       there were any, to the byte: the trims below see to it. */}}
   <p class="lede">
+    {{- if .Data.UploadTokens}}
+    Each row is a live bearer token — deleting it ends its access immediately.
+    A paired device's <code>Last used</code> updates within ~30s of a request.
+    A token that can only add music belongs to no device, and its last use is
+    not recorded.
+    {{- else}}
     Each row is a live bearer token — deleting it revokes the paired device
     immediately. <code>Last used</code> updates within ~30s of a request.
+    {{- end}}
   </p>
 
   <div class="panel" id="pending-pairing-panel" hidden>
@@ -20,9 +29,12 @@
 
   <div class="panel">
     <div class="panel-head">
-      <h2>Devices</h2>
+      <h2>Devices{{if .Data.UploadTokens}} and other tokens{{end}}</h2>
       <button type="button" id="pair-open" class="btn primary">Pair manually (advanced)</button>
     </div>
+    {{- if .Data.UploadTokensUnread}}
+    <p class="error">The tokens that can only add music cannot be read, so this list leaves them out and the bridge takes none of them. The bridge's log says why.</p>
+    {{- end}}
     <table class="rows">
       <thead>
         <tr>
@@ -30,23 +42,25 @@
         </tr>
       </thead>
       <tbody id="tokens-body">
-        {{range .Data.Tokens}}
-        <tr data-id="{{.ID}}" data-name="{{.Name}}">
-          <td data-label="Name">{{.Name}}{{if .ClientVersion}} <small class="muted">app {{.ClientVersion}}</small>{{end}}</td>
+        {{if .Data.NoDevices}}
+        <tr><td colspan="6"><em>No devices paired yet.</em></td></tr>
+        {{end}}{{range .Data.Tokens}}
+        <tr data-id="{{.ID}}" data-name="{{.Name}}"{{if .UploadOnly}} data-upload-only{{end}}>
+          <td data-label="Name">{{.Name}}{{if .UploadOnly}} <small class="muted">Can add music, nothing else</small>{{else if .ClientVersion}} <small class="muted">app {{.ClientVersion}}</small>{{end}}</td>
           <td data-label="ID"><code>{{.ID}}</code></td>
           <td data-label="Created">{{timeAgo .CreatedAt}}</td>
-          <td data-label="Last used">{{timeAgoPtr .LastUsedAt}}</td>
+          <td data-label="Last used">{{if .UploadOnly}}—{{else}}{{timeAgoPtr .LastUsedAt}}{{end}}</td>
           <td class="expires-cell" data-label="Expires">
             {{with .ExpiresText}}{{.}}{{else}}<em>never</em>{{end}}
           </td>
           <td class="row-actions" data-label="Actions">
+            {{- if not .UploadOnly}}
             <button type="button" class="btn rotate-token" title="Generate fresh raw bytes for this token (preserves ID + name; the device must re-scan a new pair QR)">Rotate</button>
             <button type="button" class="btn set-expiry-token" title="Set or clear an expiry time for this token">Expiry…</button>
+            {{- end}}
             <button type="button" class="btn danger revoke-token" title="Permanently delete this token">Revoke</button>
           </td>
         </tr>
-        {{else}}
-        <tr><td colspan="6"><em>No devices paired yet.</em></td></tr>
         {{end}}
       </tbody>
     </table>
