@@ -771,7 +771,8 @@ analysis:
   enabled: true
   workers: 2
 artwork:
-  cacheMaxBytes: 2147483648   # 2 GiB on-disk cover cap (optional, small disks)
+  cacheMaxBytes: 2147483648   # 2 GiB on-disk cover cap (optional, small disks);
+                              # with one, no smaller cover is made ahead
 ```
 
 **The QUIC UDP tuning is host-level, not a container setting.** The
