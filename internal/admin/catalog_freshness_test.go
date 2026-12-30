@@ -71,9 +71,11 @@ func TestCatalogTTLExpiryServesStaleAndRefreshesBehind(t *testing.T) {
 }
 
 // TestCatalogEpochChangeRebuildsSynchronously is the other half, and the
-// behaviour that must NOT regress: when a scan has actually happened the
-// snapshot is known-wrong, and "I scanned, I refreshed, my new album
-// isn't there" is a real complaint. That case still blocks.
+// behaviour that must NOT regress: when a scan has actually changed the
+// library the snapshot is known-wrong, and "I scanned, I refreshed, my new
+// album isn't there" is a real complaint. That case still blocks. So does
+// this one, a library of nothing, which has no watermark to say that a scan
+// left it as it was.
 func TestCatalogEpochChangeRebuildsSynchronously(t *testing.T) {
 	srv, _, _ := newTestServer(t)
 	ctx := context.Background()

@@ -407,7 +407,9 @@ libraryName: "My Music Library"
 #   warning in the log. A normal library's covers are naturally bounded, so a
 #   cap is rarely needed — set one once premium hi-res covers are enabled,
 #   where whole-library 1200px covers can fill a small host disk. Read at
-#   start-up: a change takes a restart.
+#   start-up: a change takes a restart. The console makes its smaller album
+#   covers ahead, before anybody looks at them, only without a cap and while
+#   this disk has upscale.autoOptimize.minFreeBytes free (5 GiB by default).
 # artwork:
 #   cacheMaxBytes: 2147483648   # 2 GiB
 

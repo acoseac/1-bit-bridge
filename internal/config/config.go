@@ -858,7 +858,8 @@ type ArtworkConfig struct {
 	// a cap is rarely needed; it becomes advisable once premium hi-res
 	// (1200px) covers are enabled, where whole-library covers can fill a
 	// small host disk. A negative value is rejected by Validate. Read at
-	// start-up: a change takes a restart.
+	// start-up: a change takes a restart. With a cap the console makes no
+	// smaller album cover ahead, which could push out one people look at.
 	CacheMaxBytes int64 `yaml:"cacheMaxBytes,omitempty"`
 }
 
@@ -2319,6 +2320,10 @@ type AutoOptimizeConfig struct {
 	// A sweep stops enqueuing once the projected output would push
 	// available space below it. Zero resolves to
 	// DefaultAutoOptimizeMinFreeBytes (5 GiB).
+	//
+	// The console makes its smaller album covers ahead only while the
+	// artwork cache's disk has that much free, with this sweep on or
+	// off. Below it each is made when somebody first looks at it.
 	//
 	// The per-batch `diskPreflight` the on-demand path uses is a
 	// point check; a sweeper that runs forever needs a running one,

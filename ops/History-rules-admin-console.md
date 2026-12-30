@@ -1325,9 +1325,9 @@
   write alone** (a `bridge` command run beside the server): an answer older than
   30 seconds is given once more and computed again behind its reader. It leaves
   the kept answers as it is given, so nobody gets it twice, whatever becomes of
-  the refresh. Serve computes the first page once the catalog is warm and again
-  after each full scan (`warmConsole`), with the page's own question, and waits
-  for no scan. The refreshes have a gate of their own at shutdown
+  the refresh. Serve computes the first page at its start and again
+  after each full scan (`keepFolderRootReady`), with the page's own question,
+  and waits for no scan, nor for the album list's build beside it. The refreshes have a gate of their own at shutdown
   (`WaitForFolderAnswers`), since a wait group alone lets one start beside the
   wait. **Don't write a table its queries read without moving the watermark or
   `Store.UnmarkedWrites`, let anything reach an answer past its question, its
@@ -1394,3 +1394,96 @@
   shipped `buildFeatureTray` and save under node, and
   `TestAVariantTraySaveRedrawsThePanelWhereTheSwitchChangesIt` the shipped
   panel on the summaries the album detail serves.
+
+- **A full scan that changed nothing keeps the catalog, one that changed
+  something builds the next at its end, and once a catalog stands the album
+  covers' missing 500 px copies are made one by one** (2026-12-30, backlog
+  B1997). A bridge scans at its start and every six hours, and the end of
+  each full scan moved the epoch, so the first reader after it waited for
+  the whole fold, 4.7 s over 22,000 songs on a Raspberry Pi 400, also where
+  the scan had found nothing. A cover nobody had looked at took 272 ms
+  there: its 500 px copy was made at the first look, one at a time. **The
+  keep** (`standingCatalog`): each catalog carries the store's
+  `LibraryWatermark` as read before its build. Where only the epoch moved,
+  the mark is read again, and two equal marks mean that no write that moves
+  it landed in between: the catalog is stored again under the new epoch, by
+  compare-and-swap, so that a build that ended meanwhile wins, and given out
+  whatever its age. Read after the fold, the mark would hold the stamp of a
+  song the fold had not seen, and the next idle scan would keep a catalog
+  without it. Equality and nothing weaker, because a tombstone that is
+  cleared or pruned can lower the mark. `builtAt` stays what it was, so the
+  refresh after `catalogCacheTTL` still comes: it finds the one thing the
+  catalog reads that moves no mark, which upstream server a song comes from.
+  A catalog of a later epoch than the one a reader has read was kept or
+  built meanwhile and stands as it is: stored again under the earlier one it
+  would look out of date to the next warm, which would then build a library
+  that has not changed.
+  A mark that cannot be read keeps nothing. A delete's retired rows and the
+  console's folder scans go by the same question, since what they change
+  moves the mark. The mark is read on the reader's own context: one who left
+  starts no build and is no fault in the log. **The build ahead**
+  (`LibraryScanned`, `KeepCatalogWarm`): the end of a full scan moves the
+  epoch and leaves one request at most, and a goroutine beside that loop
+  builds through the single flight every reader joins. Beside it, because a
+  scan that ends during a build has to move the epoch then, or that build,
+  of the library before the scan, is stored as current. A build that was
+  overtaken is made again, three in all. A stop waits for the one under way,
+  which reads the store, and starts no other. Only a full scan asks: an
+  upload moves the epoch once for each folder, and there laziness stays the
+  debounce. **The covers** (`RunCoversAhead`): after each warm a worker of
+  its own goes over the albums as the Albums page shows them first, and
+  makes each missing copy as a request does, the key by `artworkKey` and the
+  copy by `resolveArtworkTier` at the page's 500 px, so it is the same file
+  under the same single flight. A copy filed under a version tag in place of
+  its key would be an orphan to the clean-up. Each key is taken once a pass.
+  `manifest.EnsureThumb` says who wrote a copy; `resolveArtworkTier` is also
+  content with a small original and with a copy that was there. After a copy
+  it wrote the pass rests for as long as that copy took, so that it takes
+  about half of one processor and a person waits for one cover at most. A
+  new request ends the pass after the cover in hand, and the next one begins
+  at the newest albums. It makes none without an artwork and a thumbnail
+  path, none while `artwork.cacheMaxBytes` is set, where such copies would
+  push out the ones people have looked at, and none while the disk the
+  copies go to, which need not be the data folder's, has less room than the
+  automatic CarPlay copies leave free on theirs (`EffectiveMinFreeBytes`; the
+  bridge has no floor of its own for that disk), a probe that fails counting
+  as no room. That disk is asked through the nearest folder that exists
+  above the copies' own: `artwork/` can be a link to another disk. **Don't read the store's
+  watermark after the fold, compare it by anything but equality, move
+  `builtAt` with a catalog that is kept, store one of a later epoch again
+  under an earlier one, build ahead for anything but a full scan, make a cover
+  ahead in any way but a request's, twice in a pass or without the rest after
+  it, or make one under a size cap or where the disk the copies go to has
+  little room.**
+  `TestAFullScanThatChangedNothingKeepsTheCatalog`,
+  `TestAFullScanThatChangedASongMakesANewCatalog`,
+  `TestAWatermarkThatCannotBeReadKeepsNoCatalog`,
+  `TestAnOldCatalogAfterAnIdleScanIsServedAndRefreshedBehind`,
+  `TestACatalogOfALaterEpochStandsAsItIs`,
+  `TestASongWrittenDuringABuildIsInTheNextCatalog`,
+  `TestABuildThatEndsWhileACatalogIsKeptWins`,
+  `TestAReaderWhoLeftStartsNoCatalogBuild` and
+  `TestAReaderWhoLeftIsNoFaultInTheLog` pin the keep;
+  `TestAFullScanWarmsTheCatalogWithNobodyAsking`,
+  `TestAnIdleScansWarmBuildsOnlyForAnOldCatalog`,
+  `TestTwoQuickScansCostAtMostTwoBuilds`,
+  `TestAScanThatEndsDuringTheStartsBuildIsWarmedToo`,
+  `TestAReaderDuringTheWarmJoinsItsBuild`,
+  `TestAStopDuringAWarmWaitsForItsBuildAndStartsNone`,
+  `TestABuildThatFailsAfterTheStopIsNotLogged`,
+  `TestAWarmThatIsAlwaysOvertakenGivesUp` and
+  `TestOnlyAFullScanAsksForAWarm` the build ahead;
+  `TestAPassMakesTheMissingCopiesOnceInThePagesOrder`,
+  `TestAPassRestsForAsLongAsEachCopyTook`,
+  `TestAPassCountsAndRestsOnlyForItsOwnCopies`,
+  `TestACopyARequestsFlightWroteIsNotThePasss`,
+  `TestARequestForTheCoverInHandWaitsForItAndGetsIt`,
+  `TestAVersionTagAndItsKeyMakeOneCopyTheCleanUpKeeps`,
+  `TestATagTheStoreCannotResolveIsPassedOver`,
+  `TestANewAlbumsCoverIsNextAfterTheOneInHand`,
+  `TestNoCopyIsMadeAheadWhereNoneMayBe`,
+  `TestAStopEndsThePassBetweenTwoCovers`,
+  `TestAStopDuringTheLookAtTheDiskMakesNoCopy`, `TestAStopEndsTheRest` and
+  `TestCoversAreMadeInTheSizeTheAlbumsPageAsksFor` the covers.
+
+- **The redacted log export and the bug-report bundle keep a `dac` attribute's USB IDs alone: `redactLogLine`'s first rule (`dacTextRe`, `dacJSONRe`) takes a quoted `dac` value as slog's text handler writes it (`dac="vvvv:pppp …"`) and as its JSON handler does (`"dac":"vvvv:pppp …"`), with any spacing around the key and the `=` or the `:`, reads it whole to its own closing quote, escapes included, and keeps `vvvv:pppp`; an unquoted `dac=vvvv:pppp`, and a quoted value that does not begin with the IDs, stay as they are; the bundle's header and the Diagnostics page's text for the redacted export say so** (2026-11-14, B882L; the player's labels are `player.md`'s). Both handlers escape a quote and a backslash in a value, and a product string may hold either (`dacprofile`'s `checkProduct`), so a rule that stopped at the next quote would leave the rest of the product string behind; and the rule runs before `quotedPathRe`, which reads a quoted path to the next quote whatever escapes it, so inside a product string that holds one it would end the value's escaping early. The export without redaction gives the lines as written; the bundle is redacted whatever is asked (B1830). **Don't run another rule before it, read the value to the next quote, take a backslash for anything but an escape, or redact the export the operator asked for unredacted.** `TestTheRedactedExportDropsADACsProductString`, `TestTheBundleDropsADACsProductString`, `TestTheUnredactedExportKeepsADACsProductString`, `TestTheDACRuleReadsTheWholeQuotedValue`, `TestADACLineFixtureIsWhatTheHandlersWrite` and `TestTheBundleAndTheConsoleSayWhatTheRedactionDrops` pin it.

@@ -76,15 +76,18 @@ func playerSessionAdapter(t *updater.Tracker) func() func() {
 	}
 }
 
-// startCatalogInvalidator drains the post-scan nudge, marks the player's
-// library catalog stale and passes the nudge on through `again`, for the
-// first page of Folders to be prepared anew (warmConsole).
+// startCatalogInvalidator drains the post-scan nudge and tells the console
+// that a full scan ended (LibraryScanned): the player's library catalog is
+// marked stale, and a warm of it is asked for. Then it passes the nudge on
+// through `again`, for the first page of Folders to be prepared anew
+// (keepFolderRootReady).
 //
-// Invalidation is deliberately LAZY — it bumps an epoch and the next
-// reader rebuilds — so this goroutine does no work beyond the wakeup.
-// That laziness is also the debounce: postScanNudges fires after every
-// successful FULL scan, so a bulk import coalesces into one rebuild, and
-// into none at all if nobody has the player open.
+// Until 2026-12-29 (backlog B1997) it only marked the catalog stale, and the
+// next reader rebuilt it. That cost nothing while nobody had the player open,
+// and the first person who did, after every full scan, waited for the whole
+// fold: 4.7 s on a Raspberry Pi with 22,000 songs. A bulk import still costs
+// one build and not one for each folder: postScanNudges fires once after a
+// successful FULL scan, and this channel holds one nudge.
 //
 // A folder scan (ScanSubtree) does not fire it: the scanner's post-scan
 // hook is full-scan-only. The console's own two, after an upload and after
@@ -94,9 +97,12 @@ func playerSessionAdapter(t *updater.Tracker) func() func() {
 // after the snapshot's TTL; this comment said otherwise until 2026-09-29
 // (backlog B83).
 //
-// Not joined to bgWriters: it writes nothing, so it has no ordering
-// relationship with Store.Close. scanCtx cancellation is its whole
-// lifecycle.
+// Not joined to bgWriters: this loop moves an epoch and leaves a request, so
+// it neither reads nor writes the store and has no ordering relationship with
+// Store.Close. scanCtx cancellation is its whole lifecycle. The warm it asks
+// for does read the store: that runs beside this loop, in KeepCatalogWarm,
+// which bgWriters joins, and so a second nudge moves the epoch while the
+// first one's build is still under way.
 func startCatalogInvalidator(ctx context.Context, nudge <-chan struct{}, srv *admin.Server, again chan<- struct{}) {
 	if nudge == nil || srv == nil {
 		return
@@ -115,7 +121,7 @@ func startCatalogInvalidator(ctx context.Context, nudge <-chan struct{}, srv *ad
 				if !ok {
 					return
 				}
-				srv.InvalidateLibraryCatalog()
+				srv.LibraryScanned()
 				// After the epoch has moved, and never waited for: one
 				// request is enough, since whoever takes it reads the
 				// library as it is by then.
@@ -128,19 +134,18 @@ func startCatalogInvalidator(ctx context.Context, nudge <-chan struct{}, srv *ad
 	}()
 }
 
-// warmConsole computes ahead of the first visitor what that one would
-// otherwise wait for: the library's catalog, once, and then the first page
-// of Folders, at once and again each time `again` asks.
+// keepFolderRootReady computes the first page of Folders ahead of its first
+// visitor, at once and again each time `again` asks.
 //
-// Serve's first scan runs beside the catalog's warm-up and ends before it
-// or after it, and its end puts a page prepared earlier out of date. So the
-// page waits for no scan, which may fail and then asks for nothing, and is
-// prepared once more after every one that ends well.
+// Serve's first scan runs beside it, and the end of every scan puts a page
+// prepared earlier out of date. So the first page waits for no scan, which may
+// fail and then asks for nothing, and is prepared once more after every one
+// that ends well. It waits for no build of the catalog either: after a scan
+// that is the longer of the two.
 //
-// It returns once ctx has ended. The caller joins it before Store.Close:
-// both read the store.
-func warmConsole(ctx context.Context, warm, prepare func(context.Context), again <-chan struct{}) {
-	warm(ctx)
+// It returns once ctx has ended. The caller joins it before Store.Close: it
+// reads the store.
+func keepFolderRootReady(ctx context.Context, prepare func(context.Context), again <-chan struct{}) {
 	for ctx.Err() == nil {
 		prepare(ctx)
 		select {
