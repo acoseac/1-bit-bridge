@@ -54,6 +54,10 @@ Measured on a Raspberry Pi 400 with a made-up library of 22,000 songs and 1,900 
 - **A reader who left while the mark was read** starts no build and is no fault in the log. The old code never saw a
   reader's context there.
 
+With part 1 (Folders) in, serve has three workers: the album list, the covers, and the first page of Folders. Folders had
+been prepared behind the album list's first build. It has a worker of its own now (`keepFolderRootReady`), since the end
+of every full scan puts its kept page out of date, and it would have waited for a build that takes longer.
+
 ### What moves the watermark
 
 | What the catalog reads | Who writes it | The mark |
@@ -124,7 +128,7 @@ short as a warning. A review brought three more, each red before its change: `Te
 - `TestAVersionTagAndItsKeyMakeOneCopyTheCleanUpKeeps` holds that the clean-up and the pass do not work against each
   other: a copy filed under a version tag would be an orphan, removed and made again for ever.
 - `TestServeHasAlbumCoversReadyWithNobodyAsking` runs serve over a library with a cover and asks for nothing.
-  `TestServeJoinsTheCatalogsWarmAndTheCovers` holds that its stop waits for both loops.
+  `TestServeJoinsItsWorkersAhead` holds that its stop waits for all three workers.
 
 41 changes to the code, made one at a time, were each caught by the tests that hold the point. Among them:
 
