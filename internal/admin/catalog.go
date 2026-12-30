@@ -155,7 +155,9 @@ func (s *Server) standingCatalog(ctx context.Context) (*cachedCatalog, error) {
 		// watermark read before its writes.
 		epoch := s.catalogEpoch.Load()
 		c := s.catalog.Load()
-		if c == nil || c.epoch == epoch {
+		// One of a later epoch was kept or built since the epoch was read, and
+		// stands as it is: under the one read here it would go back.
+		if c == nil || c.epoch >= epoch {
 			return c, nil
 		}
 		if c.watermark == 0 {

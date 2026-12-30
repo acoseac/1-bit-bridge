@@ -331,6 +331,29 @@ func TestABuildThatEndsWhileACatalogIsKeptWins(t *testing.T) {
 	}
 }
 
+// TestACatalogOfALaterEpochStandsAsItIs: a reader reads the epoch, a scan ends,
+// and another reader keeps the catalog under the scan's epoch. The first one
+// finds it so, and must not store it again under the epoch it had read: the
+// next warm would take it for one of before the scan. Asked before any warm,
+// which would lift it again and hide the fault.
+func TestACatalogOfALaterEpochStandsAsItIs(t *testing.T) {
+	srv, root := newSpellingServer(t)
+	seedAndScan(t, srv, root, albumA)
+	srv.catalogEpoch.Store(6)
+	readCatalog(t, srv)
+	stored := srv.catalog.Load()
+	if stored.epoch != 6 || stored.watermark == 0 {
+		t.Fatalf("premise: a catalog of epoch 6 with a watermark, got %d and %d", stored.epoch, stored.watermark)
+	}
+	srv.catalogEpoch.Store(5) // as the first reader read it
+	if got, err := srv.standingCatalog(t.Context()); got != stored || err != nil {
+		t.Errorf("the reader got %+v (%v), want the catalog that is stored", got, err)
+	}
+	if now := srv.catalog.Load(); now != stored {
+		t.Errorf("the catalog of epoch 6 was stored again under epoch %d", now.epoch)
+	}
+}
+
 // TestAReaderWhoLeftStartsNoCatalogBuild: reading the watermark is on the
 // reader's own context, and a reader who has gone answers nothing about the
 // library: it is told so, and no build is made for nobody.
