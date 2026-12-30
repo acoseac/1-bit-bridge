@@ -1162,7 +1162,9 @@ func (m *Manager) commitOne(doc sessionDoc, sid string, fd fileDoc) (CommitOutco
 
 // settled is the outcome of a file that is not to be brought in, or whose staged
 // file cannot be, and empty where it is to be. commitOne asks it under both its
-// locks, before it writes anything.
+// locks, before it writes anything, and once it has read st, the file's record:
+// that lies beside the staged file, so a staging disk that went away has the file
+// incomplete there, and never gone here.
 //
 // No record says that a file landed under an earlier commit of its session. Its
 // staged file does, which leaves the session's folder only once the file is in

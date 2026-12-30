@@ -9,6 +9,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -421,6 +422,30 @@ func TestARetryWhoseVolumeGoesStartsNothingOver(t *testing.T) {
 			})
 		}
 	}
+}
+
+// TestAStagingDiskThatGoesLetsNothingPassForLanded: the disk an upload is staged
+// on goes away in the middle of its commit, and each file the upload replaces is
+// as long as the new one. Its staged files are gone then, as they are of files
+// that landed. The file whose turn it is fails, and what it is to replace stands
+// until the commit once the disk is back.
+func TestAStagingDiskThatGoesLetsNothingPassForLanded(t *testing.T) {
+	r := way{elsewhere: true, overwrite: true}.rig(t)
+	one, two, old := pattern(1, 5000), pattern(2, 5000), pattern(3, 5000)
+	first, second := filepath.Join(r.roots[0], "Album", "01.flac"), filepath.Join(r.roots[0], "Album", "02.flac")
+	putFile(t, first, old)
+	putFile(t, second, old)
+	s := r.staged(t, CreateOptions{Overwrite: true}, upFile{"Album/01.flac", one}, upFile{"Album/02.flac", two})
+	aside := filepath.Join(t.TempDir(), "disk")
+	onRename(t, first, func() error { return nil }, sync.OnceValue(func() error { return os.Rename(r.staging, aside) }))
+
+	wantLines(t, "the commit the disk leaves", reportOf(r.Commit(s.ID)), []string{"committed Album/01.flac", "failed Album/02.flac: incomplete"})
+	wantFile(t, second, old)
+	must(t, os.Rename(aside, r.staging))
+	wantLines(t, "the upload once it is back", sentOf(r.kept(t, s.ID)), []string{"Album/01.flac 5000/5000 whole", "Album/02.flac 5000/5000 whole"})
+	wantLines(t, "the commit then", reportOf(r.Commit(s.ID)), []string{"committed Album/01.flac", "committed Album/02.flac"})
+	wantFile(t, first, one)
+	wantFile(t, second, two)
 }
 
 // TestAFileThatStartsOverMakesItsUploadNoYounger: the sweep ages an upload by
