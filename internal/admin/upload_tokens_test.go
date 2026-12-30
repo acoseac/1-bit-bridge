@@ -69,7 +69,8 @@ func devicesPage(t *testing.T, h http.Handler) string {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("the Devices page answered %d: %s", rec.Code, rec.Body)
 	}
-	return rec.Body.String()
+	// A Windows checkout gives the template's lines CRLF, which the page keeps.
+	return strings.ReplaceAll(rec.Body.String(), "\r\n", "\n")
 }
 
 // tokenList is GET /api/tokens, each row as the keys its JSON holds.

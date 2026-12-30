@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -110,6 +111,9 @@ func requireNoRawTokenIn(t *testing.T, dir string, raws []string, said ...string
 		}
 		files++
 		data, err := os.ReadFile(p)
+		if err != nil && runtime.GOOS == "windows" && strings.HasSuffix(p, ".lock") {
+			return nil // a running serve holds it, and Windows refuses a read of what is locked
+		}
 		for _, raw := range raws {
 			if bytes.Contains(data, []byte(raw)) {
 				t.Errorf("%s holds a raw token", p)
