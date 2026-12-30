@@ -236,6 +236,7 @@ function wireColumns() {
   document.addEventListener("click", (e) => {
     const key = e.target.closest("[data-fold]")?.dataset.fold;
     if (key) foldColumn(key);
+    if (e.target.closest(".lan-mark")) showLANLine();
   });
   for (const key of Object.keys(COLUMNS)) {
     columnQuery(key)?.addEventListener?.("change", () => nameColumn(key));
@@ -255,6 +256,17 @@ function foldColumn(key) {
     else localStorage.removeItem(`bridge-${key}`);
   } catch { /* storage that refuses: the choice lasts until the next load */ }
   nameColumn(key);
+}
+
+// showLANLine answers the mark a folded menu has for its line on the home
+// network: it unfolds the menu, scrolls it alone to the line's first words, and
+// puts the focus there.
+function showLANLine() {
+  foldColumn("menu");
+  const line = document.getElementById("console-lan-line");
+  const menu = line.closest("header");
+  menu.scrollTop += line.getBoundingClientRect().top - menu.getBoundingClientRect().top - 8;
+  line.focus({ preventScroll: true });
 }
 
 // nameColumn is the one place a column's button and its links' titles are set:

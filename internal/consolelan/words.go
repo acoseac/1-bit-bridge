@@ -215,7 +215,8 @@ func TurnOff() string {
 		"service so that it starts from that file and that environment; where a restart keeps the environment it had (a " +
 		"container's restart does, for one), start the service anew instead (re-create the container). 4) Check it: on the " +
 		"bridge's own machine, load its console afresh, with the browser's reload or in a new tab, not through a link inside the " +
-		"console; open the menu (its Menu button) if it is collapsed, find the line \"bridge … · protocol v…\" and read what is " +
+		"console; open the menu if it is collapsed or shown as icons (its button is at the top), find the line " +
+		"\"bridge … · protocol v…\" and read what is " +
 		"directly below it: neither \"Open on your home network\" nor \"Not open on your home network yet\" may be there. That " +
 		"shows only that this bridge, as restarted, holds no console socket opened by adminLANAddress or BRIDGE_ADMIN_LAN_ADDRESS, " +
 		"the one that answers with no password; it says nothing of another bridge process."

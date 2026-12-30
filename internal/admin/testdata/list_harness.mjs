@@ -4328,9 +4328,40 @@ async function theStripsTabStops(leftOut) {
   check("folded, none of them has a box", boxes().every(([, on]) => !on), boxes());
   const [fill, words] = ["space-meter-fill", "space-meter-text"].map((id) => doc.getElementById(id));
   check("the space meter keeps its bar and clips its words", drawn(fill) && !clippedAway(fill) && drawn(words) && clippedAway(words), [drawn(fill), drawn(words), clippedAway(words)]);
+  check("with no line on the home network the menu holds no mark for one", !doc.getElementById("console-lan-line") && !doc.querySelector(".lan-mark"));
 }
 S["TestNothingThatTakesTheFocusIsOnlyClipped/Loopback"] = () => theStripsTabStops([".nav-group-action", ".theme-toggle", ".space-meter-reclaim", ".build-line"]);
 S["TestNothingThatTakesTheFocusIsOnlyClipped/Public"] = () => theStripsTabStops([".nav-group-action", ".theme-toggle", ".logout-btn", ".space-meter-reclaim", ".build-line"]);
+
+// The mark a folded menu keeps for its line on the home network, which begins
+// as said and lies 900px down a menu 720px tall that scrolls as one.
+for (const [state, begins] of [["Listening", "Open on your home network"], ["Waiting", "Not open on your home network yet"], ["AfterRollback", "Bridge 0.2.3 and earlier"]]) {
+  S[`TestTheFoldedMenuKeepsAMarkForItsLineOnTheHomeNetwork/${state}`] = async () => {
+    await rig("/albums");
+    const [menu, line, mark] = ["header", "#console-lan-line", ".lan-mark"].map((sel) => doc.querySelector(sel));
+    const named = () => drawn(mark) && same([contentName(mark), mark.title], Array(2).fill("About your home network: show the menu"));
+    check("with the menu wide the line is drawn and its mark is not", drawn(line) && line.textContent.startsWith(begins) && !!mark && !drawn(mark), line?.textContent);
+    await press("menu");
+    check("folded, the mark is, a button named in words, its glyph in the sprite",
+      !drawn(line) && named() && mark.tagName === "BUTTON" && PAGE.sprite.includes(mark.querySelector("use")?.attrs.href.slice(1)), mark?.attrs);
+    await resize(1023);
+    const inDrawer = drawn(mark);
+    await resize(1023.5);
+    check("where the menu is a drawer, at 1023px, it is not drawn, and at 1023.5px it is", !inDrawer && named(), [inDrawer, mark?.attrs]);
+    let at = 0, asked = null;
+    const tall = line.textContent.length / 2, writes = codeScrolls.length;
+    Object.defineProperty(menu, "scrollTop", { get: () => at, set: (y) => { at = Math.max(0, Math.min(y, 210 + tall)); } });
+    menu.box = () => ({ ...zero, bottom: 720, height: 720 });
+    line.box = () => (isFolded("menu") ? zero : { ...zero, top: 900 - at, bottom: 900 - at + tall, height: tall });
+    line.focus = (o) => { asked = o; El.prototype.focus.call(line); };
+    mark?.querySelector("svg").fire("click");
+    await settle();
+    check("a press unfolds the menu and puts the focus on the line, which the Tab key passes, scrolling nothing by that",
+      stands("menu", false) && doc.activeElement === line && line.attrs.tabindex === "-1" && !!asked?.preventScroll, [says("menu"), focusOf(), line.attrs, asked]);
+    const { top, bottom } = line.box();
+    check("the line shows, from its first words where it is the longer, by the menu's scroll alone", top < bottom && top >= 0 && (bottom <= 720 || top < 24) && codeScrolls.length === writes, [top, bottom]);
+  };
+}
 
 S.TestAFoldedColumnsLinksCarryTheirWordsAsTitles = async () => {
   await rig("/albums");

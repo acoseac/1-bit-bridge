@@ -12,6 +12,9 @@ import (
 	"testing"
 
 	"golang.org/x/net/html"
+
+	"github.com/acoseac/1-bit-bridge/internal/config"
+	"github.com/acoseac/1-bit-bridge/internal/consolelan"
 )
 
 // The two columns at the left of the web player, the shell's menu and the
@@ -74,8 +77,8 @@ func foldTree(n *html.Node) foldElement {
 
 // foldPageFile writes the page file of the album grid, rendered by its own
 // handler with two media servers, one of them away: on the bridge's own machine
-// or, public, behind a sign-in, whose menu has Sign out.
-func foldPageFile(t *testing.T, public bool) string {
+// or, public, behind a sign-in, whose menu has Sign out; with sets up the rest.
+func foldPageFile(t *testing.T, public bool, with ...func(*Server)) string {
 	t.Helper()
 	srv, cfg, _ := newTestServer(t)
 	srv.deps.UPnPSources = func() []UPnPSource {
@@ -86,6 +89,9 @@ func foldPageFile(t *testing.T, public bool) string {
 		cfg.Deployment.AdminTLSTerminatedByProxy = true
 		cfg.Autocert.Domain = "bridge.example.com"
 		srv.deps.CfgHolder.Store(cfg)
+	}
+	for _, set := range with {
+		set(srv)
 	}
 	rw := httptest.NewRecorder()
 	srv.pagePlayer(rw, httptest.NewRequest(http.MethodGet, "/albums", nil))
@@ -154,9 +160,9 @@ func foldScriptFile(t *testing.T) string {
 // foldScenario runs the list harness's scenario named as the calling test is
 // over the console's own page, on the bridge's machine or, public, behind a
 // sign-in.
-func foldScenario(t *testing.T, checks int, public bool) {
+func foldScenario(t *testing.T, checks int, public bool, with ...func(*Server)) {
 	t.Helper()
-	listScenario(t, checks, foldScriptFile(t), "", foldPageFile(t, public))
+	listScenario(t, checks, foldScriptFile(t), "", foldPageFile(t, public, with...))
 }
 
 // TestTheInlineScriptFoldsEachColumnOnlyForItsStoredChoice: layout.html's
@@ -199,10 +205,27 @@ func TestAFoldedLinkKeepsItsAccessibleName(t *testing.T) { foldScenario(t, 5, fa
 // stops at its button and its links alone. What a strip has no room for and a
 // reader can press (the media servers' Manage, the theme, Sign out, the space
 // meter's trash) has no box there, nor has the version line, and the space
-// meter keeps its bar.
+// meter keeps its bar. With no line on the home network there is no mark for it.
 func TestNothingThatTakesTheFocusIsOnlyClipped(t *testing.T) {
 	for name, public := range map[string]bool{"Loopback": false, "Public": true} {
-		t.Run(name, func(t *testing.T) { foldScenario(t, 7, public) })
+		t.Run(name, func(t *testing.T) { foldScenario(t, 8, public) })
+	}
+}
+
+// TestTheFoldedMenuKeepsAMarkForItsLineOnTheHomeNetwork: whatever the line says,
+// the folded menu, which has no room for it, has a button in its place, drawn
+// only while the menu is folded and is a column. A press unfolds the menu and
+// shows the line, the focus on it.
+func TestTheFoldedMenuKeepsAMarkForItsLineOnTheHomeNetwork(t *testing.T) {
+	key := config.LANKey{State: config.LANKeyAddress, Address: testLANAddr}
+	for name, set := range map[string]func(*Server){
+		"Listening": func(s *Server) { listeningState(t, s, consolelan.SourceFile, key) },
+		"Waiting":   func(s *Server) { waitingState(t, s, consolelan.ReasonAddressNotOnBox, consolelan.SourceFile, key) },
+		"AfterRollback": func(s *Server) {
+			s.PrepareConsoleLAN(t.Context(), &ConsoleLANPlan{Port: 7789, FileKey: config.LANKey{State: config.LANKeyEmpty}})
+		},
+	} {
+		t.Run(name, func(t *testing.T) { foldScenario(t, 5, false, set) })
 	}
 }
 

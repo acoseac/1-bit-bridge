@@ -1179,6 +1179,8 @@ main {
   :root[data-menu="icons"] header.sidebar { padding-inline: 8px; }
   :root[data-menu="icons"] .sidebar-head { flex-direction: column; padding: 0 0 4px; }
   :root[data-menu="icons"] .menu-fold { width: 100%; margin: 0; }
+  :root[data-menu="icons"] .lan-mark { display: grid; width: 100%; color: var(--warn); }
+  :root[data-menu="icons"] .lan-mark .nav-ico { opacity: 1; }
   :root[data-menu="icons"] .brand .name,
   :root[data-menu="icons"] .nav-group > span,
   :root[data-menu="icons"] #primary-nav a > span:not(.pairing-badge):not(.nav-source-status),
