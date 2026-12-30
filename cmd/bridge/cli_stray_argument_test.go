@@ -129,6 +129,8 @@ func strayCall(t *testing.T, cmd string, args []string, stdout, stderr *bytes.Bu
 		return artworkCmd(t.Context(), args, stdout, stderr)
 	case "init":
 		return initCmd(args, strings.NewReader(""), stdout, stderr)
+	case "pair":
+		return pairCmd(args, stdout, stderr)
 	case "scan":
 		return scanCmd(t.Context(), args, stdout, stderr)
 	case "tsnet logout":
@@ -172,6 +174,8 @@ func TestFlagsOnlyCommandsRefuseAStrayArgument(t *testing.T) {
 		{"artwork, its phrase after the argument", "artwork", "extra", "--gc|extra|--confirm|GC-ARTWORK"},
 		{"artwork without --gc", "artwork", "gc", "gc"},
 		{"init", "init", "extra", "--dir|<absent>|--library|<lib>|--no-service|--skip-doctor|--yes|extra"},
+		{"pair", "pair", tail, "--name|iPad|<split>"},
+		{"pair --upload-only", "pair", tail, "--upload-only|--grant|box|--name|iPad|<split>"},
 		{"scan", "scan", tail, "<split>"},
 		{"tsnet logout", "tsnet logout", tail, "--force|<split>"},
 		{"variants move", "variants move", tail, "--to|<absent>|--confirm|MOVE|<split>"},
@@ -446,6 +450,8 @@ func TestARefusedArgumentChangesNeitherInstall(t *testing.T) {
 		{"variants move, --dry-run after a word", "variants move", "--to|<moved>|--confirm|MOVE|word|--dry-run", "word", ""},
 		{"init over an install", "init", "<init>|--force|--name|Pantry|word", "word", ""},
 		{"tsnet logout, --config after a word", "tsnet logout", "--force|word|--config|<other>", "word", ""},
+		{"pair, --config after a word", "pair", "--name|iPad|word|--config|<other>", "word", ""},
+		{"pair --upload-only, --config after a word", "pair", "--upload-only|--grant|box|--name|iPad|word|--config|<other>", "word", ""},
 		{"scan, --config after a word", "scan", "word|--config|<other>", "word", ""},
 		{"restore, --config after its snapshot", "restore", "--yes|<snap>|--config|<other>", "--config", "snapshot directory"},
 		{"restore, two words", "restore", "<snap>|extra", "extra", "snapshot directory"},
@@ -456,6 +462,7 @@ func TestARefusedArgumentChangesNeitherInstall(t *testing.T) {
 		{"token expire, --in after its ID", "token expire", "<A>|--in|24h", "--in", "token ID"},
 		{"token revoke, --config after its ID", "token revoke", "<A>|--config|<other>", "--config", "token ID"},
 		{"token revoke, two IDs", "token revoke", "<A>|<B>", "<B>", "token ID"},
+		{"token revoke --grant, --config after a word", "token revoke", "--grant|box|word|--config|<other>", "--config", "token ID"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newStrayInstalls(t, c.cmd)
@@ -494,6 +501,8 @@ func TestFlagsBeforeTheWordReachTheInstallTheyName(t *testing.T) {
 		{"variants move", "--config|<other>|--to|<moved>|--confirm|MOVE", "Done. moved=1 skipped=0 failed=0\n"},
 		{"init", "<init>|--force|--name|Pantry", "kept from the config this run replaces:"},
 		{"tsnet logout", "--config|<other>|--force", "tsnet: state wiped."},
+		{"pair", "--config|<other>|--name|iPad", "Paired successfully."},
+		{"pair", "--config|<other>|--upload-only|--grant|box|--name|iPad", `{"id":"up_`},
 		{"scan", "--config|<other>", "Scan complete: "},
 		{"restore", "--config|<here>|--yes|<snap>", "Restore complete."},
 		{"token rotate", "--config|<other>|<A>", "Token rotated."},
@@ -564,6 +573,7 @@ func TestEachFlagsOnlyCommandCallsTheStrayArgumentRefusal(t *testing.T) {
 		{"update.go", "updateCmd", "update", "loadCLIConfigFile("},
 		{"artwork.go", "artworkCmd", "artwork", "!*gc loadCLIConfig("},
 		{"init.go", "initCmd", "init", "config.CleanTypedLibraryName("},
+		{"main.go", "pairCmd", "pair", "*uploadOnly pairUploadOnly( openTokenStoreFromCfg("},
 		{"main.go", "scanCmd", "scan", "loadCLIConfig("},
 		{"tsnet.go", "tsnetLogoutCmd", "tsnet logout", "loadCLIConfig("},
 		{"variants.go", "variantsMoveCmd", "variants move", "*to loadCLIConfig("},
@@ -577,9 +587,9 @@ func TestEachOneWordCommandCallsTheSecondArgumentRefusal(t *testing.T) {
 		{"backup.go", "restoreCmd", "restore", "loadCLIConfigFile("},
 	})
 	pinRefusalCalls(t, "refuseSecondArgument", "token ID", []strayPin{
-		{"token.go", "tokenRotateCmd", "token rotate", "openTokenStoreFromCfg("},
-		{"token.go", "tokenExpire", "token expire", "*in openTokenStoreFromCfg("},
-		{"token.go", "tokenRevokeCmd", "token revoke", "openTokenStoreFromCfg("},
+		{"token.go", "tokenRotateCmd", "token rotate", "refuseUploadToken( openTokenStoreFromCfg("},
+		{"token.go", "tokenExpire", "token expire", "refuseUploadToken( *in openTokenStoreFromCfg("},
+		{"token.go", "tokenRevokeCmd", "token revoke", "*grant revokeUploadToken( openTokenStoreFromCfg("},
 	})
 }
 

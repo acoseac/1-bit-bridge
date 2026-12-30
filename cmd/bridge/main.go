@@ -3108,7 +3108,8 @@ Subcommands:
            folders rows marked missing across recent scans (typed-WIPE confirmation;
            --yes for scripts).
   admin    Manage admin console credentials (public-mode deployments).
-  pair     Generate a new bearer token for an iOS client.
+  pair     Generate a new bearer token for an iOS client, or, with --upload-only, one
+           that can add music and do nothing else.
   scan     Force a full library rescan.
   analyze  Generate peak-envelope waveform sidecars for the iOS scrubber (requires sox +
            opt-in flag). bridge analyze --gc removes orphan sidecars.
@@ -7744,25 +7745,33 @@ func pairCmd(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	configPath := fs.String("config", "", configFlagUsage)
 	name := fs.String("name", "", "client name (e.g. \"iPhone 15 Pro\")")
+	uploadOnly := fs.Bool("upload-only", false, "make a token that can add music and do nothing else, not one for a device; prints its id and the token as one line of JSON")
+	grant := fs.String("grant", "", "with --upload-only: your own word for this permission, 1 to 64 characters of A-Z a-z 0-9 _ -; a token it has already is replaced")
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if refuseStrayArgument(fs, "pair", stderr) {
+		return 2
+	}
+	// By the flag, not by its value: --grant "", which is what a script's unset
+	// variable makes of it, must not pair a device.
+	if *uploadOnly != flagGiven(fs, "grant") {
+		fmt.Fprintln(stderr, "pair: --upload-only and --grant go together")
+		return 2
+	}
+	if *uploadOnly && refuseBadGrant("pair", *grant, stderr) {
 		return 2
 	}
 	if *name == "" {
 		fmt.Fprintln(stderr, "pair: --name is required")
 		return 2
 	}
-	cfg, cfgPath, err := loadCLIConfig(*configPath)
-	if err != nil {
-		fmt.Fprintf(stderr, configLoadFailedFormat, err)
-		return 2
+	if *uploadOnly {
+		return pairUploadOnly(*configPath, *grant, *name, stdout, stderr)
 	}
-	if refuseDataDirAway("pair", cfgPath, cfg.DataDir, stderr) {
-		return 1
-	}
-	store, err := auth.OpenStore(filepath.Join(cfg.DataDir, tokensFileName))
-	if err != nil {
-		fmt.Fprintf(stderr, "open token store: %v\n", err)
-		return 1
+	store, exit := openTokenStoreFromCfg(*configPath, "pair", stderr)
+	if exit != 0 {
+		return exit
 	}
 	raw, tok, err := store.Mint(*name)
 	if err != nil {
