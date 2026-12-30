@@ -338,7 +338,7 @@ func TestTheBrowseColumnSticksUnderTheShellsTopBar(t *testing.T) {
 		for _, s := range topLevelSelectors(r.sel) {
 			part := strings.TrimPrefix(s, folded)
 			// Not the plain rules, a phone's strip, nor the phone's own.
-			if p := r.declValue("position"); (p != "" || strings.Contains(r.query, "height")) && (part == ".player-nav" || part == ".player-nav nav") && r.query != "" && r.query != "(max-width: 768px)" {
+			if p := r.declValue("position"); (p+r.declValue("top")+r.declValue("max-height") != "" || strings.Contains(r.query, "height")) && (part == ".player-nav" || part == ".player-nav nav") && r.query != "" && r.query != "(max-width: 768px)" {
 				got = append(got, r.query+" "+s+": "+p+" at "+r.declValue("top")+", "+r.declValue("align-self"))
 			}
 		}
