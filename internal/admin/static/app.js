@@ -2089,19 +2089,20 @@ let resumableSessions = [];
 // resumableReads orders the page's reads of that list against the changes the
 // page makes to it itself (B797's round 3). The page changes the list where
 // it knows the server's answer has changed before a read could say so: a stop
-// or a failure puts its session on it (keepUploadSession), and a commit or
-// Discard it, once answered, or a session's own read that says it is gone,
-// takes its session off (forgetResumable). Each change advances the
-// generation. A read asked under an older generation may have been answered
-// before the change, a session not made yet or not committed yet, so its
-// answer changes nothing; nor does a read answered after a newer one was
-// taken (believed), or a read that fails. A read asked under the current
-// generation is the server's word and replaces the list, a session another
-// tab deleted or the server swept going with it. Before this the
-// page-load read, answered before Stop's session existed and delivered after
-// Stop put it on the list, took it off again, a failed read emptied the
-// list, and the same files chosen again started over in a second session;
-// and a read answered before a commit listed the committed session again.
+// or a failure, a commit's refusal among them, puts its session on it
+// (keepUploadSession), and a commit that succeeded, Discard it once answered,
+// or a session's own read that says it is gone takes its session off
+// (forgetResumable). Each change advances the generation. A read asked under
+// an older generation may have been answered before the change, a session not
+// made yet or not committed yet, so its answer changes nothing; nor does a
+// read answered after a newer one was taken (believed), or a read that fails.
+// A read asked under the current generation is the server's word and replaces
+// the list, a session another tab deleted or the server swept going with it.
+// Before this the page-load read, answered before Stop's session existed and
+// delivered after Stop put it on the list, took it off again, a failed read
+// emptied the list, and the same files chosen again started over in a second
+// session; and a read answered before a commit listed the committed session
+// again.
 // The list and this are the console's, kept across a boosted navigation.
 const resumableReads = { generation: 0, asked: 0, askedIn: 0, believed: 0 };
 // The sessions Discard it is deleting, which no pick resumes until the delete
@@ -2146,9 +2147,11 @@ function changeResumable(sessions) {
 }
 
 // forgetResumable takes off the list a session the server no longer holds: a
-// commit's once it has answered, whatever its files' outcomes (the server
-// removes the session after any commit it answers), Discard it's, the one a
-// pre-flight deleted, and one whose own read says so (readUploadSession).
+// commit's once it has succeeded, the answer the server gives when every file
+// is in the library or was skipped because one is there already (B2008; it
+// refuses a commit that left a file out, and keeps that session), Discard
+// it's, the one a pre-flight deleted, and one whose own read says so
+// (readUploadSession).
 function forgetResumable(id) {
   changeResumable(resumableSessions.filter((s) => s.id !== id));
 }
@@ -2828,10 +2831,11 @@ async function startUpload() {
       await transferAll(run, session);
       uploadCheckpoint(run);
       const res = await API.post(`/api/upload/sessions/${encodeURIComponent(session.id)}/commit`);
-      // The server removes a session after any commit it answers, whatever its
-      // files' outcomes: it leaves the page's list at once, whether or not the
-      // page is still the run's, so that no read answered before the commit
-      // lists it again (the list is the console's, kept across a navigation).
+      // The server ends a session with the commit that succeeds, and with no
+      // other (one that left a file out is refused, below): it leaves the
+      // page's list at once, whether or not the page is still the run's, so
+      // that no read answered before the commit lists it again (the list is
+      // the console's, kept across a navigation).
       forgetResumable(session.id);
       // A commit already asked for may land after Cancel or a navigation took
       // the page; it is said only on the page it was asked from.
