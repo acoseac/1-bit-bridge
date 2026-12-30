@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"path"
 	"strconv"
@@ -477,7 +478,41 @@ func (s *Server) apiUploadCommit(w http.ResponseWriter, r *http.Request) {
 			s.spawnBackgroundSubtreeScan("post-upload scan", res.Root, dirs)
 		}
 	}
+	if res.Failed > 0 {
+		// The session is kept, and the upload page keeps it for a refusal alone:
+		// any success has it forget the upload, in a tab opened before an update
+		// too.
+		writeError(w, http.StatusConflict, "upload_incomplete", uploadIncompleteMessage(res))
+		return
+	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// uploadIncompleteMessage says how many files of an upload were added to the
+// library and how many could not be, and names the first of those, by its path
+// in the library and with its reason. The upload manager words that reason with
+// no path of this host in it, and logs each file it could not add.
+func uploadIncompleteMessage(res *upload.CommitResult) string {
+	msg := fmt.Sprintf("%d could not be", res.Failed)
+	switch {
+	case res.Committed == 1:
+		msg = "1 file was added to the library. " + msg
+	case res.Committed > 1:
+		msg = fmt.Sprintf("%d files were added to the library. %s", res.Committed, msg)
+	case res.Failed == 1:
+		msg = "1 file could not be added to the library"
+	default:
+		msg = fmt.Sprintf("%d files could not be added to the library", res.Failed)
+	}
+	if res.Failed > 1 {
+		msg += ", the first"
+	}
+	for _, o := range res.Outcomes {
+		if o.Status == "failed" {
+			return fmt.Sprintf("%s: %s (%s).", msg, o.Path, o.Reason)
+		}
+	}
+	return msg + "."
 }
 
 // --- DELETE /api/upload/sessions/{sid} --------------------------------------

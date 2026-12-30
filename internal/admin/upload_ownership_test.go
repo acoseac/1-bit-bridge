@@ -68,9 +68,9 @@ func nextStatement(body string, from int) (string, int) {
 
 // awaitsUnasked lists each statement of body that awaits and is not followed
 // by one of the run's asks (uploadRunAsks). A session the server has removed
-// (a commit's, once answered, or a duplicate's, once deleted) may leave the
-// page's list of interrupted uploads first (forgetResumable), whether or not
-// the run still owns the page: the list is the console's, kept across a
+// (a commit's, once it succeeded, or a duplicate's, once deleted) may leave
+// the page's list of interrupted uploads first (forgetResumable), whether or
+// not the run still owns the page: the list is the console's, kept across a
 // navigation, and forgetting touches nothing of the run's (B797's round 3).
 func awaitsUnasked(body string) []string {
 	var out []string
@@ -392,21 +392,21 @@ func TestTheUploadPageRefusesAnotherUploadWhileARunOwnsIt(t *testing.T) {
 // TestTheListOfInterruptedUploadsTakesNoReadOlderThanThePagesOwnChange: the
 // page changes its list of interrupted uploads itself, at once, where it knows
 // the server's answer has changed before a read could say so (B797's round 3):
-// a stop or a failure puts its session on it, and a commit (whatever its
-// files' outcomes) or Discard it, once answered, takes its session off, a
-// commit whether or not its run still owns the page, as do the delete of a
-// session the pre-flight found already in the library and a session's own read
-// that says it is gone (B1848). Each change advances the list's generation
-// and draws the banner again from the list's first session, the one Discard
-// it takes. A read asked under an older generation, or older than a read taken
-// already, or one that fails, changes nothing; one asked under the current
-// generation replaces the list, and where a stale read finds none asked since
-// the change, it asks one. A stopped session's offsets are what its chunks
-// answered, which the banner says. Before this the page-load read, answered
-// before Stop's session existed and delivered after Stop, took the session
-// off the list, a failed read emptied it, and the same files chosen again
-// started over in a second session; and a read answered before a commit and
-// delivered after it relisted the committed session.
+// a stop or a failure, a commit's refusal among them (B2008), puts its session
+// on it, and a commit that succeeded or Discard it, once answered, takes its
+// session off, a commit whether or not its run still owns the page, as do the
+// delete of a session the pre-flight found already in the library and a
+// session's own read that says it is gone (B1848). Each change advances the
+// list's generation and draws the banner again from the list's first session,
+// the one Discard it takes. A read asked under an older generation, or older
+// than a read taken already, or one that fails, changes nothing; one asked
+// under the current generation replaces the list, and where a stale read finds
+// none asked since the change, it asks one. A stopped session's offsets are
+// what its chunks answered, which the banner says. Before this the page-load
+// read, answered before Stop's session existed and delivered after Stop, took
+// the session off the list, a failed read emptied it, and the same files
+// chosen again started over in a second session; and a read answered before a
+// commit and delivered after it relisted the committed session.
 func TestTheListOfInterruptedUploadsTakesNoReadOlderThanThePagesOwnChange(t *testing.T) {
 	src := readFile(t, "static/app.js")
 	if !strings.Contains(src, "\nconst resumableReads = { generation: 0, asked: 0, askedIn: 0, believed: 0 };\n") {
@@ -467,9 +467,10 @@ func TestTheListOfInterruptedUploadsTakesNoReadOlderThanThePagesOwnChange(t *tes
 		t.Errorf("a session's own record keeps the offsets it was read with, so a stop puts it on the list with what it held then: after a chunk, %q", next)
 	}
 
-	// A commit, once answered, takes its session off the list before anything
-	// else, whether or not its run still owns the page; so does the delete of
-	// a session the pre-flight found already in the library.
+	// A commit that succeeded takes its session off the list before anything
+	// else, whether or not its run still owns the page (one that is refused
+	// throws, and never reaches it); so does the delete of a session the
+	// pre-flight found already in the library.
 	start := uploadJSFunction(t, src, "startUpload")
 	for name, forget := range map[string]string{"startUpload": "forgetResumable(session.id);", "retryUpload": "forgetResumable(sid);"} {
 		body := uploadJSFunction(t, src, name)
@@ -481,7 +482,7 @@ func TestTheListOfInterruptedUploadsTakesNoReadOlderThanThePagesOwnChange(t *tes
 		first, at := nextStatement(body, commit+len("/commit`);"))
 		second, _ := nextStatement(body, at)
 		if first != forget || second != "if (!uploadOwns(run)) return;" {
-			t.Errorf("%s's commit, once answered, does not take its session off the page's list before anything else, the run's ask after it: %q, then %q", name, first, second)
+			t.Errorf("%s's commit, once it succeeded, does not take its session off the page's list before anything else, the run's ask after it: %q, then %q", name, first, second)
 		}
 	}
 	if del := strings.Index(start, "await API.delete(`/api/upload/sessions/${encodeURIComponent(session.id)}`);"); del < 0 {
@@ -538,16 +539,18 @@ type ownershipReq struct {
 
 // ownershipRule acts on the nth request of a kind, counted from 1: it holds
 // it until the script lets it go, takes the root's volume away before it is
-// served, drops its connection, unserved (Drop) or once it was served, its
-// answer lost (Lost), or answers it with Answer and AnswerBody, never serving
-// it; in that order, where a rule names more than one. HoldAnswer, a rule of
-// its own, serves the request as it arrives and holds the answer until the
-// script lets it go: the server's word at that moment, delivered late.
+// served, changes something else on the host by then (Before), drops its
+// connection, unserved (Drop) or once it was served, its answer lost (Lost), or
+// answers it with Answer and AnswerBody, never serving it; in that order, where
+// a rule names more than one. HoldAnswer, a rule of its own, serves the request
+// as it arrives and holds the answer until the script lets it go: the server's
+// word at that moment, delivered late.
 type ownershipRule struct {
 	Kind       string
 	Nth        int
 	Hold       string
 	Away       bool
+	Before     func() error
 	Drop       bool
 	Lost       bool
 	Answer     int
@@ -805,6 +808,9 @@ func (rig *ownershipRig) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if rule.Away {
 		rig.note(rig.vol.away())
+	}
+	if rule.Before != nil {
+		rig.note(rule.Before())
 	}
 	if rule.Lost {
 		rec := httptest.NewRecorder()
@@ -2032,7 +2038,7 @@ func runOwnershipCase(t *testing.T, rig *ownershipRig, script, node, name string
 	faults := rig.faults
 	rig.mu.Unlock()
 	if len(faults) > 0 {
-		t.Fatalf("the volume could not be taken away or put back: %q", faults)
+		t.Fatalf("what a rule changes on the host could not be changed: %q", faults)
 	}
 	if got.Error != "" {
 		t.Fatalf("the page's run stopped at a step: %s\nwhat it showed: %+v\nwhat it took: %v\nrequests: %v", got.Error, got.Shown, got.Took, rig.requests())
@@ -2631,17 +2637,17 @@ func ownershipBanner(size int) string {
 
 // TestALateOrFailedReadOfTheListKeepsWhatThePageChanged: the page changes its
 // list of interrupted uploads itself, at once, where the server's answer has
-// changed: Stop puts its session on it, and a commit or Discard it, once
-// answered, takes its session off (B797's round 3). A read of the list asked
-// before that change, or one that fails, changes nothing: neither takes Stop's
-// session off, so the same files chosen again carry it on in one session, nor
-// lists again a session committed or discarded. A read asked since replaces
-// the list, a session deleted elsewhere going with it. Before this the
-// page-load read, answered before Stop's session existed and delivered after
-// Stop, took the session off the list, a failed read emptied it, and the same
-// files chosen again started over in a second session; and a read answered
-// before a commit and delivered after it listed the committed session again,
-// on the page shown since a navigation too.
+// changed: Stop puts its session on it, and a commit that succeeded or Discard
+// it, once answered, takes its session off (B797's round 3). A read of the
+// list asked before that change, or one that fails, changes nothing: neither
+// takes Stop's session off, so the same files chosen again carry it on in one
+// session, nor lists again a session committed or discarded. A read asked
+// since replaces the list, a session deleted elsewhere going with it. Before
+// this the page-load read, answered before Stop's session existed and
+// delivered after Stop, took the session off the list, a failed read emptied
+// it, and the same files chosen again started over in a second session; and a
+// read answered before a commit and delivered after it listed the committed
+// session again, on the page shown since a navigation too.
 func TestALateOrFailedReadOfTheListKeepsWhatThePageChanged(t *testing.T) {
 	script, node := ownershipScript(t)
 	stopAt := ownershipRule{Kind: "put", Nth: 2, Hold: "put"}
