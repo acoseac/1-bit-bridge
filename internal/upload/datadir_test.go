@@ -368,13 +368,10 @@ func TestAnUploadItsFirstCheckRefusesAsksNothingMore(t *testing.T) {
 		r := newRig(t)
 		doc := finished(t, r)
 		linkOrSkip(t, t.TempDir(), filepath.Join(r.root, "Album"))
-		outside := AssertRootContains(r.root, filepath.Join(r.root, "Album", "01.flac"))
-		if outside == nil {
-			t.Fatal("premise: the destination resolves inside its root")
-		}
+		const outside = "invalid path: it leads outside the library folder"
 		out, _ := r.m.commitOne(doc, doc.ID, doc.Files[0])
-		if out.Status != "failed" || out.Reason != outside.Error() {
-			t.Errorf("the file's outcome = %+v, want failed: %v", out, outside)
+		if out.Status != "failed" || out.Reason != outside {
+			t.Errorf("the file's outcome = %+v, want failed: %s", out, outside)
 		}
 		if r.looks != 0 {
 			t.Errorf("a refused file looked for the data directory %d times", r.looks)

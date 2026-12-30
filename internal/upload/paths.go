@@ -268,7 +268,8 @@ func IsUnderStaging(rel string) bool {
 }
 
 // AssertRootContains is the final containment check, run at commit against the
-// resolved absolute paths.
+// resolved absolute paths. Its error names neither: it is what the person who
+// uploads the file reads.
 //
 // On Windows this is the PRIMARY defense rather than a backstop: the raw
 // traversal scan and path.Clean are both slash-based, so it is filepath.Join —
@@ -277,7 +278,7 @@ func IsUnderStaging(rel string) bool {
 // is what makes the refusal unnecessary to be perfect.
 func AssertRootContains(root, abs string) error {
 	if fsutil.IsUnderAny(abs, []string{root}) == "" {
-		return fmt.Errorf("%w: %q resolves outside the library root", ErrInvalidPath, abs)
+		return fmt.Errorf("%w: it leads outside the library folder", ErrInvalidPath)
 	}
 	return nil
 }
