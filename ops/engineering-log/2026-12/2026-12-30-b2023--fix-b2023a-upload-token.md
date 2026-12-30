@@ -36,33 +36,46 @@ The hazard was a token that opens more than it says, or one that goes on working
   0. It refuses any word left after its flags now, before it reads a config.
 - `--grant` without `--upload-only` is refused, also when it is given empty. Passed over, it would make a whole device's
   token for a script whose variable for the other flag was never set.
+- One call takes one `--grant`. Of two, Go's flag package keeps the last, so `bridge token revoke` would have left the
+  first one's token in place and answered 0. `pair` and `token revoke` refuse a second one, the same word twice included:
+  exit 2 and one line, before a config is read. The same call made again later still answers 0.
 - Serve made the retention's sweeper inside the goroutine that runs it. It makes it before that now, so a test can ask the
   very function that serve goes by for the paired devices' ids.
 
 ### How it was checked
 
 The tests of the command line and of the console were written first and run on code that had the store and not the
-feature: 13 of 14 and 8 of 9 failed, and so did the new cases for `pair` in the tests of stray words. Of the two that
-passed, one asks a helper and the other holds the Devices page to what it was while there is no such token. The cases of
-`TestTokenListShowsBothKinds` that hold `bridge token list` to the letter passed as well.
+feature: all 13 of the command line's and 8 of the console's 9 failed, and so did the new cases for `pair` in the tests of
+stray words. The ninth holds the Devices page to what it was while there is no such token. The cases of
+`TestTokenListShowsBothKinds` that hold `bridge token list` to the letter passed as well. The two tests of a second
+`--grant` ran on code that kept the last one, and failed.
 
-The rest guards something the bridge already did not do, so each was shown red by a break of its own. Each break was made
-alone on a copy built in through `go test -overlay`:
+The rest guards something the bridge already did not do, so each was shown red by a break of its own, and the refusal of
+a second `--grant` was too. Each break was made alone on a copy built in through `go test -overlay`:
 
 | Break | Test |
 |---|---|
 | a check answers from the copy of its first read | `TestEveryCheckReadsTheUploadTokensFile` |
-| a file that does not read is answered from the last good copy | `TestAnUploadTokensFileThatCannotBeReadRefusesEveryToken` |
+| a file that does not read is answered from the last good copy | `TestAnUploadTokensFileThatCannotBeReadRefusesEveryToken`, in each of its cases |
 | a read is skipped while the size and the time agree | `TestEveryCheckReadsTheUploadTokensFile` |
 | a repeat for a grant adds a row | `TestATokenForAGrantThatHasOneReplacesIt` |
 | the lock is taken after the read | `TestTwoWritersOfTheUploadTokensLoseNothing` |
 | the id's prefix is not looked at | `TestAnUploadTokensFileIsJudgedWhole` |
+| a second `--grant` is let through | `TestTokenRevokeTakesOneGrantACall` and `TestPairUploadOnlyTakesOneGrantACall`, and nothing else in `cmd/bridge` |
 | the devices' check takes the tokens of the file beside it too | `TestNoRouteTakesATokenThatCanOnlyAddMusic` |
+| `GET /v1/events` alone takes such a token | `TestNoRouteTakesATokenThatCanOnlyAddMusic`, once the request's own limit ends the stream |
+| the poll of a pairing request compares no secret | `TestNoPairingTakesATokenThatCanOnlyAddMusic` |
 | the checklist, the retention or the updater's gate gets both kinds | `TestWhatReadsTheDevicesHearsOfNoOtherToken` |
 | a snapshot carries the file and a restore puts it back | `TestARestoreBringsBackNoRevokedUploadToken` |
 
+The two tests of the `/v1/` routes ask a server that has the pairing links' codes and the event broker, as serve does.
+Without them, redeem and the pairing events answer 404 before they look at what they are sent.
+
 The Devices page was also rendered by the code before this change and by the new code, with no device and with three: the
 bytes are the same.
+
+One console is built by a test that only CI's `console-lan-routed` job runs, as root. `TestTheBoxsConsoleIsBuilt` builds
+it through the same function without root, so what `admin.New` refuses there shows in every Linux run of the suite.
 
 ### Left open
 

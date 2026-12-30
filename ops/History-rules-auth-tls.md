@@ -201,8 +201,12 @@ last use would be a third writer, so none is kept and the lists show a dash.
 
 *One token for a grant.* The grant is the word of whoever asks for the token. A
 make for a grant that has one replaces it in the same write, so a crash leaves
-the old one or the new one and never two. Revoking the last leaves `[]`: `null`
-would refuse every token from then on.
+the old one or the new one and never two. A call names one grant: of two
+`--grant` Go's flag package keeps the last, and the first one's token would
+stand while the command answers 0, so `bridge pair --upload-only` and
+`bridge token revoke` refuse a second one, the same word twice included
+(`refuseSecondGrant`). Revoking the last token leaves `[]`: `null` would refuse
+every one from then on.
 
 *Nobody's phone.* What counts the paired devices or hands on their ids reads
 `tokens.json` alone: the device count, the updater's gate in serve and in
@@ -224,10 +228,12 @@ and a rotate or an expiry of such a token is a 409 `revoke-only`.
 `TestTwoWritersOfTheUploadTokensLoseNothing`,
 `TestNoUploadTokenIsWrittenWithoutTheLock`,
 `TestATokenForAGrantThatHasOneReplacesIt` and `TestTheTwoKindsOfTokenNeverMix`
-(internal/auth); `TestNoRouteTakesATokenThatCanOnlyAddMusic` (internal/api);
+(internal/auth); `TestNoRouteTakesATokenThatCanOnlyAddMusic` and
+`TestNoPairingTakesATokenThatCanOnlyAddMusic` (internal/api);
 `TestAFileOfUploadTokensThatCannotBeReadHidesNoDevice` and
 `TestTheConsoleNeitherRotatesNorExpiresAnUploadToken` (internal/admin); and
 cmd/bridge's `TestWhatReadsTheDevicesHearsOfNoOtherToken`,
-`TestADamagedFileOfDevicesStopsNoUploadToken` and
+`TestADamagedFileOfDevicesStopsNoUploadToken`,
+`TestTokenRevokeTakesOneGrantACall`, `TestPairUploadOnlyTakesOneGrantACall` and
 `TestARestoreBringsBackNoRevokedUploadToken` pin it. The record is
 `ops/engineering-log/2026-12/2026-12-30-b2023--fix-b2023a-upload-token.md`.
