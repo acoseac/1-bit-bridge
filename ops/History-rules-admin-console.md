@@ -1045,7 +1045,7 @@
   zero, count a root without asking its guard, tell the data directory by its
   name, put the limit's file or a path in an answer, or read, count or hold
   anything while the setting is off.**
-  (`TestWithNoLimitFileNothingIsReadCountedOrHeld`,
+  (`TestWithNoLimitFileNothingIsReadOrCounted`,
   `TestALimitFileThatHoldsNoNumberTakesNoUpload`,
   `TestALimitIsReadAsItsHostWritesIt`,
   `TestALibraryIsFilledToItsLimitAndNotPastIt`,

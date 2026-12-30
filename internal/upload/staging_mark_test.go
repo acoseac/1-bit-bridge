@@ -28,8 +28,8 @@ import (
 const (
 	notTheLibrary = "the library folder is not the one the upload was begun in: the library root reads as a volume that is not mounted, or its .bridge-upload folder was cleared; "
 	refusedWhole  = notTheLibrary + "mount it and finish the upload, or discard the upload and start it again"
-	failedAlone   = notTheLibrary + "upload the file again once it is mounted"
-	guardsAnswer  = "the library folder reads as a volume that is not mounted; upload the file again once it is"
+	failedAlone   = notTheLibrary + "try again once it is mounted"
+	guardsAnswer  = "the library folder reads as a volume that is not mounted; try again once it is"
 )
 
 // guarded has r ask the scanner's own guard, over an index a real scan has just
