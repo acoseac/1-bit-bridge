@@ -3,7 +3,7 @@
 // driven scenario by scenario. Each scenario reports named checks, as
 // bar_harness.mjs's do; player_output_list_test.go runs one scenario a test.
 //
-//   node list_harness.mjs <player module directory URL> <scenario> [app.js boost script]
+//   node list_harness.mjs <player module directory URL> <scenario> [app.js boost script] [app.js controls script] [page file]
 //
 // The model: a session history (entries of a state and a URL; a push drops
 // the entries ahead; go and back dispatch popstate after a turn); the
@@ -55,6 +55,14 @@
 // entry. A script after the boost router, where its Go test hands one over, is
 // app.js's setDisabled and its publication on window, run before boot.js as
 // app.js runs before it on a page.
+// The page file, where a case's Go test hands one over (backlog B1998), is a
+// page the console's own server rendered, read as data: layout.html's inline
+// script, the header and main's children as trees, the sprite's ids, and each
+// rule of the two stylesheets that says whether an element is drawn or clipped,
+// with its @media query. The document is then built from that markup and not by
+// hand, the inline script runs before any module, as on a page load, an
+// element's boxes follow the stylesheets, and the window answers matchMedia by
+// a width the case sets (resize).
 
 import { cpSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -62,7 +70,8 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import vm from "node:vm";
 
-const [, , dirURL, scenarioName, boostScript, controlsScript] = process.argv;
+const [, , dirURL, scenarioName, boostScript, controlsScript, pageFile] = process.argv;
+const PAGE = pageFile ? JSON.parse(readFileSync(pageFile, "utf8")) : null;
 const R = { pass: [], fail: [] };
 const check = (name, cond, detail) => {
   if (cond) R.pass.push(name);
@@ -72,10 +81,10 @@ const realTimeout = globalThis.setTimeout;
 const realClear = globalThis.clearTimeout;
 const turn = () => new Promise((r) => realTimeout(r, 0));
 
-// ---- Selectors, as far as the modules and app.js's boost router ask ----
+// ---- Selectors, as far as the modules, app.js and the stylesheets' readable rules ask ----
 
 function simple(s) {
-  const t = { tag: null, id: null, cls: [], attrs: [] };
+  const t = { tag: null, id: null, cls: [], attrs: [], not: [], root: false };
   let rest = s;
   const tag = /^[a-zA-Z][\w-]*/.exec(rest);
   if (tag) { t.tag = tag[0].toUpperCase(); rest = rest.slice(tag[0].length); }
@@ -84,22 +93,35 @@ function simple(s) {
     if ((m = /^#([\w-]+)/.exec(rest))) t.id = m[1];
     else if ((m = /^\.([\w-]+)/.exec(rest))) t.cls.push(m[1]);
     else if ((m = /^\[([\w-]+)(?:="([^"]*)")?\]/.exec(rest))) t.attrs.push([m[1], m[2]]);
+    else if ((m = /^:not\(([^()]+)\)/.exec(rest))) t.not.push(simple(m[1]));
+    else if ((m = /^:root(?![\w-])/.exec(rest))) t.root = true;
     else throw new Error(`the model reads no selector ${s}`);
     rest = rest.slice(m[0].length);
   }
   return (n) => n instanceof El && (!t.tag || n.tagName === t.tag) && (!t.id || n.attrs.id === t.id) &&
-    t.cls.every((c) => n.classList.contains(c)) && t.attrs.every(([k, v]) => (v === undefined ? k in n.attrs : n.attrs[k] === v));
+    t.cls.every((c) => n.classList.contains(c)) && t.attrs.every(([k, v]) => (v === undefined ? k in n.attrs : n.attrs[k] === v)) &&
+    !t.not.some((x) => x(n)) && (!t.root || n === doc?.documentElement);
 }
 const compiled = new Map();
 function matcher(sel) {
   if (!compiled.has(sel)) {
-    const alts = sel.split(",").map((a) => a.trim().split(/\s+/).map(simple));
-    compiled.set(sel, (n) => alts.some((parts) => {
-      if (!parts[parts.length - 1](n)) return false;
-      let k = parts.length - 2;
-      for (let x = n.parentNode; k >= 0 && x; x = x.parentNode) if (parts[k](x)) k--;
-      return k < 0;
-    }));
+    // Each alternative's compounds, each with whether a ">" stands before it.
+    const alts = sel.split(",").map((a) => {
+      const parts = [];
+      let child = false;
+      for (const w of a.replace(/>/g, " > ").trim().split(/\s+/)) {
+        if (w === ">") child = true;
+        else { parts.push({ is: simple(w), child }); child = false; }
+      }
+      return parts;
+    });
+    const meets = (n, parts, k) => {
+      if (!parts[k].is(n)) return false;
+      if (k === 0) return true;
+      for (let x = n.parentNode; x; x = parts[k].child ? null : x.parentNode) if (meets(x, parts, k - 1)) return true;
+      return false;
+    };
+    compiled.set(sel, (n) => alts.some((parts) => meets(n, parts, parts.length - 1)));
   }
   return compiled.get(sel);
 }
@@ -175,10 +197,13 @@ class El {
   get href() { return this.attrs.href === undefined ? "" : new URL(this.attrs.href, "http://x/").href; }
   set href(v) { this.setAttribute("href", v); }
   get target() { return this.attrs.target || ""; }
+  get title() { return this.attrs.title || ""; }
+  set title(v) { this.attrs.title = String(v); }
   get textContent() { return this.children.length ? this.children.map((c) => c.textContent).join("") : this.own; }
   set textContent(v) { for (const c of [...this.children]) this.removeChild(c); this.own = String(v); }
   setAttribute(k, v) {
     this.attrs[k] = String(v);
+    if (k === "class") this.className = String(v); // an SVG's, which a script names no other way
     if (k.startsWith("data-")) this.dataset[dataKey(k)] = String(v);
   }
   getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
@@ -197,6 +222,7 @@ class El {
     return c;
   }
   append(...cs) { for (const c of cs) this.appendChild(typeof c === "string" ? text(c) : c); }
+  replaceChildren(...cs) { this.textContent = ""; this.append(...cs); }
   insertBefore(c, ref) {
     if (!ref) return this.appendChild(c);
     if (c.parentNode) c.parentNode.removeChild(c);
@@ -265,9 +291,10 @@ class El {
   // The boxes a browser lays the element out in: none while it or an
   // ancestor is hidden or out of the document, or while a case says the
   // stylesheet gives it none (`folded`, a display: none no script here
-  // computes); one otherwise.
+  // computes) or, with a page file, the stylesheets do (undrawn); one
+  // otherwise.
   getClientRects() {
-    for (let x = this; x; x = x.parentNode) if (x.hidden || x.folded || styleHides(x)) return [];
+    for (let x = this; x; x = x.parentNode) if (x.hidden || x.folded || styleHides(x) || undrawn(x)) return [];
     return this.isConnected ? [rectOf(this)] : [];
   }
   setPointerCapture(id) { (this.captures ||= []).push(id); }
@@ -318,6 +345,82 @@ function mk(tag, attrs = {}, ...children) {
   for (const [k, v] of Object.entries(attrs)) { if (k === "class") n.className = v; else n.setAttribute(k, v); }
   n.append(...children);
   return n;
+}
+// grown is an element of the page file, its children with it.
+const grown = (t) => (typeof t === "string" ? t : mk(t.tag, t.attrs, ...t.children.map(grown)));
+
+// ---- The stylesheets and the window's width, with a page file (backlog B1998) ----
+
+// The window as the page's media queries ask of it: a mouse, no touch.
+const media = { width: 1440, height: 900, asked: [] };
+function mediaHolds(query) {
+  return !query || query.split(",").some((part) => {
+    const [, none, conditions] = /^\s*(not all and )?(.*?)\s*$/.exec(part);
+    return !none === conditions.split(" and ").every((c) => {
+      const m = /^\((min|max)-(width|height): ([\d.]+)px\)$/.exec(c);
+      if (m) return m[1] === "min" ? media[m[2]] >= Number(m[3]) : media[m[2]] <= Number(m[3]);
+      if (c === "(orientation: landscape)") return media.width >= media.height;
+      if (c === "(hover: hover)" || c === "(prefers-color-scheme: light)") return true;
+      if (["(hover: none)", "(any-pointer: coarse)", "(prefers-color-scheme: dark)", "(prefers-reduced-motion: reduce)"].includes(c)) return false;
+      throw new Error(`the window answers no condition ${c}`);
+    });
+  });
+}
+// resize gives the window another width and tells each query whose answer it
+// changes, as a browser does.
+async function resize(width) {
+  media.width = width;
+  for (const q of [...media.asked]) {
+    if (q.matches === q.told) continue;
+    q.told = q.matches;
+    for (const fn of [...q.changes]) fn({ matches: q.told, media: q.media });
+  }
+  await settle();
+}
+
+// styled is the value the stylesheets' cascade gives prop on n: of the rules
+// that hold at this width and select it, the heaviest's, the later of equals. A
+// rule whose selector the model does not read (a pseudo-element, :hover, :has())
+// is left out, but one that keys on a folded column has to be read.
+const weightOf = (sel) => {
+  const s = sel.replace(/\[[^\]]*\]|:root(?![\w-])/g, ".x").replace(/:not\(([^()]*)\)/g, " $1");
+  const n = (re) => (s.match(re) || []).length;
+  return n(/#/g) * 1e6 + n(/\./g) * 1e3 + n(/(^|[\s>])[a-zA-Z]/g);
+};
+const STYLE = (PAGE?.rules || []).flatMap((r) => {
+  try { return [{ ...r, selects: matcher(r.sel), weight: weightOf(r.sel) }]; }
+  catch (e) { if (/data-(menu|sections)|fold-btn|(menu|sections)-fold/.test(r.sel)) throw e; return []; }
+});
+function styled(n, prop) {
+  let won = null;
+  for (const r of STYLE) {
+    const value = r.decl[prop];
+    if (value === undefined || !mediaHolds(r.query) || !r.selects(n)) continue;
+    const weight = r.weight + (value.endsWith("!important") ? 1e9 : 0);
+    if (!won || weight >= won.weight) won = { weight, value: value.replace(/\s*!important$/, "") };
+  }
+  return won?.value;
+}
+const undrawn = (n) => styled(n, "display") === "none" || styled(n, "visibility") === "hidden";
+// clippedAway says whether n, or what holds it, is clipped to nothing: still in
+// the accessibility tree, and still in the way of the Tab key.
+function clippedAway(n) {
+  for (let x = n; x; x = x.parentNode) if (styled(x, "clip-path") === "inset(50%)" || (styled(x, "clip") || "").startsWith("rect(0")) return true;
+  return false;
+}
+// contentName is n's accessible name as its content gives it: what is hidden
+// from the accessibility tree or not drawn is left out, what is clipped is not,
+// and an aria-label stands in for the content of the element that carries one.
+// Its title, which a browser falls back on where the content gives nothing, is
+// no part of it.
+function contentName(n) {
+  const said = (x) => {
+    if (x.tagName === "#TEXT") return x.own;
+    if (x.attrs["aria-hidden"] === "true" || x.hidden || undrawn(x)) return "";
+    if (x.attrs["aria-label"]) return x.attrs["aria-label"];
+    return x.children.length ? x.children.map(said).join("") : x.own;
+  };
+  return said(n).replace(/\s+/g, " ").trim();
 }
 
 // ---- Layout: the list's rows in a grid of `cols`, `rowH` tall, from `listTop` ----
@@ -439,6 +542,18 @@ const win = {
   location: loc,
   history,
 };
+// With a page file the window answers media queries, and keeps each one asked,
+// what it last answered and who listens to it.
+if (PAGE) win.matchMedia = (q) => {
+  const list = {
+    media: q, changes: [], get matches() { return mediaHolds(q); },
+    addEventListener(_type, fn) { this.changes.push(fn); },
+    removeEventListener(_type, fn) { this.changes = this.changes.filter((x) => x !== fn); },
+  };
+  list.told = list.matches;
+  media.asked.push(list);
+  return list;
+};
 globalThis.window = win;
 globalThis.location = loc;
 globalThis.history = history;
@@ -450,15 +565,17 @@ globalThis.sessionStorage = {
   removeItem: (k) => { store.delete(k); },
 };
 // Local storage (B1276): a Map of its own, kept across a reload as the session
-// store is; localRefuses.get or .set makes getItem or setItem throw, as a
-// browser that keeps nothing for the page can.
+// store is; localRefuses.get, .set or .remove makes getItem, setItem or
+// removeItem throw, as a browser that keeps nothing for the page can: for every
+// key where it is true, for one where it names it.
 const localStore = new Map();
-const localRefuses = { get: false, set: false };
+const localRefuses = { get: false, set: false, remove: false };
 const refusal = (call) => Object.assign(new Error(`${call} refused`), { name: "SecurityError" });
+const localAsk = (call, k) => { if (localRefuses[call] === true || localRefuses[call] === k) throw refusal(`${call}Item`); };
 globalThis.localStorage = {
-  getItem: (k) => { if (localRefuses.get) throw refusal("getItem"); return localStore.has(k) ? localStore.get(k) : null; },
-  setItem: (k, v) => { if (localRefuses.set) throw refusal("setItem"); localStore.set(k, String(v)); },
-  removeItem: (k) => { localStore.delete(k); },
+  getItem: (k) => { localAsk("get", k); return localStore.has(k) ? localStore.get(k) : null; },
+  setItem: (k, v) => { localAsk("set", k); localStore.set(k, String(v)); },
+  removeItem: (k) => { localAsk("remove", k); localStore.delete(k); },
 };
 const session = { handlers: {}, metadata: undefined, playbackState: "", setActionHandler(a, fn) { this.handlers[a] = fn; }, setPositionState() {} };
 Object.defineProperty(globalThis, "navigator", { value: { mediaSession: session }, configurable: true, writable: true });
@@ -486,18 +603,18 @@ globalThis.IntersectionObserver = class {
   }
 };
 // A ResizeObserver as far as the bar asks one: each observed element's height
-// (offsetHeight) told to its observer at its first look and at each look that
+// (offsetHeight), or a case's box of it, told to its observer at its first look and at each look that
 // finds it changed, grown or shrunk, as a browser tells it at its next
 // rendering step; settle() looks.
 const resizeObservers = new Set();
 globalThis.ResizeObserver = class {
   constructor(cb) { this.cb = cb; this.heights = new Map(); resizeObservers.add(this); }
-  observe(t) { this.heights.set(t, undefined); }
+  observe(t) { this.heights.set(t, undefined); resizeObservers.add(this); }
   disconnect() { this.heights.clear(); resizeObservers.delete(this); }
   check() {
     let told = false;
     for (const [t, last] of this.heights) {
-      const h = t.offsetHeight;
+      const h = t.box ? JSON.stringify(t.box()) : t.offsetHeight;
       if (h === last) continue;
       this.heights.set(t, h);
       this.cb([{ target: t, contentRect: { height: h } }], this);
@@ -676,6 +793,7 @@ function answer(e) {
   if (bridgeNow && p === "/api/output/player/now") return { body: bridgeNow.now, headers: { "X-Bridge-Clock": SNAP } };
   if (bridgeNow && p === "/api/output/player/queue") return { body: bridgeNow.queue };
   if (e.method === "POST" && posts.has(p)) return posts.get(p)(e);
+  if (p === "/api/library/space" && spaceNow) return { body: spaceNow };
   if (p.startsWith("/api/output/player")) return { status: 503, body: { error: "player_not_offered" } };
   return { status: 404, body: { error: "not_found" } };
 }
@@ -686,6 +804,9 @@ let bridgeNow = null;
 const posts = new Map();
 // The rows of Recently deleted, as the bridge lists them now.
 let deletedNow = [];
+// What the bridge says of the library's disk (the sidebar's space meter),
+// where a case sets it.
+let spaceNow = null;
 // manyAlbums, where a case sets it, is how many of its own albums an artist's
 // detail answers (else three) and how many albums the favorites answer (else
 // a 404).
@@ -742,8 +863,11 @@ const listGets = (path) => log.filter((e) => e.path === path && !e.partial);
 
 // ---- The page ----
 
-// shell builds templates/player.html's mount points inside main.
+let sized = () => {}; // a case's, handed the list of sections of each shell a page file gives
+// shell builds templates/player.html's mount points inside main, or, with a
+// page file, the page's own.
 function shell(main) {
+  if (PAGE) { main.append(...PAGE.shell.map(grown)); sized(main.querySelector("#player-sections")); return; }
   const seed = mk("script", { type: "application/json", id: "player-seed" });
   seed.textContent = "{}";
   main.append(seed,
@@ -816,6 +940,7 @@ async function reload(o = {}) {
   holds.clear();
   mutationObservers.length = 0;
   const nowHeld = o.holdNow ? hold("/api/output/player/now") : null;
+  media.asked.length = 0;
   sy = 0;
   pendingScroll = false;
   setURL(here().url);
@@ -832,13 +957,14 @@ async function reload(o = {}) {
 
 // makePage builds the document a player page loads into: the shell's
 // header, main and the player's mount points; an operator page's main holds
-// what operatorPage builds.
+// what operatorPage builds. With a page file the header is the page's own, and
+// its inline script runs once the document is there, before any module.
 function makePage(operator = false) {
   const html = new El("html");
   const body = new El("body");
   html.appendChild(body);
   const main = mk("main");
-  body.append(mk("header", { class: "sidebar" },
+  body.append(PAGE ? grown(PAGE.header) : mk("header", { class: "sidebar" },
     mk("button", { id: "nav-toggle", class: "nav-toggle", type: "button", "aria-controls": "sidebar-drawer", "aria-expanded": "false", "aria-label": "Menu" }),
     mk("nav", { id: "primary-nav" }, mk("a", { href: "/stats", "data-tab": "stats" }, "Stats"), mk("a", { href: "/albums", "data-tab": "player" }, "Browse"))), main);
   if (operator) operatorPage(main);
@@ -860,6 +986,7 @@ function makePage(operator = false) {
   };
   Object.defineProperty(html, "scrollHeight", { get: docHeight });
   globalThis.document = doc;
+  if (PAGE) vm.runInThisContext(PAGE.inline, { filename: "layout-inline.js" });
 }
 
 // The rows of the list on screen, and what the reader sees of them.
@@ -4037,6 +4164,322 @@ S.TestANewCoverHasAnAddressOfItsOwn = async () => {
     await back();
     check(`${list}: and so does the tile`, drawn(tile(1)) === address("two"), drawn(tile(1)));
   }
+};
+
+// ---- The two columns at the left fold to icons (backlog B1998) ----
+//
+// Each case is given a page file, so both columns are the console's own markup
+// under its own stylesheets, and app.js's part in them: the boost router, the
+// `sources` event, the pairing count and the space meter.
+
+const COLUMNS = {
+  menu: { other: "sections", links: "#primary-nav > a", fold: "Show the menu as icons", unfold: "Show the menu with names" },
+  sections: { other: "menu", links: "#player-sections > a", fold: "Show the sections as icons", unfold: "Show the sections with names" },
+};
+const BOTH = Object.keys(COLUMNS);
+const foldButton = (key) => doc.querySelector(`[data-fold="${key}"]`);
+const linksOf = (key) => doc.querySelectorAll(COLUMNS[key].links);
+const isFolded = (key) => doc.documentElement.getAttribute(`data-${key}`) === "icons";
+const drawn = (n) => !!n && n.getClientRects().length === 1;
+// press clicks a column's button on its glyph, where a mouse lands.
+async function press(key) {
+  foldButton(key)?.querySelector("svg").fire("click", { detail: 1 });
+  await settle();
+}
+// says is what a column's button says a press does, by its accessible name and
+// by its title, once where the two agree.
+const says = (key) => [...new Set(["aria-label", "title"].map((a) => foldButton(key)?.getAttribute(a)))];
+// stands is whether a column is folded as said, its button named for it.
+const stands = (key, folded) => isFolded(key) === folded && same(says(key), [COLUMNS[key][folded ? "unfold" : "fold"]]);
+// wordOf is the word beside a link's icon, a server's its name; ownTitle the
+// title the bridge itself gives a server's link.
+const wordOf = (a) => (a.querySelector("span") || a).textContent;
+const ownTitle = (a) => (a.dataset.sourceId ? `${wordOf(a)} — ${a.querySelector(".source-online") ? "Online" : "Offline"}` : "");
+// titled is whether each link of a column has the title it should: its word
+// while only its icon is on the screen, none otherwise, a server its own always.
+const titled = (key, iconsAlone) => linksOf(key).length > 7 && linksOf(key).every((a) => a.title === (ownTitle(a) || (iconsAlone ? wordOf(a) : "")));
+const titles = (key) => linksOf(key).map((a) => [wordOf(a), a.title]);
+
+S.TestTheInlineScriptFoldsEachColumnOnlyForItsStoredChoice = async () => {
+  const [theme, menu, sections] = ["bridge-theme", "bridge-menu", "bridge-sections"];
+  const load = (kept, refused = false) => {
+    localStore.clear();
+    for (const [k, v] of Object.entries(kept)) localStore.set(k, v);
+    localRefuses.get = refused;
+    makePage();
+    localRefuses.get = false;
+    return ["data-theme", "data-menu", "data-sections"].map((a) => doc.documentElement.getAttribute(a));
+  };
+  const reads = (what, kept, want, refused) => { const got = load(kept, refused); check(what, same(got, want), got); };
+  reads("with nothing kept both columns are wide", {}, [null, null, null]);
+  reads("the menu's choice folds the menu alone", { [menu]: "icons" }, [null, "icons", null]);
+  reads("the Browse column's folds that column alone", { [sections]: "icons" }, [null, null, "icons"]);
+  const all = { [theme]: "light", [menu]: "icons", [sections]: "icons" };
+  reads("both fold, beside a theme", all, ["light", "icons", "icons"]);
+  const others = ["", "wide", "names", "ICONS", "icons ", "true", "1"].filter((v) => !same(load({ [menu]: v, [sections]: v }), [null, null, null]));
+  check("any other value kept reads as wide", others.length === 0, others);
+  reads("a theme that cannot be read leaves both columns their choice", all, [null, "icons", "icons"], theme);
+  reads("the menu's choice refused leaves the Browse column and the theme theirs", all, ["light", null, "icons"], menu);
+  reads("the Browse column's refused leaves the menu and the theme theirs", all, ["light", "icons", null], sections);
+  reads("storage that refuses every read leaves both wide", all, [null, null, null], true);
+  const kept = globalThis.localStorage;
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, get() { throw refusal("localStorage"); } });
+  reads("and so does a browser that refuses the storage whole", all, [null, null, null]);
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, writable: true, value: kept });
+};
+
+S.TestAPressFoldsAColumnAndAnotherUnfoldsIt = async () => {
+  await rig("/albums");
+  await readerAt(40, -20);
+  for (const key of BOTH) {
+    const { other } = COLUMNS[key];
+    const b = foldButton(key);
+    check(`${key}: the column has a button of its own, drawn, that says what a press does`,
+      b?.tagName === "BUTTON" && b.attrs.type === "button" && drawn(b) && stands(key, false) && !b.hasAttribute("aria-expanded"), [b?.attrs, says(key)]);
+    b?.focus();
+    const page = () => [doc.activeElement === b, win.scrollY, codeScrolls.length, log.length, H.pushes, H.replaces];
+    const before = page();
+    await press(key);
+    check(`${key}: a press folds it, keeps that and renames the button`, stands(key, true) && localStore.get(`bridge-${key}`) === "icons", [says(key), [...localStore]]);
+    check(`${key}: the other column stays wide`, !!b && stands(other, false) && !localStore.has(`bridge-${other}`), [says(other), [...localStore]]);
+    check(`${key}: the focus stays on the button, the page where it was, nothing asked for`, before[0] && same(page(), before), [before, page()]);
+    await press(key);
+    check(`${key}: another press unfolds it, keeps nothing and names the button as before`, !!b && stands(key, false) && localStore.size === 0, [says(key), [...localStore]]);
+    check(`${key}: and leaves the focus and the page alone too`, before[0] && same(page(), before), [before, page()]);
+  }
+};
+
+S.TestAColumnFoldsWhereTheChoiceCannotBeKept = async () => {
+  localRefuses.get = localRefuses.set = localRefuses.remove = true;
+  await rig("/albums").catch((e) => check("the page boots", false, String(e)));
+  for (const key of BOTH) {
+    await press(key);
+    check(`${key}: a press folds it though the choice cannot be kept`, stands(key, true) && titled(key, true), [says(key), titles(key)]);
+    await press(key);
+    check(`${key}: and another unfolds it`, !!foldButton(key) && stands(key, false) && titled(key, false), [says(key), titles(key)]);
+  }
+  check("nothing was kept", localStore.size === 0, [...localStore]);
+};
+S.TestAColumnFoldsWhereTheBrowserGivesNoStorage = () => {
+  for (const s of ["sessionStorage", "localStorage"]) Object.defineProperty(globalThis, s, { configurable: true, get() { throw refusal(s); } });
+  return S.TestAColumnFoldsWhereTheChoiceCannotBeKept();
+};
+
+S.TestAFoldedColumnIsFoldedAgainOnTheNextLoad = async () => {
+  await rig("/albums");
+  for (const key of BOTH) await press(key);
+  makePage();
+  check("the next page is folded in both columns before any module has run", BOTH.every(isFolded), doc.documentElement.attrs);
+  await reload();
+  for (const key of BOTH) check(`${key}: loaded again, its button and its links' titles are a folded column's`, stands(key, true) && titled(key, true), [says(key), titles(key)]);
+  for (const key of BOTH) await press(key);
+  await reload();
+  check("unfolded, the load after that is wide", BOTH.every((key) => foldButton(key) && stands(key, false) && titled(key, false)), BOTH.map(says));
+};
+
+S.TestEverySectionHasAnIconTheSpriteHolds = async () => {
+  await rig("/albums");
+  const links = linksOf("sections");
+  const want = [["Albums", "/albums"], ["Artists", "/artists"], ["Favorites", "/favorites"], ["Playlists", "/playlists"],
+    ["Smart Mixes", "/mixes"], ["Composers", "/composers"], ["Genres", "/genres"], ["Folders", "/folders"]];
+  check("the column's eight sections are what they were, in their order", same(links.map((a) => [a.textContent, a.attrs["data-base"]]), want), links.map((a) => a.textContent));
+  const uses = links.map((a) => a.querySelectorAll("use").map((u) => u.attrs.href));
+  check("each has its own glyph, Folders the Roots entry's", same(uses, ["albums", "artists", "favorites", "playlists", "mixes", "composers", "genres", "roots"].map((g) => [`#i-${g}`])), uses);
+  check("the sprite holds every one", uses.flat().length === want.length && uses.flat().every((h) => PAGE.sprite.includes(h.slice(1))), [uses, PAGE.sprite]);
+  const icons = () => new Set(links.map((a) => drawn(a.querySelector("svg"))));
+  check("wide, none is drawn", same([...icons()], [false]), [...icons()]);
+  await press("sections");
+  check("folded, every one is", isFolded("sections") && same([...icons()], [true]), [...icons()]);
+  await resize(768);
+  check("and up to 768px, where the sections are a strip of words, none", isFolded("sections") && same([...icons()], [false]), [...icons()]);
+  const own = BOTH.map((key) => foldButton(key)?.querySelectorAll("use").map((u) => u.attrs.href));
+  check("both buttons have one glyph, the same, and the sprite holds it", own[0]?.length === 1 && same(own[0], own[1]) && PAGE.sprite.includes(own[0][0].slice(1)), own);
+};
+
+S.TestAFoldedLinkKeepsItsAccessibleName = async () => {
+  await rig("/albums");
+  updatePairingBadge([{ status: "pending" }, { status: "pending" }, { status: "approved" }]);
+  const links = BOTH.flatMap(linksOf);
+  const wide = links.map(contentName);
+  check("wide, the names hold the pairing count and each server's status", ["Browse", "Devices 2 pending", "Chord 2go , Online", "Attic , Offline", "Smart Mixes"].every((n) => wide.includes(n)), wide);
+  for (const key of BOTH) await press(key);
+  const now = links.map(contentName);
+  check("folded, every link's name is the one it had", BOTH.every(isFolded) && same(now, wide), now);
+  check("and none is a label's in place of its content", links.length === 22 && !links.some((a) => a.hasAttribute("aria-label") || a.querySelector("[aria-label]")), links.map((a) => a.attrs));
+  const words = links.map((a) => a.querySelector("span"));
+  check("each word is clipped and still has its box", words.every((w) => drawn(w) && clippedAway(w)), words.map((w) => [w?.textContent, drawn(w), !!w && clippedAway(w)]));
+  const seen = [...links.map((a) => a.querySelector("svg")), doc.querySelector(".pairing-badge-count"), ...doc.querySelectorAll(".nav-source-dot")];
+  check("each icon, the pairing count and each server's dot are drawn whole", seen.length === 25 && seen.every((n) => drawn(n) && !clippedAway(n)), seen.map((n) => [n?.parentNode.textContent, drawn(n)]));
+};
+
+// theStripsTabStops folds both columns over a space meter with something to
+// reclaim and says what the Tab key stops at in each, and that what `leftOut`
+// names, which it stopped at or a reader read, has no box there.
+async function theStripsTabStops(leftOut) {
+  spaceNow = { probed: true, configured: true, totalBytes: 4e12, freeBytes: 1e12, minFreeBytes: 0, reclaimableBytes: 3e9 };
+  await rig("/albums");
+  await refreshSpaceMeter();
+  const boxes = () => leftOut.map((sel) => [sel, drawn(doc.querySelector(sel))]);
+  check("wide, each of them is drawn", boxes().every(([, on]) => on), boxes());
+  for (const key of BOTH) await press(key);
+  for (const [key, column] of [["menu", "header"], ["sections", ".player-nav"]]) {
+    const stops = doc.querySelector(column).querySelectorAll("a, button").filter((n) => (n.tagName === "BUTTON" || n.hasAttribute("href")) && !n.disabled && drawn(n));
+    const want = [foldButton(key), ...linksOf(key)];
+    check(`${key}: folded, the Tab key stops at its button and its links alone`, isFolded(key) && stops.length === want.length && stops.every((n, i) => n === want[i]), stops.map(contentName));
+    check(`${key}: and at nothing that is only clipped`, isFolded(key) && !stops.some(clippedAway), stops.filter(clippedAway).map(contentName));
+  }
+  check("folded, none of them has a box", boxes().every(([, on]) => !on), boxes());
+  const [fill, words] = ["space-meter-fill", "space-meter-text"].map((id) => doc.getElementById(id));
+  check("the space meter keeps its bar and clips its words", drawn(fill) && !clippedAway(fill) && drawn(words) && clippedAway(words), [drawn(fill), drawn(words), clippedAway(words)]);
+  check("with no line on the home network the menu holds no mark for one", !doc.getElementById("console-lan-line") && !doc.querySelector(".lan-mark"));
+}
+S["TestNothingThatTakesTheFocusIsOnlyClipped/Loopback"] = () => theStripsTabStops([".nav-group-action", ".theme-toggle", ".space-meter-reclaim", ".build-line"]);
+S["TestNothingThatTakesTheFocusIsOnlyClipped/Public"] = () => theStripsTabStops([".nav-group-action", ".theme-toggle", ".logout-btn", ".space-meter-reclaim", ".build-line"]);
+
+// The mark a folded menu keeps for its line on the home network, which begins
+// as said and lies 900px down a menu 720px tall that scrolls as one.
+for (const [state, begins] of [["Listening", "Open on your home network"], ["Waiting", "Not open on your home network yet"], ["AfterRollback", "Bridge 0.2.3 and earlier"]]) {
+  S[`TestTheFoldedMenuKeepsAMarkForItsLineOnTheHomeNetwork/${state}`] = async () => {
+    await rig("/albums");
+    const [menu, line, mark] = ["header", "#console-lan-line", ".lan-mark"].map((sel) => doc.querySelector(sel));
+    const named = () => drawn(mark) && same([contentName(mark), mark.title], Array(2).fill("About your home network: show the menu"));
+    check("with the menu wide the line is drawn and its mark is not", drawn(line) && line.textContent.startsWith(begins) && !!mark && !drawn(mark), line?.textContent);
+    await press("menu");
+    check("folded, the mark is, a button named in words, its glyph in the sprite",
+      !drawn(line) && named() && mark.tagName === "BUTTON" && PAGE.sprite.includes(mark.querySelector("use")?.attrs.href.slice(1)), mark?.attrs);
+    await resize(1023);
+    const inDrawer = drawn(mark);
+    await resize(1023.5);
+    check("where the menu is a drawer, at 1023px, it is not drawn, and at 1023.5px it is", !inDrawer && named(), [inDrawer, mark?.attrs]);
+    let at = 0, asked = null;
+    const tall = line.textContent.length / 2, writes = codeScrolls.length;
+    Object.defineProperty(menu, "scrollTop", { get: () => at, set: (y) => { at = Math.max(0, Math.min(y, 210 + tall)); } });
+    menu.box = () => ({ ...zero, bottom: 720, height: 720 });
+    line.box = () => (isFolded("menu") ? zero : { ...zero, top: 900 - at, bottom: 900 - at + tall, height: tall });
+    line.focus = (o) => { asked = o; El.prototype.focus.call(line); };
+    mark?.querySelector("svg").fire("click");
+    await settle();
+    check("a press unfolds the menu and puts the focus on the line, which the Tab key passes, scrolling nothing by that",
+      stands("menu", false) && doc.activeElement === line && line.attrs.tabindex === "-1" && !!asked?.preventScroll, [says("menu"), focusOf(), line.attrs, asked]);
+    const { top, bottom } = line.box();
+    check("the line shows, from its first words where it is the longer, by the menu's scroll alone", top < bottom && top >= 0 && (bottom <= 720 || top < 24) && codeScrolls.length === writes, [top, bottom]);
+  };
+}
+
+S.TestAFoldedColumnsLinksCarryTheirWordsAsTitles = async () => {
+  await rig("/albums");
+  check("wide, no link has a title but a media server its own", BOTH.every((key) => titled(key, false)), BOTH.map(titles));
+  for (const key of BOTH) await press(key);
+  for (const key of BOTH) check(`${key}: folded, each link has its word as a title, a media server its own`, isFolded(key) && titled(key, true), titles(key));
+  // As the window goes narrow and wide again: at each width, whether each
+  // column is one there and so shows its icons alone.
+  for (const [width, menu, sections] of [[1023.5, true, true], [1023, false, true], [769, false, true], [768, false, false], [390, false, false], [769, false, true], [1023, false, true], [1024, true, true]]) {
+    await resize(width);
+    check(`at ${width}px the titles and the buttons are those of what is on the screen`,
+      [["menu", menu], ["sections", sections]].every(([key, on]) => titled(key, on) && drawn(foldButton(key)) === on), BOTH.map((key) => [drawn(foldButton(key)), titles(key)]));
+    check(`and at ${width}px the choice stays`, BOTH.every((key) => stands(key, true) && localStore.get(`bridge-${key}`) === "icons"), [BOTH.map(says), [...localStore]]);
+  }
+  for (const key of BOTH) await press(key);
+  check("unfolded, no link has a title but a media server its own", BOTH.every((key) => foldButton(key) && !isFolded(key) && titled(key, false)), BOTH.map(titles));
+};
+
+S.TestAMediaServerThatGoesOfflineInTheFoldedMenu = async () => {
+  await rig("/albums");
+  const [chord, attic] = linksOf("menu").filter((a) => a.dataset.sourceId);
+  const reads = (a) => [contentName(a), a.querySelector(".nav-source-status").className, a.title, drawn(a.querySelector(".nav-source-dot"))];
+  const online = ["Chord 2go , Online", "nav-source-status source-online", "Chord 2go — Online", true];
+  const offline = ["Chord 2go , Offline", "nav-source-status source-offline", "Chord 2go — Offline", true];
+  const away = ["Attic , Offline", "nav-source-status source-offline", "Attic — Offline", true];
+  check("online to begin with", same(reads(chord), online), reads(chord));
+  await press("menu");
+  applySources({ servers: [{ sourceId: chord.dataset.sourceId, online: false }] });
+  check("folded, its name, its status and its title say it is offline", isFolded("menu") && same(reads(chord), offline), reads(chord));
+  check("and the rest of the column is as it was", isFolded("menu") && same(reads(attic), away) && titled("menu", true), [reads(attic), titles("menu")]);
+  await press("menu");
+  check("unfolded, they still do, and its title is its own", !!foldButton("menu") && stands("menu", false) && same(reads(chord), offline) && titled("menu", false), [reads(chord), titles("menu")]);
+  await press("menu");
+  applySources({ servers: [{ sourceId: chord.dataset.sourceId, online: true }] });
+  check("folded again, they say it is back", isFolded("menu") && same(reads(chord), online) && titled("menu", true), [reads(chord), titles("menu")]);
+};
+
+S.TestTheBrowseColumnAfterAPageSwap = async () => {
+  localStore.set("bridge-sections", "icons");
+  await rig("/stats", { operator: true });
+  const entry = (word) => linksOf("menu").find((a) => wordOf(a) === word);
+  for (const time of ["first", "second"]) {
+    await navigate(entry("Browse"));
+    check(`the ${time} swap brings a folded Browse column, its button and its links' titles right`, location.pathname === "/" && loads.length === 0 && stands("sections", true) && titled("sections", true),
+      [location.pathname, loads, says("sections"), titles("sections")]);
+    await press("sections");
+    check(`the ${time} one's button unfolds it`, stands("sections", false) && titled("sections", false), [says("sections"), titles("sections")]);
+    await press("sections");
+    check("and folds it again", stands("sections", true) && titled("sections", true), [says("sections"), titles("sections")]);
+    await navigate(entry("Stats"));
+  }
+  const heard = ["not all and (max-width: 1023px)", "(min-width: 769px)"].map((q) => media.asked.filter((x) => x.media === q).reduce((n, x) => n + x.changes.length, 0));
+  check("each column's width has one listener, whatever was swapped", same(heard, [1, 1]), heard);
+};
+
+// In a window 430px tall each list of sections a page brings has, from the
+// moment it comes, the sizes player.css gives it: as tall as what stands over
+// it and the play bar, by the root's height for that, leave it, and none, its
+// place lost, while Now Playing hides it.
+S.TestTheCurrentSectionStaysInsideTheListInALowWindow = async () => {
+  layout.innerHeight = 430;
+  sized = (nav) => {
+    let at = 0;
+    const step = () => (isFolded("sections") ? 46 : 35);
+    const tall = () => (styleHides(nav.parentNode) ? (at = 0) : Math.max(0, 291 - parseFloat(doc.documentElement.style["--np-bar-h"] ?? 68)));
+    const end = () => (tall() ? Math.max(0, nav.children.length * step() - 2 - tall()) : 0);
+    const box = (y, height) => ({ ...zero, top: y, bottom: y + height, height, width: step() });
+    Object.defineProperties(nav, {
+      clientHeight: { get: tall }, scrollHeight: { get: () => tall() + end() },
+      scrollTop: { get: () => (at = Math.max(0, Math.min(at, end()))), set: (y) => { at = y; } },
+    });
+    nav.box = () => box(131, tall());
+    const add = nav.appendChild;
+    nav.appendChild = (a) => {
+      a.box = () => box(131 + nav.children.indexOf(a) * step() - nav.scrollTop, step() - 2);
+      a.scrollIntoView = () => check("no section's link is scrolled into view, which scrolls the window too", false);
+      return add.call(nav, a);
+    };
+  };
+  const list = () => doc.getElementById("player-sections");
+  const shows = () => { const a = list().querySelector('[aria-current="page"]').box(), b = list().box(); return a.top >= b.top && a.bottom <= b.bottom; };
+  const barAt = async (h) => { layout.barH = h; await settle(); };
+  const after = async (what, does) => { await does(); check(`${what}: the whole of its link is inside the list`, shows(), [list().scrollTop, list().clientHeight]); };
+  lib.levels.set("", { folders: [], tracks: [] });
+  await after("Folders, the last section, loaded", () => bridgePlaying("/folders"));
+  scrollTo(300);
+  await advance(500);
+  await navigate(linksOf("menu").find((a) => wordOf(a) === "Stats"));
+  const writes = codeScrolls.length;
+  await after("swapped in again", back);
+  check("the swap wrote the window's scroll once, the route's return to the reader's place", same(codeScrolls.slice(writes), [["scrollTo", 300]]), codeScrolls.slice(writes));
+  const watched = [...resizeObservers].flatMap((o) => [...o.heights.keys()]).filter((t) => t.attrs.id === "player-sections");
+  check("one observer watches one list, the new one", watched.length === 1 && watched[0] === list(), watched.length);
+  await after("Back from Now Playing", async () => { await navigate(opener()); await back(); });
+  await after("More opened", () => barAt(200));
+  await after("folded", () => press("sections"));
+  await barAt(112);
+  await after("Playlists, above what the list showed", () => navigate(linksOf("sections")[3]));
+  list().scrollTop = 100;
+  await barAt(200);
+  win.dispatchEvent({ type: "player:rerender" });
+  await settle();
+  check("a list the reader scrolled stays there while the section shows, More opened and the page drawn again", list().scrollTop === 100 && shows(), list().scrollTop);
+  // Playlists is the page's; the keyboard's focus is on Folders, at the list's other end.
+  const held = linksOf("sections").at(-1);
+  const holds = () => { const a = held.box(), b = list().box(); return doc.activeElement === held && a.top >= b.top && a.bottom <= b.bottom; };
+  held.focus();
+  list().scrollTop = 1000;
+  check("the focused section's link begins inside the list", holds(), list().scrollTop);
+  win.dispatchEvent({ type: "player:rerender" });
+  await settle();
+  check("the page drawn again leaves the focused section's link in the list", holds(), list().scrollTop);
+  await barAt(230);
+  check("and so does a list grown shorter", holds(), list().scrollTop);
+  await after("Albums, opened while the focus was on Folders", () => navigate(linksOf("sections")[0]));
 };
 
 const name = scenarioName;

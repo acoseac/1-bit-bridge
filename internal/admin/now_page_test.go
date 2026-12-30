@@ -246,19 +246,22 @@ func TestNowLaysTheBarOutInTheContentWell(t *testing.T) {
 // the shell's sidebar, hold under the complement of app.css's one query that
 // drops it, (max-width: 1023px): under (min-width: 1024px) a window zoomed to
 // 1023.5px matched neither, and the bar stood under the sidebar still drawn.
+// app.css names the shell's width in that query and in that same complement,
+// which holds what is the sidebar's alone, the menu folded to its icons
+// (B1998), and in no other.
 func TestWhatStandsBesideTheSidebarFlipsWithTheShell(t *testing.T) {
 	const shell, beside = "(max-width: 1023px)", "not all and (max-width: 1023px)"
 	heads := 0
 	for _, m := range regexp.MustCompile(`@media([^{]*)\{`).FindAllStringSubmatch(cssCommentRe.ReplaceAllString(readFile(t, "static/app.css"), ""), -1) {
-		if q := strings.TrimSpace(m[1]); strings.Contains(q, "1023px") || strings.Contains(q, "1024px") {
+		switch q := strings.TrimSpace(m[1]); {
+		case q == shell:
 			heads++
-			if q != shell {
-				t.Errorf("app.css has the @media head %q beside %q: what stands beside the sidebar cannot follow both", q, shell)
-			}
+		case q != beside && (strings.Contains(q, "1023px") || strings.Contains(q, "1024px")):
+			t.Errorf("app.css has the @media head %q, neither %q nor its complement %q: what stands beside the sidebar cannot follow it", q, shell, beside)
 		}
 	}
 	if heads == 0 {
-		t.Fatalf("app.css has no @media head naming 1023px or 1024px: the shell's breakpoint has moved")
+		t.Fatalf("app.css has no @media head %q: the shell's breakpoint has moved", shell)
 	}
 	var readers []string
 	for _, r := range stylesheetRules(t, "static/player.css") {

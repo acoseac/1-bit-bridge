@@ -13,9 +13,17 @@
     (or unset) leaves the attribute off, letting the prefers-color-scheme media
     query govern — which also tracks live OS light/dark changes with no JS.
     Mirrors applyTheme() in app.js. NOTE: a future strict CSP (script-src
-    'self') would block this inline script; none is set on admin responses. */ -}}
+    'self') would block this inline script; none is set on admin responses.
+
+    The two columns at the left the same way (B1998): data-menu and
+    data-sections fold the menu and the player's Browse column to their icons,
+    so a folded one is never painted wide first. Only the stored value "icons"
+    folds, any other reads as wide, and each read has a try of its own, so one
+    that fails takes no other choice with it. foldColumn() in player/boot.js
+    keeps both. */ -}}
 <script>
-(function(){try{var t=localStorage.getItem("bridge-theme");if(t==="light"||t==="dark"){document.documentElement.setAttribute("data-theme",t);}}catch(e){}})();
+(function(){try{var t=localStorage.getItem("bridge-theme");if(t==="light"||t==="dark"){document.documentElement.setAttribute("data-theme",t);}}catch(e){}
+["menu","sections"].forEach(function(c){try{if(localStorage.getItem("bridge-"+c)==="icons"){document.documentElement.setAttribute("data-"+c,"icons");}}catch(e){}});})();
 </script>
 <link rel="stylesheet" href="/static/app.css?v={{.ServerVersion}}">
 {{- /* The player stylesheet, loaded on every page because the
@@ -55,6 +63,19 @@
     <g id="i-diagnostics"><path d="M12 3.25 19.5 6.5v5.1c0 4.35-3 7.85-7.5 9.15-4.5-1.3-7.5-4.8-7.5-9.15V6.5z"/><path d="m9.25 12 2 2 3.5-3.75"/></g>
     <g id="i-settings"><path d="M4 7.5h8.5M17 7.5h3M4 16.5h3M11.5 16.5h8.5"/><circle cx="14.75" cy="7.5" r="2.25"/><circle cx="9.25" cy="16.5" r="2.25"/></g>
     <g id="i-output"><rect x="5.75" y="3" width="12.5" height="18" rx="2.25"/><circle cx="12" cy="14.25" r="3.25"/><circle cx="12" cy="7.5" r="1.1"/></g>
+    {{- /* The Browse column's sections (B1998), shown while it is folded to
+        its icons; Folders takes i-roots (SECTION_ICONS in player/boot.js). Then
+        the glyph of the button that folds a column, one for both states and
+        both columns: a panel with its left column. */ -}}
+    <g id="i-albums"><rect x="3.75" y="3.75" width="16.5" height="16.5" rx="2.25"/><circle cx="12" cy="12" r="4.25"/><circle cx="12" cy="12" r=".9"/></g>
+    <g id="i-artists"><circle cx="12" cy="8.25" r="3.75"/><path d="M4.75 20c.6-3.9 3.5-6 7.25-6s6.65 2.1 7.25 6"/></g>
+    <g id="i-favorites"><path d="M12 19.5S4.25 15 4.25 9.4A4.15 4.15 0 0 1 12 7.2a4.15 4.15 0 0 1 7.75 2.2C19.75 15 12 19.5 12 19.5Z"/></g>
+    <g id="i-playlists"><path d="M4 6.5h11M4 11h11M4 15.5h6"/><circle cx="15.5" cy="17.75" r="2.25"/><path d="M17.75 17.75V10.5l2.75 1"/></g>
+    <g id="i-mixes"><path d="M11 4.5l1.7 4.8 4.8 1.7-4.8 1.7L11 17.5l-1.7-4.8L4.5 11l4.8-1.7z"/><path d="M18.25 15.5v4M16.25 17.5h4"/></g>
+    <g id="i-composers"><path d="M4.5 19.5l1-4L16 5a2.1 2.1 0 0 1 3 3L8.5 18.5z"/><path d="M14.25 6.75l3 3"/></g>
+    <g id="i-genres"><path d="M4.25 5.75v5.6c0 .5.2 1 .55 1.35l6.9 6.9a1.9 1.9 0 0 0 2.7 0l5.2-5.2a1.9 1.9 0 0 0 0-2.7l-6.9-6.9A1.9 1.9 0 0 0 11.35 4.25h-5.6a1.5 1.5 0 0 0-1.5 1.5Z"/><circle cx="8.5" cy="8.5" r="1.1"/></g>
+    <g id="i-panel"><rect x="3.5" y="4.75" width="17" height="14.5" rx="2.25"/><path d="M9.5 4.75v14.5"/></g>
+    <g id="i-warning"><path d="M12 4.25 20.75 19.5H3.25z"/><path d="M12 10v4.25M12 16.75v.01"/></g>
 
     {{- /* Transport glyphs for the now-playing bar. The bar is parented to
         body on EVERY page, operator pages included, so its icons belong in
@@ -126,6 +147,15 @@
           by class, and #conn-status stays on the foot's copy. */ -}}
       <span class="conn-badge conn-badge-bar" data-state="connecting" aria-live="polite">Connecting…</span>
     </div>
+    {{- /* Folds the menu to its icons and back (B1998), from 1024px, where the
+        button after it is not drawn. Its name says what a press does, so
+        nameColumn() in player/boot.js renames it, and its title with it. */ -}}
+    <button class="fold-btn menu-fold" type="button" data-fold="menu" aria-label="Show the menu as icons" title="Show the menu as icons">
+      <svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-panel"/></svg></button>
+    {{- /* In place of the home network's line at the menu's foot, which the
+        folded menu has no room for: a press shows it (B1998). */ -}}
+    {{if .ConsoleLANLine}}<button class="fold-btn lan-mark" type="button" aria-label="About your home network: show the menu" title="About your home network: show the menu">
+      <svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-warning"/></svg></button>{{end}}
     <button id="nav-toggle" class="nav-toggle" type="button"
             aria-controls="sidebar-drawer" aria-expanded="false" aria-label="Menu">
       <span class="nav-toggle-bars" aria-hidden="true"></span>
@@ -149,7 +179,7 @@
       the top bar. */ -}}
   <div class="sidebar-drawer" id="sidebar-drawer">
   <nav id="primary-nav" aria-label="Primary">
-    <p class="nav-group">Library</p>
+    <p class="nav-group"><span>Library</span></p>
     {{- /* Browse owns every player route EXCEPT the ones with a rail entry
         of their own — .PlayerNav names those. Without the second clause,
         Browse and Smart mixes would both light on /mixes, because every
@@ -207,7 +237,7 @@
         TestPrimaryNavHighlightsEveryEntry). A row that never lights when
         you are on its own target would read as broken; a heading action
         does not. */ -}}
-    <p class="nav-group nav-group-row">UPnP<a class="nav-group-action" href="/upnp">Manage</a></p>
+    <p class="nav-group nav-group-row"><span>UPnP</span><a class="nav-group-action" href="/upnp">Manage</a></p>
     {{range .UPnPSources}}
     <a href="/albums?source={{.ID}}" data-source-id="{{.ID}}"{{if .Current}} aria-current="page"{{end}}
        title="{{.Name}} &mdash; {{.Label}}">
@@ -223,7 +253,7 @@
     {{end}}
     {{end}}
 
-    <p class="nav-group">Server</p>
+    <p class="nav-group"><span>Server</span></p>
     <a href="/devices" data-tab="devices"{{if eq .ActiveTab "devices"}} aria-current="page"{{end}}>
       <svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-devices"/></svg><span>Devices</span>
       {{- /* Pending-pairing count rides the Devices entry instead of the
@@ -263,7 +293,7 @@
     {{if not .IsPublic}}<a href="/output" data-tab="output"{{if eq .ActiveTab "output"}} aria-current="page"{{end}}>
       <svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-output"/></svg><span>Player</span></a>{{end}}
 
-    <p class="nav-group">System</p>
+    <p class="nav-group"><span>System</span></p>
     <a href="/diagnostics" data-tab="diagnostics"{{if eq .ActiveTab "diagnostics"}} aria-current="page"{{end}}>
       <svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-diagnostics"/></svg><span>Diagnostics</span></a>
     <a href="/settings" data-tab="settings"{{if eq .ActiveTab "settings"}} aria-current="page"{{end}}>
@@ -299,7 +329,7 @@
     <p class="build-line">bridge {{.ServerVersion}} · protocol v{{.ProtocolVersion}}</p>
     {{- /* Where the console answers (backlog B989): from the home-network
         socket's state at this page load, never the config as it reads now. */ -}}
-    {{if .ConsoleLANLine}}<p class="console-lan-line" id="console-lan-line">{{.ConsoleLANLine}}</p>{{end}}
+    {{if .ConsoleLANLine}}<p class="console-lan-line" id="console-lan-line" tabindex="-1">{{.ConsoleLANLine}}</p>{{end}}
   </div>
   </div>{{- /* .sidebar-drawer */}}
 </header>

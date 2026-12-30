@@ -79,6 +79,15 @@ func TestTheThirdStepRereadsAnEditedDefinitionBeforeTheRestart(t *testing.T) {
 	}
 }
 
+// TestTheFourthStepOpensAMenuShownAsIcons: a menu folded to icons does not draw
+// the line step 4 sends the reader to.
+func TestTheFourthStepOpensAMenuShownAsIcons(t *testing.T) {
+	const step = "open the menu if it is collapsed or shown as icons (its button is at the top), find the line \"bridge … · protocol v…\""
+	if text := consolelan.TurnOff(); !strings.Contains(text, step) {
+		t.Errorf("TurnOff's step 4 does not say %q: %q", step, text)
+	}
+}
+
 // TestTheMenuLineByState: for a socket that listens or waits, Line gives its
 // words, where the address came from, TurnOff and RollbackWords, in that
 // order, whatever the file held at the start; no source's words for a source

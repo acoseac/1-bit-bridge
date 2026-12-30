@@ -14,7 +14,7 @@
 import * as audio from "./audio.js";
 import { createOutput, installOutput, currentOutput, listen } from "./output.js";
 import { mount as mountBar, syncNow } from "./nowplaying.js";
-import { el, clear, announce } from "./ui.js";
+import { el, clear, announce, spriteIcon } from "./ui.js";
 import { wireVariantRefresh, clearVariantRefresh } from "./variants.js";
 import { clearTrackMarks } from "./trackmarks.js";
 import { abortReads } from "./api.js";
@@ -36,6 +36,28 @@ const SECTIONS = [
   ["genres", "Genres", "/genres"],
   ["folders", "Folders", "/folders"],
 ];
+
+// Each section's icon in the sprite's nav set, drawn while the Browse column
+// is folded (B1998). A table of its own: a row of SECTIONS has three elements,
+// which the crumbs' and the scope's guards read.
+const SECTION_ICONS = {
+  albums: "albums", artists: "artists", favorites: "favorites", playlists: "playlists",
+  mixes: "mixes", composers: "composers", genres: "genres", folders: "roots",
+};
+
+// The two columns at the left, which each fold to their icons (B1998): where
+// each is a column and not the phone's drawer or strip, by its stylesheet's own
+// query; its links; and what its button says a press does.
+const COLUMNS = {
+  menu: {
+    shown: "not all and (max-width: 1023px)", links: "#primary-nav > a",
+    fold: "Show the menu as icons", unfold: "Show the menu with names",
+  },
+  sections: {
+    shown: "(min-width: 769px)", links: "#player-sections > a",
+    fold: "Show the sections as icons", unfold: "Show the sections with names",
+  },
+};
 
 let seed = {};
 let generation = 0;
@@ -60,8 +82,9 @@ function boot() {
   // page and back to the library. isPlayerPath lets the router recognise
   // which paths are ours without duplicating the route table. savePlace lets
   // it write the outgoing page's place before a swap takes a click this
-  // module's listener did not hear first (CON025).
-  window.__player = { isPlayerPath, mountShell, route, savePlace };
+  // module's listener did not hear first (CON025). nameColumn is for its
+  // `sources` event, which rewrites the menu's links (B1998).
+  window.__player = { isPlayerPath, mountShell, route, savePlace, nameColumn };
 
   if (document.getElementById("player-root")) mountShell();
 }
@@ -70,9 +93,12 @@ function boot() {
 // browser's fetch, session storage and clocks, and audio.js's halves of the
 // switch between the two outputs.
 function browserOutputEnv() {
+  // Read apart: a browser that refuses storage throws here. output.js tries each use.
+  let storage = null;
+  try { storage = sessionStorage; } catch { /* nothing is kept */ }
   return {
     fetch: (url, init) => fetch(url, init),
-    storage: sessionStorage,
+    storage,
     random: (b) => crypto.getRandomValues(b),
     now: () => Date.now(),
     perf: () => performance.now(),
@@ -117,6 +143,7 @@ function wireGlobal() {
   });
   window.addEventListener("player:rerender", () => route());
   wireVariantRefresh();
+  wireColumns();
 }
 
 
@@ -178,12 +205,88 @@ function renderSections() {
     // discover the feature from inside the player at all, while the
     // shell sidebar went on listing it two inches away.
     nav.appendChild(el("a", {
-      class: "player-section", text: label,
+      class: "player-section",
       // data-base is the UNSCOPED href. applySectionScope rewrites the
       // live href from it on every route, so the scope can be added and
       // removed without the base ever being lost to a previous rewrite.
       attrs: { href, "data-base": href, "data-route": "", "data-section": key },
-    }));
+    }, spriteIcon(SECTION_ICONS[key], "player-section-ico", "i-"), el("span", { text: label })));
+  }
+  // The links are new, and after a boosted swap the button is too.
+  nameColumn("sections");
+  sectionsBox?.disconnect();
+  sectionsBox?.observe(nav);
+}
+
+// ---- The two columns at the left (B1998) ----
+//
+// A column folded to its icons is an attribute of the root, data-menu or
+// data-sections, "icons"; without it the column is wide. app.css folds the
+// menu by it and player.css the Browse column. The choice is this browser's,
+// kept under bridge-menu or bridge-sections, and layout.html's inline script
+// sets it on the next load before the first paint.
+
+const isFolded = (key) => document.documentElement.getAttribute(`data-${key}`) === "icons";
+
+// columnQuery is the media query a column is a column under, live.
+const columnQuery = (key) => window.matchMedia?.(COLUMNS[key].shown);
+
+// wireColumns registers what changes a column: a press of its button, whichever
+// page brought that, and its width, whose listener takes the titles away and
+// gives them back as the window is resized. Once, from wireGlobal: registered
+// again at each swap, one press would fold a column and unfold it.
+function wireColumns() {
+  document.addEventListener("click", (e) => {
+    const key = e.target.closest("[data-fold]")?.dataset.fold;
+    if (key) foldColumn(key);
+    if (e.target.closest(".lan-mark")) showLANLine();
+  });
+  for (const key of Object.keys(COLUMNS)) {
+    columnQuery(key)?.addEventListener?.("change", () => nameColumn(key));
+    nameColumn(key);
+  }
+}
+
+// foldColumn folds a wide column to its icons and a folded one back. It leaves
+// the focus on the button and the page where it is.
+function foldColumn(key) {
+  const root = document.documentElement;
+  const icons = !isFolded(key);
+  if (icons) root.setAttribute(`data-${key}`, "icons");
+  else root.removeAttribute(`data-${key}`);
+  try {
+    if (icons) localStorage.setItem(`bridge-${key}`, "icons");
+    else localStorage.removeItem(`bridge-${key}`);
+  } catch { /* storage that refuses: the choice lasts until the next load */ }
+  nameColumn(key);
+}
+
+// showLANLine answers the mark a folded menu has for its line on the home
+// network: it unfolds the menu, scrolls it alone to the line's first words, and
+// puts the focus there.
+function showLANLine() {
+  foldColumn("menu");
+  const line = document.getElementById("console-lan-line");
+  const menu = line.closest("header");
+  menu.scrollTop += line.getBoundingClientRect().top - menu.getBoundingClientRect().top - 8;
+  line.focus({ preventScroll: true });
+}
+
+// nameColumn is the one place a column's button and its links' titles are set:
+// the button says what its next press does, and while the column shows its
+// icons alone each link has its word as a title. A link with a title of its own
+// (a media server's, which says whether it is reachable) keeps it, and only the
+// ones given here are taken back. It is called again wherever the links or the
+// button may be new: after renderSections, after a `sources` event.
+function nameColumn(key) {
+  const { fold, unfold, links } = COLUMNS[key];
+  const button = document.querySelector(`[data-fold="${key}"]`);
+  for (const name of ["aria-label", "title"]) button?.setAttribute(name, isFolded(key) ? unfold : fold);
+  const icons = isFolded(key) && columnQuery(key)?.matches;
+  for (const a of document.querySelectorAll(links)) {
+    const word = a.querySelector("span")?.textContent ?? "";
+    if (icons && !a.title) a.title = word;
+    else if (!icons && a.title === word) a.removeAttribute("title");
   }
 }
 
@@ -577,8 +680,8 @@ function splitPath(pathname) {
  * the part worth pinning, and it is testable without a browser.
  */
 export function sectionScrollLeft({ navLeft, navWidth, scrollLeft, maxScroll, itemLeft, itemWidth }) {
-  // Not scrollable: the desktop rail is a vertical column, where every
-  // entry is visible and there is nothing to correct.
+  // Not scrollable this way: every entry is in view and there is nothing
+  // to correct.
   if (!(maxScroll > 0)) return null;
   const itemStart = itemLeft - navLeft;
   if (itemStart >= 0 && itemStart + itemWidth <= navWidth) return null;
@@ -591,14 +694,15 @@ export function sectionScrollLeft({ navLeft, navWidth, scrollLeft, maxScroll, it
   return Math.round(Math.max(0, Math.min(scrollLeft + itemStart - margin, maxScroll)));
 }
 
-/** Apply sectionScrollLeft to the live strip. */
-function revealActiveSection() {
+/** Apply sectionScrollLeft to the live strip, and to the column along its height:
+ *  for the page's section or, while the page `stays`, for the one the focus is on. */
+function revealActiveSection(stays) {
   const nav = document.getElementById("player-sections");
   // aria-current, not the .active class: that attribute is the SEMANTIC
   // marker for "you are here", so this keeps working for any future row
   // in the rail that is not a .player-section — and route() already sets
   // the two together, so it is not a second thing to remember.
-  const active = nav?.querySelector('[aria-current="page"]');
+  const active = stays && nav?.contains(document.activeElement) ? document.activeElement : nav?.querySelector('[aria-current="page"]');
   if (!active) return;
   const navBox = nav.getBoundingClientRect();
   const itemBox = active.getBoundingClientRect();
@@ -608,7 +712,18 @@ function revealActiveSection() {
     itemLeft: itemBox.left, itemWidth: itemBox.width,
   });
   if (next !== null) nav.scrollLeft = next;
+  const down = sectionScrollLeft({
+    navLeft: navBox.top, navWidth: nav.clientHeight,
+    scrollLeft: nav.scrollTop, maxScroll: nav.scrollHeight - nav.clientHeight,
+    itemLeft: itemBox.top, itemWidth: itemBox.height,
+  });
+  if (down !== null) nav.scrollTop = down;
 }
+
+// The list's size changes after route() has looked: the bar's height comes
+// later, and More, a fold or the window changes it (B1998). One observer, which
+// renderSections moves to each new list.
+const sectionsBox = typeof ResizeObserver === "function" ? new ResizeObserver(() => revealActiveSection(true)) : null;
 
 // The sections a source scope actually narrows.
 //
@@ -791,7 +906,7 @@ function route() {
   // Revealed once the view is named, on the strip shown: Now Playing's view
   // hides it (player.css), so measured before this, leaving /now after a
   // reload left a late section off a phone's strip (CON025).
-  revealActiveSection();
+  revealActiveSection(redraw && same);
 
   titleEl.textContent = title;
   document.title = `${title} — ${seed.libraryName || "Library"}`;
