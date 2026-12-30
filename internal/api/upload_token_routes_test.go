@@ -33,7 +33,7 @@ func uploadTokenServer(t *testing.T) (srv *Server, device, upload string) {
 	if device, _, err = store.Mint("Kitchen iPhone"); err != nil {
 		t.Fatal(err)
 	}
-	if upload, _, err = auth.NewUploadStore(filepath.Join(dir, "upload-tokens.json")).Make("home-pc", "Home PC"); err != nil {
+	if upload, _, err = auth.NewUploadStore(filepath.Join(dir, "upload-tokens.json")).Make("library-a", "Attic server"); err != nil {
 		t.Fatal(err)
 	}
 	cfg := &config.Config{LibraryRoots: []string{lib}, ListenAddress: ":7788", LibraryName: "Test"}

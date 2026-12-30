@@ -95,7 +95,7 @@ func TestServeStartsOverUploadTokensItCannotRead(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	_, tok, err := auth.NewUploadStore(file).Make("home-pc", "Home PC")
+	_, tok, err := auth.NewUploadStore(file).Make("library-a", "Attic server")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +146,7 @@ func TestARunningServeForgetsATokenTheCommandLineRevoked(t *testing.T) {
 			if tc.devices != "" {
 				writeTokenFile(t, s.install.tokens, tc.devices)
 			}
-			id, raw := s.install.pairUpload(t, "home-pc", "Home PC")
+			id, raw := s.install.pairUpload(t, "library-a", "Attic server")
 
 			if tok, err := s.uploads.Check(raw); err != nil || tok.ID != id {
 				t.Fatalf("serve's store answers (%q, %v) for the token just made, want it", tok.ID, err)
@@ -197,7 +197,7 @@ func TestWhatReadsTheDevicesHearsOfNoOtherToken(t *testing.T) {
 				mint, _, _ := s.mintLink(t)
 				devices = append(devices, mint.ID)
 			}
-			id, _ := s.install.pairUpload(t, "home-pc", "Home PC")
+			id, _ := s.install.pairUpload(t, "library-a", "Attic server")
 			if got := s.listed(t); !slices.Equal(got, append(slices.Clone(devices), id)) {
 				t.Fatalf("the console lists %v, so this fixture has no such token", got)
 			}

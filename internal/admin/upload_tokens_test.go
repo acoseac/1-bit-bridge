@@ -52,7 +52,7 @@ func newUploadConsole(t *testing.T) uploadConsole {
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, upload, err := srv.deps.UploadTokens.Make("home-pc", "Home PC")
+	raw, upload, err := srv.deps.UploadTokens.Make("library-a", "Attic server")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +126,7 @@ func TestTheDevicesPageListsATokenThatCanOnlyAddMusic(t *testing.T) {
 	if !ok {
 		t.Fatalf("the page has no row for %s", c.upload.ID)
 	}
-	for _, want := range []string{"Home PC", addsMusicWords, `data-label="Last used">—</td>`, "<em>never</em>", "revoke-token"} {
+	for _, want := range []string{"Attic server", addsMusicWords, `data-label="Last used">—</td>`, "<em>never</em>", "revoke-token"} {
 		if !strings.Contains(row, want) {
 			t.Errorf("the row does not say %q: %s", want, row)
 		}
@@ -174,7 +174,7 @@ func TestTheDevicesPageWithoutSuchATokenIsWhatItWas(t *testing.T) {
 	if strings.Contains(before, noDevicesRow) {
 		t.Error("the page says that no device is paired beside one")
 	}
-	_, tok, err := srv.deps.UploadTokens.Make("home-pc", "Home PC")
+	_, tok, err := srv.deps.UploadTokens.Make("library-a", "Attic server")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +191,7 @@ func TestTheDevicesPageWithoutSuchATokenIsWhatItWas(t *testing.T) {
 func TestATokenThatCanOnlyAddMusicIsNoDevice(t *testing.T) {
 	srv, _, _ := newTestServer(t)
 	h := srv.Handler()
-	_, tok, err := srv.deps.UploadTokens.Make("home-pc", "Home PC")
+	_, tok, err := srv.deps.UploadTokens.Make("library-a", "Attic server")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -291,7 +291,7 @@ func TestTheTokenListMarksTheTokensThatCanOnlyAddMusic(t *testing.T) {
 			t.Errorf("row %d has the keys %v, want %v", i, got, want)
 		}
 	}
-	if rows[1]["uploadOnly"] != true || rows[1]["name"] != "Home PC" {
+	if rows[1]["uploadOnly"] != true || rows[1]["name"] != "Attic server" {
 		t.Errorf("the row is %v", rows[1])
 	}
 }
@@ -486,7 +486,7 @@ const gone = [];
 const rowWith = (dataset, cell) => ({ dataset, querySelector: () => ({ textContent: cell }), remove: () => gone.push(dataset.id) });
 const rows = [
   rowWith({ id: "5a1e", name: "Kitchen iPhone" }, "Kitchen iPhone app 2.1"),
-  rowWith({ id: "up_5a1e", name: "Home PC", uploadOnly: "" }, "Home PC Can add music, nothing else"),
+  rowWith({ id: "up_5a1e", name: "Attic server", uploadOnly: "" }, "Attic server Can add music, nothing else"),
 ];
 const buttons = rows.map((tr) => el({ closest: () => tr }));
 document.querySelectorAll = (sel) => (sel === ".revoke-token" ? buttons : []);
@@ -497,7 +497,7 @@ for (const b of buttons) b.fire("click");
 await settle();
 check("the questions", asked, [
   "Revoke Kitchen iPhone app 2.1? It'll disconnect immediately.",
-  "Revoke Home PC? This token can add music to the library, and it stops working immediately.",
+  "Revoke Attic server? This token can add music to the library, and it stops working immediately.",
 ]);
 check("what a no sends", sent, []);
 
