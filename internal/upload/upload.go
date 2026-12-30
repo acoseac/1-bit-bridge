@@ -1162,9 +1162,9 @@ func (m *Manager) commitOne(doc sessionDoc, sid string, fd fileDoc) (CommitOutco
 
 // settled is the outcome of a file that is not to be brought in, or whose staged
 // file cannot be, and empty where it is to be. commitOne asks it under both its
-// locks, before it writes anything, and once it has read st, the file's record:
-// that lies beside the staged file, so a staging disk that went away has the file
-// incomplete there, and never gone here.
+// locks, before it writes anything, and once it has read st, the file's record.
+// That lies beside the staged file, so a staging disk that went away has no
+// record either, and its file is incomplete, never landed.
 //
 // No record says that a file landed under an earlier commit of its session. Its
 // staged file does, which leaves the session's folder only once the file is in
@@ -1176,7 +1176,7 @@ func (m *Manager) commitOne(doc sessionDoc, sid string, fd fileDoc) (CommitOutco
 // that landed and was deleted since, or was given another size where the session
 // overwrites, by a tag editor say, reads as lost and is sent again.
 func (m *Manager) settled(doc sessionDoc, fd fileDoc, st fileState, part, dest string) (status, reason string) {
-	_, err := os.Stat(part)
+	info, err := os.Stat(part)
 	gone := errors.Is(err, fs.ErrNotExist)
 	if !doc.Overwrite || gone {
 		landed := false
@@ -1189,6 +1189,12 @@ func (m *Manager) settled(doc sessionDoc, fd fileDoc, st fileState, part, dest s
 		case presence == fsutil.DestPresent && !doc.Overwrite:
 			return "skipped", "a file already exists at this path"
 		case landed:
+			// The record is read again: st was there before the staged file was
+			// looked for, and a staging disk that went away between the two has
+			// neither now. Its return finds the upload as it was.
+			if now, err := doc.readState(fd.ID); err != nil || !fileRecordedComplete(now.Offset, fd.Size, now.SHA256) {
+				return "failed", "incomplete"
+			}
 			return "skipped", "it is in the library already"
 		case presence == fsutil.DestUnreadable:
 			// A failed check is not "nothing there". os.Rename replaces, so
@@ -1197,8 +1203,13 @@ func (m *Manager) settled(doc sessionDoc, fd fileDoc, st fileState, part, dest s
 			return "failed", unreadable
 		}
 	}
-	if gone {
+	switch {
+	case gone:
 		err = m.startOver(doc, fd, st, dest, errPartGone)
+	case err == nil && info.Size() != fd.Size:
+		// A rename would bring it in as it is. Its bytes are compared where
+		// they are copied (copyIn), and only there.
+		err = m.startOver(doc, fd, st, dest, errPartChanged)
 	}
 	if err != nil {
 		return "failed", pathless(err)

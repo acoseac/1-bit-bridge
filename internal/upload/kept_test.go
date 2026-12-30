@@ -1,6 +1,7 @@
 package upload
 
 import (
+	"bytes"
 	"cmp"
 	"errors"
 	"fmt"
@@ -150,7 +151,7 @@ func TestAFileThatCannotBeAddedKeepsTheUpload(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			eachWay(t, func(t *testing.T, w way) {
 				if tc.copies && !w.elsewhere {
-					return
+					t.Skip("nothing is copied there")
 				}
 				r := w.rig(t)
 				root, song, other := r.roots[0], pattern(1, 5000), pattern(2, 3000)
@@ -237,7 +238,7 @@ func TestAFileWhoseUploadedCopyIsGoneIsSentAgain(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			eachWay(t, func(t *testing.T, w way) {
 				if old != nil && !w.overwrite {
-					return // that is skipped, whatever is staged
+					t.Skip("that is skipped, whatever is staged")
 				}
 				r := w.rig(t)
 				root, song, next := r.roots[0], pattern(1, 5000), pattern(2, 3000)
@@ -298,7 +299,7 @@ func TestAnUploadedCopyThatCannotBeReadIsNotGone(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			eachWay(t, func(t *testing.T, w way) {
 				if tc.opens && !w.elsewhere {
-					return
+					t.Skip("no commit opens it there")
 				}
 				r := w.rig(t)
 				root, song, next := r.roots[0], pattern(1, 5000), pattern(2, 3000)
@@ -446,6 +447,70 @@ func TestAStagingDiskThatGoesLetsNothingPassForLanded(t *testing.T) {
 	wantLines(t, "the commit then", reportOf(r.Commit(s.ID)), []string{"committed Album/01.flac", "committed Album/02.flac"})
 	wantFile(t, first, one)
 	wantFile(t, second, two)
+}
+
+// TestAStagingDiskThatGoesBeforeItsFileIsLookedForIsNoLanding: the same disk goes
+// away once the record of a file is read and before its staged file is looked
+// for. The file it replaces is as long as the new one, and is not taken for it.
+func TestAStagingDiskThatGoesBeforeItsFileIsLookedForIsNoLanding(t *testing.T) {
+	r := way{elsewhere: true, overwrite: true}.rig(t)
+	song, old := pattern(1, 5000), pattern(2, 5000)
+	dest := filepath.Join(r.roots[0], "Album", "01.flac")
+	putFile(t, dest, old)
+	s := r.staged(t, CreateOptions{Overwrite: true}, upFile{"Album/01.flac", song})
+	doc, err := r.findSession(s.ID)
+	must(t, err)
+	fd := doc.Files[0]
+	st, err := doc.readState(fd.ID)
+	must(t, err)
+	ask := func() string {
+		status, reason := r.settled(doc, fd, st, doc.path(fd.ID+PartSuffix), dest)
+		return status + ": " + reason
+	}
+
+	aside := filepath.Join(t.TempDir(), "disk")
+	must(t, os.Rename(r.staging, aside))
+	if got := ask(); got != "failed: incomplete" {
+		t.Errorf("with the disk away the file is %q, want it failed as incomplete", got)
+	}
+	must(t, os.Rename(aside, r.staging))
+	wantLines(t, "the commit once it is back", reportOf(r.Commit(s.ID)), []string{"committed Album/01.flac"})
+	wantFile(t, dest, song)
+}
+
+// TestAnUploadedCopyOfAnotherLengthIsNotBroughtIn: a staged file is cut short, or
+// grew, after it was sent. Where the commit renames it nothing reads its bytes, so
+// its length is what tells. The file fails, starts over, and what it is to replace
+// stands until it was sent again.
+func TestAnUploadedCopyOfAnotherLengthIsNotBroughtIn(t *testing.T) {
+	song, old := pattern(1, 5000), []byte("the file that was here")
+	for name, now := range map[string][]byte{"shorter": song[:4999], "longer": append(bytes.Clone(song), 0), "empty": {}} {
+		t.Run(name, func(t *testing.T) {
+			eachWay(t, func(t *testing.T, w way) {
+				r := w.rig(t)
+				root := r.roots[0]
+				dest := filepath.Join(root, "Album", "01.flac")
+				if w.overwrite {
+					putFile(t, dest, old)
+				}
+				s := r.staged(t, CreateOptions{Overwrite: w.overwrite}, upFile{"Album/01.flac", song})
+				fid := fileID(t, s, "Album/01.flac")
+				putFile(t, r.partPath(root, s.ID, fid), now)
+
+				wantLines(t, "the commit", reportOf(r.Commit(s.ID)), []string{"failed Album/01.flac: " + copyChanged})
+				if w.overwrite {
+					wantFile(t, dest, old)
+				} else if _, err := os.Lstat(dest); !errors.Is(err, fs.ErrNotExist) {
+					t.Errorf("something is in the file's place before it was sent again (%v)", err)
+				}
+				wantLines(t, "the upload after it", sentOf(r.kept(t, s.ID)), []string{"Album/01.flac 0/5000"})
+
+				writeAll(t, r.Manager, s.ID, fid, song, 2000)
+				wantLines(t, "the commit once it was", reportOf(r.Commit(s.ID)), []string{"committed Album/01.flac"})
+				wantFile(t, dest, song)
+			})
+		})
+	}
 }
 
 // TestAFileThatStartsOverMakesItsUploadNoYounger: the sweep ages an upload by
