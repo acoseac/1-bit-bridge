@@ -677,7 +677,8 @@ type Deps struct {
 	// internal/manifest, so manifest cannot import it back, and
 	// internal/admin deliberately does not import transcode either (the
 	// ArtistImageMBIDs / UpscaleSoxFLAC precedent). Nil skips the
-	// headroom check that guards a VACUUM against filling the volume.
+	// headroom check that guards a VACUUM against filling the volume,
+	// and the floor under the covers made ahead (coversWanted).
 	DBFreeBytes func(path string) (int64, error)
 
 	// SmartMixRun / BackupRun expose the smart-mix regenerator's and
@@ -1928,6 +1929,14 @@ type Server struct {
 	// these rarely coalesce; what it prevents is a reload landing
 	// mid-derive and decoding the same image a second time.
 	thumbSF singleflight.Group
+
+	// ensureThumb is manifest.EnsureThumb, but in a test that holds a copy
+	// or has one fail.
+	ensureThumb func(src, dst string, targetPx int) (wrote bool, err error)
+
+	// covers makes the album covers' copies ahead of their first look; see
+	// covers_ahead.go.
+	covers coversState
 }
 
 // pages maps the URL-friendly page name to its template filename.
@@ -1984,7 +1993,11 @@ func New(deps Deps) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("admin: parse login.html: %w", err)
 	}
-	return &Server{deps: deps, pageTmpls: tmpls, loginTmpl: loginTmpl}, nil
+	srv := &Server{deps: deps, pageTmpls: tmpls, loginTmpl: loginTmpl}
+	srv.warmAsk = make(chan struct{}, 1)
+	srv.ensureThumb = manifest.EnsureThumb
+	srv.covers = coversState{ask: make(chan struct{}, 1), now: time.Now, rest: restFor}
+	return srv, nil
 }
 
 // Handler returns the root http.Handler for the admin console. Exposed

@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/acoseac/1-bit-bridge/internal/atomicwrite"
 )
 
 // writeArtFixture drops an encoded image at path and returns it.
@@ -28,8 +30,8 @@ func TestEnsureThumbDerivesSmallerTier(t *testing.T) {
 	srcBytes := writeArtFixture(t, src, 1200, 1200, 90)
 	dst := filepath.Join(dir, ThumbsDirName, "local-abc-250.jpg")
 
-	if err := EnsureThumb(src, dst, 250); err != nil {
-		t.Fatalf("EnsureThumb: %v", err)
+	if wrote, err := EnsureThumb(src, dst, 250); err != nil || !wrote {
+		t.Fatalf("EnsureThumb = %v, %v; want it to say it wrote the thumb", wrote, err)
 	}
 	out, err := os.ReadFile(dst)
 	if err != nil {
@@ -63,9 +65,9 @@ func TestEnsureThumbNeverUpscales(t *testing.T) {
 	writeArtFixture(t, src, 200, 200, 85)
 	dst := filepath.Join(dir, ThumbsDirName, "small-500.jpg")
 
-	err := EnsureThumb(src, dst, 500)
-	if !ErrThumbNotNeeded(err) {
-		t.Fatalf("EnsureThumb err = %v, want errThumbNotNeeded", err)
+	wrote, err := EnsureThumb(src, dst, 500)
+	if wrote || !ErrThumbNotNeeded(err) {
+		t.Fatalf("EnsureThumb = %v, %v; want nothing written and errThumbNotNeeded", wrote, err)
 	}
 	if _, statErr := os.Stat(dst); !errors.Is(statErr, os.ErrNotExist) {
 		t.Errorf("a thumb was written for an already-small source; stat err = %v", statErr)
@@ -85,7 +87,7 @@ func TestEnsureThumbRederivesWhenSourceIsNewer(t *testing.T) {
 	writeArtFixture(t, src, 1000, 1000, 90)
 	dst := filepath.Join(dir, ThumbsDirName, "artist-x-250.jpg")
 
-	if err := EnsureThumb(src, dst, 250); err != nil {
+	if _, err := EnsureThumb(src, dst, 250); err != nil {
 		t.Fatalf("first derive: %v", err)
 	}
 	first, err := os.ReadFile(dst)
@@ -109,8 +111,8 @@ func TestEnsureThumbRederivesWhenSourceIsNewer(t *testing.T) {
 	if err := os.Chtimes(dst, now, now); err != nil {
 		t.Fatalf("chtimes sentinel: %v", err)
 	}
-	if err := EnsureThumb(src, dst, 250); err != nil {
-		t.Fatalf("second derive: %v", err)
+	if wrote, err := EnsureThumb(src, dst, 250); err != nil || wrote {
+		t.Fatalf("second derive = %v, %v; want a fresh thumb found and nothing written", wrote, err)
 	}
 	got, err := os.ReadFile(dst)
 	if err != nil {
@@ -134,8 +136,8 @@ func TestEnsureThumbRederivesWhenSourceIsNewer(t *testing.T) {
 	if err := os.Chtimes(src, future, future); err != nil {
 		t.Fatalf("chtimes: %v", err)
 	}
-	if err := EnsureThumb(src, dst, 250); err != nil {
-		t.Fatalf("re-derive: %v", err)
+	if wrote, err := EnsureThumb(src, dst, 250); err != nil || !wrote {
+		t.Fatalf("re-derive = %v, %v; want it to say it wrote the thumb again", wrote, err)
 	}
 	second, err := os.ReadFile(dst)
 	if err != nil {
@@ -148,6 +150,64 @@ func TestEnsureThumbRederivesWhenSourceIsNewer(t *testing.T) {
 	w, h, _ := decodeDims(t, second)
 	if w != 250 || h != 166 {
 		t.Errorf("re-derived dims = %dx%d, want 250x166 (longest side capped)", w, h)
+	}
+	if wrote, err := EnsureThumb(src, dst, 250); err != nil || wrote {
+		t.Errorf("a source from the future = %v, %v; want its thumb found, not made at every call", wrote, err)
+	}
+}
+
+// TestAPictureReplacedDuringItsCopyIsCopiedAgain: the new picture takes the
+// old one's place once that was read, and the old one's copy, written after it,
+// is the younger file: left there it would pass for fresh for good. The times
+// are set by hand, since two writes can share one tick of the clock.
+func TestAPictureReplacedDuringItsCopyIsCopiedAgain(t *testing.T) {
+	old, next := encodeTestImage(t, 1000, 1000, 90), encodeTestImage(t, 900, 600, 70)
+	asLong := append(bytes.Clone(next), make([]byte, len(old)-len(next))...)
+	read := time.Now().Add(-time.Minute)
+	put := func(src string, picture []byte, at time.Time) error {
+		return errors.Join(os.WriteFile(src, picture, 0o600), os.Chtimes(src, at, at))
+	}
+	for name, replace := range map[string]func(src string) error{
+		"as long": func(src string) error { return put(src, asLong, read.Add(30*time.Second)) },
+		"as old":  func(src string) error { return put(src, next, read) },
+		"gone":    os.Remove,
+	} {
+		src := filepath.Join(t.TempDir(), "artist-x.jpg")
+		dst := src + "-250"
+		if err := put(src, old, read); err != nil {
+			t.Fatal(err)
+		}
+		prev := atomicwrite.SetRenameFuncForTest(func(from, to string) error {
+			if to != dst {
+				return os.Rename(from, to)
+			}
+			return errors.Join(replace(src), os.Rename(from, to))
+		})
+		wrote, err := EnsureThumb(src, dst, 250)
+		atomicwrite.SetRenameFuncForTest(prev)
+		_, left := os.Stat(dst)
+		if wrote || !errors.Is(err, errThumbSourceReplaced) || !errors.Is(left, os.ErrNotExist) {
+			t.Errorf("%s: wrote %v, error %v, the old picture's copy: %v; want it gone and the error to say why", name, wrote, err, left)
+		}
+		if name == "gone" {
+			continue
+		}
+		for _, want := range []bool{true, false} {
+			if wrote, err := EnsureThumb(src, dst, 250); err != nil || wrote != want {
+				t.Errorf("%s: the next call wrote a copy: %v, %v; want %v", name, wrote, err, want)
+			}
+		}
+		copied, err := os.ReadFile(dst)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if w, h, _ := decodeDims(t, copied); w != 250 || h != 166 {
+			t.Errorf("%s: the copy there now is %dx%d, want the new picture's 250x166", name, w, h)
+		}
+		// The cache's cap evicts by a copy's time, so that is its own.
+		if fi, err := os.Stat(dst); err != nil || fi.ModTime().Before(read.Add(45*time.Second)) {
+			t.Errorf("%s: the copy has the time of its picture, or an older one: %v, %v", name, fi, err)
+		}
 	}
 }
 
@@ -164,9 +224,9 @@ func TestEnsureThumbDeclinesPassthroughBytes(t *testing.T) {
 	writeArtFixture(t, src, 16_001, 4, 60)
 	dst := filepath.Join(dir, ThumbsDirName, "huge-250.jpg")
 
-	err := EnsureThumb(src, dst, 250)
-	if !ErrThumbNotNeeded(err) {
-		t.Fatalf("EnsureThumb err = %v, want errThumbNotNeeded", err)
+	wrote, err := EnsureThumb(src, dst, 250)
+	if wrote || !ErrThumbNotNeeded(err) {
+		t.Fatalf("EnsureThumb = %v, %v; want nothing written and errThumbNotNeeded", wrote, err)
 	}
 	if _, statErr := os.Stat(dst); !errors.Is(statErr, os.ErrNotExist) {
 		t.Errorf("passthrough bytes were written as a thumb; stat err = %v", statErr)
@@ -188,7 +248,7 @@ func TestEnsureThumbWritesEvenWhenTheScaledFileIsLarger(t *testing.T) {
 	source := writeArtFixture(t, src, 400, 400, 5) // tiny bytes, 400 px
 	dst := filepath.Join(dir, ThumbsDirName, "flat-250.jpg")
 
-	if err := EnsureThumb(src, dst, 250); err != nil {
+	if _, err := EnsureThumb(src, dst, 250); err != nil {
 		t.Fatalf("EnsureThumb: %v", err)
 	}
 	out, err := os.ReadFile(dst)
@@ -215,8 +275,8 @@ func TestEnsureThumbWritesEvenWhenTheScaledFileIsLarger(t *testing.T) {
 
 func TestEnsureThumbMissingSourceIsAnError(t *testing.T) {
 	dir := t.TempDir()
-	err := EnsureThumb(filepath.Join(dir, "nope.jpg"), filepath.Join(dir, "t.jpg"), 250)
-	if err == nil || ErrThumbNotNeeded(err) {
-		t.Fatalf("EnsureThumb on a missing source err = %v, want a real error", err)
+	wrote, err := EnsureThumb(filepath.Join(dir, "nope.jpg"), filepath.Join(dir, "t.jpg"), 250)
+	if wrote || err == nil || ErrThumbNotNeeded(err) {
+		t.Fatalf("EnsureThumb on a missing source = %v, %v; want a real error", wrote, err)
 	}
 }

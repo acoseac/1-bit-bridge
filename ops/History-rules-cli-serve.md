@@ -7780,3 +7780,33 @@ test, and the password question of `admin reset-password`, where a read that
 is killed leaves the terminal without echo.
 The record is in
 `ops/engineering-log/2026-12/2026-12-27-b1867--fix-b1867-prompt-signals.md`.
+
+- **At its start and after every full scan serve makes the album list, the
+  album covers and the first page of Folders ready, each in a worker of its
+  own (`KeepCatalogWarm`, `RunCoversAhead`, `keepFolderRootReady`)**
+  (2026-12-30, backlog B1997). `startCatalogInvalidator` takes a full scan's
+  nudge and calls `LibraryScanned`, which moves the catalog's epoch then and
+  there and leaves one request for a warm at most; then it passes the nudge
+  on to the worker for Folders. That loop never waits for either: a scan that
+  ends during a build has to move the epoch at once, or that build, of the
+  library before the scan, would be stored as current. **A kept answer of
+  Folders does not outlive the end of a full scan**, also of one that changed
+  nothing: the catalog's epoch is one of the facts it goes by
+  (`folderFacts`). So whoever opens Folders between that end and the end of
+  `PrepareFolderRoot` computes the page anew, about 1 s over 22,000 songs on
+  a Raspberry Pi 400. Behind the catalog's build, 4.7 s there, that time
+  would be longer, so the page has a worker of its own. The covers have one
+  since a first pass takes minutes, which the next build must not wait for;
+  each warm asks for a pass as it ends. All three read the store, so all run
+  on `scanCtx` and are joined through `bgWriters` before the store closes.
+  Until 2026-12-29 the catalog was warmed at the start alone, and whoever
+  opened the player first after a full scan waited for the whole fold.
+  **Don't make one of them ahead in the loop that moves the catalog's epoch
+  or make that loop wait for one, make the first page of Folders wait for the
+  catalog's build, put a pass over the covers in front of a build, or leave a
+  worker unjoined at shutdown.**
+  (`TestServeJoinsItsWorkersAhead`,
+  `TestServeHasAlbumCoversReadyWithNobodyAsking`,
+  `TestTheFirstPageOfFoldersIsReadyAfterAStart`,
+  `TestServePreparesTheFirstPageOfFoldersAfterEveryFullScan` and
+  `TestNothingIsPreparedOnceServeStops` pin it.)

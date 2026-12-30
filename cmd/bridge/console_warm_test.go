@@ -55,8 +55,8 @@ func foldersPage(t *testing.T, srv *admin.Server) string {
 	return rec.Body.String()
 }
 
-// TestTheFirstPageOfFoldersIsReadyAfterAStart: serve's first scan runs beside
-// the catalog's warm-up and ends before it or after it. In both orders the page
+// TestTheFirstPageOfFoldersIsReadyAfterAStart: serve's first scan ends before
+// the page's worker has begun, or after it prepared a page. In both orders the page
 // is computed once the scan has ended and before anybody asks for it. A write
 // that leaves no mark tells the two apart: a page computed for its reader shows
 // it, the prepared one does not.
@@ -65,8 +65,8 @@ func TestTheFirstPageOfFoldersIsReadyAfterAStart(t *testing.T) {
 		name      string
 		scanFirst bool
 	}{
-		{"the scan ends before the catalog is warm", true},
-		{"the scan ends after the catalog is warm", false},
+		{"the scan ends before the worker begins", true},
+		{"the scan ends after a page was prepared", false},
 	} {
 		t.Run(order.name, func(t *testing.T) {
 			f := newAdapterFixture(t)
@@ -75,22 +75,20 @@ func TestTheFirstPageOfFoldersIsReadyAfterAStart(t *testing.T) {
 
 			ctx, stop := context.WithCancel(t.Context())
 			nudge, again := make(chan struct{}, 1), make(chan struct{}, 1)
-			warm, prepared, done := make(chan struct{}), make(chan struct{}, 8), make(chan struct{})
+			begin, prepared, done := make(chan struct{}), make(chan struct{}, 8), make(chan struct{})
 			startCatalogInvalidator(ctx, nudge, srv, again)
 			go func() {
 				defer close(done)
-				warmConsole(ctx, func(ctx context.Context) {
-					select {
-					case <-warm:
-						srv.WarmLibraryCatalog(ctx)
-					case <-ctx.Done():
-					}
-				}, func(ctx context.Context) {
+				select {
+				case <-begin:
+				case <-ctx.Done():
+				}
+				keepFolderRootReady(ctx, func(ctx context.Context) {
 					srv.PrepareFolderRoot(ctx)
 					prepared <- struct{}{}
 				}, again)
 			}()
-			drainLoopOnCleanup(t, stop, done, "the console's warm-up")
+			drainLoopOnCleanup(t, stop, done, "the worker of the first page of Folders")
 			giveUp := serveGiveUp(t)
 			wait := func(event <-chan struct{}, what string) {
 				t.Helper()
@@ -108,12 +106,12 @@ func TestTheFirstPageOfFoldersIsReadyAfterAStart(t *testing.T) {
 			if order.scanFirst {
 				scanEnds()
 				wait(again, "the scan's end is passed on")
-				again <- struct{}{} // put back: the warm-up has not looked yet
-				close(warm)
-				wait(prepared, "the page is prepared once the catalog is warm")
+				again <- struct{}{} // put back: the worker has not looked yet
+				close(begin)
+				wait(prepared, "the page is prepared at once")
 			} else {
-				close(warm)
-				wait(prepared, "the page is prepared once the catalog is warm")
+				close(begin)
+				wait(prepared, "the page is prepared at once")
 				scanEnds()
 			}
 			wait(prepared, "the page is prepared again after the scan")
@@ -132,7 +130,7 @@ func TestTheFirstPageOfFoldersIsReadyAfterAStart(t *testing.T) {
 			}
 
 			stop()
-			wait(done, "the warm-up ends with serve")
+			wait(done, "the worker ends with serve")
 			if n := len(prepared); n != 0 {
 				t.Errorf("%d more pages were prepared, with no scan to ask for them", n)
 			}
@@ -154,15 +152,15 @@ func growSongsSilently(t *testing.T, f *adapterFixture) {
 	}
 }
 
-// TestNothingIsPreparedOnceServeStops: a stop during the warm-up ends it there,
-// and one that comes together with a scan's end is not followed by another walk
-// of the library. The loop's select takes either of those two at random, so
-// they come together many times here.
+// TestNothingIsPreparedOnceServeStops: after a stop no page is begun, and a
+// stop that comes together with a scan's end is not followed by another walk of
+// the library. The loop's select takes either of those two at random, so they
+// come together many times here.
 func TestNothingIsPreparedOnceServeStops(t *testing.T) {
 	for range 40 {
 		ctx, stop := context.WithCancel(t.Context())
 		again, prepared := make(chan struct{}, 1), 0
-		warmConsole(ctx, func(context.Context) {}, func(context.Context) {
+		keepFolderRootReady(ctx, func(context.Context) {
 			prepared++
 			again <- struct{}{}
 			stop()
@@ -172,15 +170,14 @@ func TestNothingIsPreparedOnceServeStops(t *testing.T) {
 		}
 	}
 	ctx, stop := context.WithCancel(t.Context())
-	warmConsole(ctx, func(context.Context) { stop() }, func(context.Context) {
-		t.Error("the page was prepared although serve stopped during the warm-up")
-	}, nil)
+	stop()
+	keepFolderRootReady(ctx, func(context.Context) { t.Error("the page was prepared although serve had stopped") }, nil)
 }
 
 // TestServePreparesTheFirstPageOfFoldersAfterEveryFullScan reads runServe's
 // wiring: the nudge every full scan gives reaches the invalidator, what that
-// passes on reaches the warm-up through the same channel, and the warm-up is
-// joined through bgWriters before the store closes.
+// passes on reaches the page's worker through the same channel. That worker is
+// one of the three TestServeJoinsItsWorkersAhead reads.
 func TestServePreparesTheFirstPageOfFoldersAfterEveryFullScan(t *testing.T) {
 	src, err := os.ReadFile("main.go")
 	if err != nil {
@@ -190,8 +187,7 @@ func TestServePreparesTheFirstPageOfFoldersAfterEveryFullScan(t *testing.T) {
 	for _, want := range []string{
 		"postScanNudges = append(postScanNudges, catalogNudge)",
 		"\tfolderRootAgain := make(chan struct{}, 1)\n\tstartCatalogInvalidator(scanCtx, catalogNudge, adminSrv, folderRootAgain)\n",
-		"\tbgWriters.Add(1)\n\tgo func() {\n\t\tdefer bgWriters.Done()\n" +
-			"\t\twarmConsole(scanCtx, adminSrv.WarmLibraryCatalog, adminSrv.PrepareFolderRoot, folderRootAgain)\n\t}()\n",
+		"\t\tfunc(ctx context.Context) { keepFolderRootReady(ctx, adminSrv.PrepareFolderRoot, folderRootAgain) },\n",
 	} {
 		if n := strings.Count(body, want); n != 1 {
 			t.Errorf("main.go holds %q %d times, want once", want, n)

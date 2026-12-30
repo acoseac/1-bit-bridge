@@ -7251,18 +7251,23 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 	folderRootAgain := make(chan struct{}, 1)
 	startCatalogInvalidator(scanCtx, catalogNudge, adminSrv, folderRootAgain)
 
-	// Build the player's library snapshot ahead of the first request.
-	// Without this the first person to open the console after a restart
-	// pays the whole fold synchronously — and since the snapshot is
-	// invalidated lazily, an operator who visits occasionally pays it on
-	// essentially every visit. Then the first page of Folders, and that
-	// again after each full scan. Joined to bgWriters so the fold cannot
-	// still be streaming the store after Store.Close.
-	bgWriters.Add(1)
-	go func() {
-		defer bgWriters.Done()
-		warmConsole(scanCtx, adminSrv.WarmLibraryCatalog, adminSrv.PrepareFolderRoot, folderRootAgain)
-	}()
+	// What a visitor would otherwise wait for is made ahead of them, now and
+	// after each full scan the loop above hears of, by three workers that do
+	// not wait for each other: the player's library snapshot; the album
+	// covers' missing 500 px copies, whose first pass takes minutes; and the
+	// first page of Folders. Joined to bgWriters so that none can still be
+	// reading the store after Store.Close.
+	for _, ahead := range []func(context.Context){
+		adminSrv.KeepCatalogWarm,
+		adminSrv.RunCoversAhead,
+		func(ctx context.Context) { keepFolderRootReady(ctx, adminSrv.PrepareFolderRoot, folderRootAgain) },
+	} {
+		bgWriters.Add(1)
+		go func() {
+			defer bgWriters.Done()
+			ahead(scanCtx)
+		}()
+	}
 
 	adminCtx, adminCancel := context.WithCancel(context.Background())
 	defer adminCancel()

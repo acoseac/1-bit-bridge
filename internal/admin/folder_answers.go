@@ -267,8 +267,8 @@ func (s *Server) WaitForFolderAnswers() {
 }
 
 // PrepareFolderRoot computes the first page of Folders before anybody asks for
-// it. Serve calls it once the catalog is warm after a start, and again after
-// each full scan, which leaves the answer before it out of date.
+// it. Serve calls it at its start, and again after each full scan, which
+// leaves the answer before it out of date.
 func (s *Server) PrepareFolderRoot(ctx context.Context) {
 	_, err := s.folderAnswer(ctx, folderRoot)
 	if err = ctxerr.WithoutCancellation(ctx, err); err != nil {

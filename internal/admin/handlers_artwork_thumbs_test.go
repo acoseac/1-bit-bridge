@@ -2,6 +2,7 @@ package admin
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -10,9 +11,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/acoseac/1-bit-bridge/internal/atomicwrite"
 	"github.com/acoseac/1-bit-bridge/internal/manifest"
 )
 
@@ -239,6 +242,52 @@ func TestArtistImageSizeIsOptional(t *testing.T) {
 	rw = fetchArtwork(t, srv, "/api/library/artist-image/"+metaUUIDRelease+"?size=0")
 	if rw.Code != http.StatusBadRequest {
 		t.Errorf("?size=0 status = %d, want 400", rw.Code)
+	}
+}
+
+// TestAPortraitReplacedDuringItsCopyIsServedAsItIsNow: a request that names the
+// new picture joins the flight that still copies the old one. Its answer may be
+// kept for a year, so it has to be the new picture, which is small enough to be
+// served as it is also to a request that comes too late to join.
+func TestAPortraitReplacedDuringItsCopyIsServedAsItIsNow(t *testing.T) {
+	r := newCoverRig(t)
+	key, url := manifest.ArtistThumbKey(metaUUIDArtist), "/api/library/artist-image/"+metaUUIDArtist+"?size=500"
+	portrait, dst := filepath.Join(r.dir, key+".jpg"), r.srv.deps.ArtworkThumbPath(key, 500)
+	r.srv.deps.ArtistImagePath = func(string) string { return portrait }
+	put := func(picture []byte, age time.Duration) (version string) {
+		at := time.Now().Add(-age)
+		err := errors.Join(os.WriteFile(portrait, picture, 0o600), os.Chtimes(portrait, at, at))
+		fi, statErr := os.Stat(portrait)
+		if err := errors.Join(err, statErr); err != nil {
+			t.Fatal(err)
+		}
+		return manifest.ArtworkFileVersion(fi.ModTime(), fi.Size())
+	}
+	put(encodeSquareJPEG(t, 900), time.Minute)
+
+	joining, held, out := r.secondAsk(key), make(chan struct{}), make(chan struct{})
+	letGo, holds := sync.OnceFunc(func() { close(out) }), sync.OnceFunc(func() { close(held) })
+	var asked sync.WaitGroup
+	prev := atomicwrite.SetRenameFuncForTest(func(from, to string) error {
+		if to == dst { // the old picture was read, and has the one copy made here
+			holds() // once: a rename that Windows refuses is tried again
+			<-out
+		}
+		return os.Rename(from, to)
+	})
+	t.Cleanup(func() { letGo(); asked.Wait(); atomicwrite.SetRenameFuncForTest(prev) })
+	asked.Go(func() { fetchArtwork(t, r.srv, url) })
+	waitClosed(t, held, "the old picture's copy")
+	picture, answered := encodeSquareJPEG(t, 400), make(chan *httptest.ResponseRecorder, 1)
+	version := put(picture, 30*time.Second)
+	asked.Go(func() { answered <- fetchArtwork(t, r.srv, url+"&v="+version) })
+	waitClosed(t, joining, "the request that names the new picture")
+	time.Sleep(50 * time.Millisecond) // from its last step to the flight
+	letGo()
+	rw := answerOf(t, answered)
+	if cc := rw.Header().Get("Cache-Control"); cc != "private, max-age=31536000, immutable" || !bytes.Equal(rw.Body.Bytes(), picture) {
+		t.Errorf("under the new picture's version, to be kept as %q: %d px in %d bytes; want the new picture, 400 px in %d, for a year",
+			cc, longestSide(t, rw.Body.Bytes()), rw.Body.Len(), len(picture))
 	}
 }
 

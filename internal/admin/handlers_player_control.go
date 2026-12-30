@@ -676,7 +676,9 @@ func (s *Server) expandTracks(w http.ResponseWriter, r *http.Request, b *control
 	case b.Album != nil:
 		cat, err := s.controlCatalog(r)
 		if err != nil {
-			logger.Error("player control: the catalog", "err", err)
+			if r.Context().Err() == nil { // a reader who left is no fault
+				logger.Error("player control: the catalog", "err", err)
+			}
 			s.writeControlRefusal(w, http.StatusServiceUnavailable, "catalog_unavailable", "the library's catalog could not be read")
 			return nil, false, false
 		}

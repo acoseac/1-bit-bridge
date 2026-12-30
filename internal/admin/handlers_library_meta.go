@@ -116,32 +116,36 @@ const (
 //
 // A failure here must NEVER turn a cached cover into a 404 — the caller
 // falls back to serving the source, which is exactly the pre-existing
-// behaviour. That is why the only outcomes are (path, true) and
-// (_, false), with the reason logged rather than propagated.
-func (s *Server) deriveThumb(key string, size int, src string) (string, bool) {
+// behaviour. That is why the only outcomes are a path that is ok and one
+// that is not, with the reason logged rather than propagated.
+//
+// wrote is true for the one caller whose flight wrote the file, and false
+// where a fresh copy was found and for a caller that joined another's flight.
+func (s *Server) deriveThumb(key string, size int, src string) (path string, ok, wrote bool) {
 	if s.deps.ArtworkThumbPath == nil || !allowedThumbTier(size) {
-		return "", false
+		return "", false, false
 	}
 	dst := s.deps.ArtworkThumbPath(key, size)
 	if dst == "" {
-		return "", false
+		return "", false, false
 	}
-	_, err, _ := s.thumbSF.Do(dst, func() (any, error) {
-		return nil, manifest.EnsureThumb(src, dst, size)
+	_, err, _ := s.thumbSF.Do(dst, func() (_ any, err error) {
+		wrote, err = s.ensureThumb(src, dst, size)
+		return nil, err
 	})
 	switch {
 	case err == nil:
-		return dst, true
+		return dst, true, wrote
 	case manifest.ErrThumbNotNeeded(err):
 		// Nothing smaller to give.
 	default:
 		logger.Warn("derive artwork thumb", "key", key, "size", size, "err", err)
 	}
-	return "", false
+	return "", false, false
 }
 
-// resolveArtworkTier returns a path to serve for `key` at `size`, and
-// whether one was found.
+// resolveArtworkTier returns a path to serve for `key` at `size`, whether
+// one was found, and whether this call wrote it (deriveThumb).
 //
 // The cover cache stores ONE tier per image, so before this the ladder
 // simply fell back: `?size=250` matched nothing and served the 1200 px
@@ -160,21 +164,22 @@ func (s *Server) deriveThumb(key string, size int, src string) (string, bool) {
 // caller, so `?size=1..4096` cannot spray 4096 files onto disk. `key`
 // has already passed the route's bounded-alphabet pattern; thumbPath
 // re-validates rather than trusting that, since it is what joins a path.
-func (s *Server) resolveArtworkTier(key string, size int, srcPath func(int) string) (string, bool) {
+func (s *Server) resolveArtworkTier(key string, size int, srcPath func(int) string) (path string, ok, wrote bool) {
 	if p := srcPath(size); statOK(p) {
-		return s.serveOrShrink(key, size, p), true
+		path, wrote = s.serveOrShrink(key, size, p)
+		return path, true, wrote
 	}
 	if src, ok := s.largestSourceAbove(size, srcPath); ok {
-		if derived, ok := s.deriveThumb(key, size, src); ok {
-			return derived, true
+		if derived, ok, wrote := s.deriveThumb(key, size, src); ok {
+			return derived, true, wrote
 		}
 	}
 	for _, candidate := range adminArtworkLadderCandidates(size) {
 		if p := srcPath(candidate); statOK(p) {
-			return p, true
+			return p, true, false
 		}
 	}
-	return "", false
+	return "", false, false
 }
 
 // serveOrShrink decides what to serve for an exact FILENAME match.
@@ -189,15 +194,15 @@ func (s *Server) resolveArtworkTier(key string, size int, srcPath func(int) stri
 // Always returns a servable path: an unreadable header or a failed
 // derive falls back to the stored file, which is the behaviour that
 // existed before any of this.
-func (s *Server) serveOrShrink(key string, size int, p string) string {
+func (s *Server) serveOrShrink(key string, size int, p string) (path string, wrote bool) {
 	px, ok := manifest.ArtworkLongestSide(p)
 	if !ok || px < size*artworkOversizeNumerator/artworkOversizeDenominator {
-		return p
+		return p, false
 	}
-	if derived, ok := s.deriveThumb(key, size, p); ok {
-		return derived
+	if derived, ok, wrote := s.deriveThumb(key, size, p); ok {
+		return derived, wrote
 	}
-	return p
+	return p, false
 }
 
 // largestSourceAbove finds the smallest stored tier that is still
@@ -1056,6 +1061,26 @@ func artworkCacheControl(mbid string, hasVersionParam bool) string {
 	return cacheControlPrivateDay
 }
 
+// artworkKey is the cache key an artwork id stands for, checked for its
+// shape before it can reach a path: the first step of a cover's request and
+// of a cover made ahead (makeCovers).
+//
+// A 16-hex id is an artworkVersion content tag, not a cache key: it is
+// resolved to the owning release MBID before anything touches the disk, and
+// a tag nothing carries is an empty key.
+func (s *Server) artworkKey(ctx context.Context, id string) (key string, valid bool, err error) {
+	switch {
+	case !adminArtworkMBIDPattern.MatchString(id):
+		return "", false, nil
+	case !adminArtworkVersionAliasPattern.MatchString(id):
+		return id, true, nil
+	case s.deps.Manifest == nil:
+		return "", true, nil
+	}
+	key, err = s.deps.Manifest.ResolveArtworkVersionMBID(ctx, id)
+	return key, true, err
+}
+
 // apiLibraryArtwork handles GET /api/library/artwork/{mbid}?size=&v=.
 // The loopback twin of /v1/artwork: it accepts the same three id
 // shapes (UUID / local-<sha256> / 16-hex artworkVersion alias),
@@ -1067,37 +1092,26 @@ func (s *Server) apiLibraryArtwork(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "artwork cache not wired")
 		return
 	}
-	mbid := r.PathValue("mbid")
-	if !adminArtworkMBIDPattern.MatchString(mbid) {
+	id := r.PathValue("mbid")
+	// A lookup failure is a real fault (500); an unresolvable tag is a
+	// clean miss (404) — the same split /v1 makes.
+	mbid, valid, err := s.artworkKey(r.Context(), id)
+	switch {
+	case !valid:
 		writeError(w, http.StatusBadRequest, "bad_request",
 			"mbid must be a MusicBrainz UUID, local-<sha256> sentinel, or artworkVersion tag")
 		return
+	case err != nil:
+		logger.Error("resolve artwork version", "version", id, "err", err)
+		writeError(w, http.StatusInternalServerError, "internal", errMsgInternal)
+		return
+	case mbid == "":
+		writeError(w, http.StatusNotFound, "not_found", errMsgNotCached)
+		return
 	}
-	// A 16-hex id is an artworkVersion content tag, not a cache key:
-	// resolve it to the owning release MBID before touching disk. A
-	// lookup failure is a real fault (500); an unresolvable tag is a
-	// clean miss (404) — the same split /v1 makes.
-	hasVersionParam := r.URL.Query().Get("v") != ""
-	if adminArtworkVersionAliasPattern.MatchString(mbid) {
-		if s.deps.Manifest == nil {
-			writeError(w, http.StatusNotFound, "not_found", errMsgNotCached)
-			return
-		}
-		resolved, err := s.deps.Manifest.ResolveArtworkVersionMBID(r.Context(), mbid)
-		if err != nil {
-			logger.Error("resolve artwork version", "version", mbid, "err", err)
-			writeError(w, http.StatusInternalServerError, "internal", errMsgInternal)
-			return
-		}
-		if resolved == "" {
-			writeError(w, http.StatusNotFound, "not_found", errMsgNotCached)
-			return
-		}
-		// The tag IS the content key, so the resolved response is
-		// immutable regardless of whether the caller sent ?v=.
-		hasVersionParam = true
-		mbid = resolved
-	}
+	// A tag IS the content key, so its resolved response is immutable
+	// regardless of whether the caller sent ?v=.
+	hasVersionParam := r.URL.Query().Get("v") != "" || mbid != id
 	size := 500
 	if v := r.URL.Query().Get("size"); v != "" {
 		n, err := strconv.Atoi(v)
@@ -1108,7 +1122,7 @@ func (s *Server) apiLibraryArtwork(w http.ResponseWriter, r *http.Request) {
 		size = n
 	}
 	cc := artworkCacheControl(mbid, hasVersionParam)
-	path, ok := s.resolveArtworkTier(mbid, size, func(px int) string {
+	path, ok, _ := s.resolveArtworkTier(mbid, size, func(px int) string {
 		return s.deps.ArtworkPath(mbid, px)
 	})
 	if !ok {
@@ -1150,7 +1164,7 @@ func (s *Server) apiLibraryArtistImage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if statOK(src) {
-			if derived, ok := s.deriveThumb(manifest.ArtistThumbKey(mbid), n, src); ok {
+			if derived, ok, _ := s.deriveThumb(manifest.ArtistThumbKey(mbid), n, src); ok {
 				path = derived
 			}
 		}
