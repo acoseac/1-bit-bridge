@@ -516,6 +516,36 @@ func TestAnEmptyFileThatCannotBeStagedFailsAlone(t *testing.T) {
 	})
 }
 
+// TestAnEmptyFileIsNotFinishedWithItsLibraryAway: the volume goes once the file
+// before has landed. The commit asks for the library before it finishes an empty
+// file too, so that one fails with what is the matter, and is not recorded as
+// sent. The commit once the volume is back adds it.
+func TestAnEmptyFileIsNotFinishedWithItsLibraryAway(t *testing.T) {
+	eachWay(t, func(t *testing.T, w way) {
+		r := w.rig(t)
+		root, song := r.roots[0], pattern(1, 5000)
+		putFile(t, filepath.Join(root, "Other", "01.wav"), wav(4, 5000))
+		if n := r.guarded(t); n != 1 {
+			t.Fatalf("the index holds %d tracks, want the one there is", n)
+		}
+		library := r.volume(t)
+		s := mustCreate(t, r.Manager, []FileDecl{{Path: "Album/01.flac", Size: 5000}, {Path: "Album/02.flac"}}, CreateOptions{Overwrite: w.overwrite})
+		writeAll(t, r.Manager, s.ID, fileID(t, s, "Album/01.flac"), song, 5000)
+		onRename(t, filepath.Join(root, "Album", "01.flac"), func() error { return nil }, library.away)
+
+		// The guard answers for a staging folder in the library. For the other one,
+		// which is in no library, the upload's mark does.
+		away := map[bool]string{false: guardsAnswer, true: failedAlone}[w.elsewhere]
+		wantLines(t, "the commit the volume leaves", reportOf(r.Commit(s.ID)), []string{"committed Album/01.flac", "failed Album/02.flac: " + away})
+		wantLines(t, "the bare mount point", treeOf(t, root), nil)
+		must(t, library.back())
+		wantLines(t, "the upload once it is back", sentOf(r.kept(t, s.ID)), []string{"Album/01.flac 5000/5000 whole", "Album/02.flac 0/0"})
+		wantLines(t, "the commit then", reportOf(r.Commit(s.ID)), []string{w.skips("Album/01.flac"), "committed Album/02.flac"})
+		wantFile(t, filepath.Join(root, "Album", "01.flac"), song)
+		wantFile(t, filepath.Join(root, "Album", "02.flac"), nil)
+	})
+}
+
 // TestOneCommitOfAnUploadRunsAtATimeOnOneDisk: with no staging folder and no
 // limit too. A person can press Try again while the first commit still runs. The
 // second waits for it, and the first is held at its last file, so the one before
