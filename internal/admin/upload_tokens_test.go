@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/auth"
 	"github.com/acoseac/1-bit-bridge/internal/fsutil"
@@ -101,6 +102,35 @@ func mustWrite(t *testing.T, path string, data []byte) {
 	}
 }
 
+// madeLongAgo gives every record of the named token files one time, 60 hours
+// before now, and opens the devices' store over what it wrote. The page says how
+// long ago a record was made: "2d ago" holds for another 12 hours, so two pages of
+// one test say the same, where a record made now is a second older on the second.
+func madeLongAgo(t *testing.T, srv *Server, files ...string) {
+	t.Helper()
+	dir, at := srv.deps.CfgHolder.Load().DataDir, time.Now().Add(-60*time.Hour)
+	for _, file := range files {
+		path := filepath.Join(dir, file)
+		var rows []map[string]any
+		if err := json.Unmarshal(mustRead(t, path), &rows); err != nil || len(rows) == 0 {
+			t.Fatalf("%s holds %d records (%v): a premise of this test", file, len(rows), err)
+		}
+		for _, row := range rows {
+			row["createdAt"] = at
+		}
+		data, err := json.Marshal(rows)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mustWrite(t, path, data)
+	}
+	devices, err := auth.OpenStore(filepath.Join(dir, "tokens.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.deps.Auth = devices
+}
+
 // requireNoOtherKind fails where a page speaks of a token that can only add
 // music.
 func requireNoOtherKind(t *testing.T, when, page string) {
@@ -120,6 +150,7 @@ func requireNoOtherKind(t *testing.T, when, page string) {
 // word of the page holds for both kinds.
 func TestTheDevicesPageListsATokenThatCanOnlyAddMusic(t *testing.T) {
 	c := newUploadConsole(t)
+	madeLongAgo(t, c.srv, "tokens.json", "upload-tokens.json")
 	mixed := devicesPage(t, c.h)
 
 	row, ok := rowFor(mixed, c.upload.ID)
@@ -149,7 +180,10 @@ func TestTheDevicesPageListsATokenThatCanOnlyAddMusic(t *testing.T) {
 		t.Fatal(err)
 	}
 	alone, _ := rowFor(devicesPage(t, c.h), c.device.ID)
-	if beside, _ := rowFor(mixed, c.device.ID); alone == "" || beside != alone {
+	if !strings.Contains(alone, "2d ago") {
+		t.Errorf("the device's row does not say \"2d ago\", a premise of this test: %s", alone)
+	}
+	if beside, _ := rowFor(mixed, c.device.ID); beside != alone {
 		t.Errorf("the device's row changed beside the other kind\nbeside: %s\nalone:  %s", beside, alone)
 	}
 }
@@ -169,10 +203,14 @@ func TestTheDevicesPageWithoutSuchATokenIsWhatItWas(t *testing.T) {
 	if _, _, err := srv.deps.Auth.Mint("Kitchen iPhone"); err != nil {
 		t.Fatal(err)
 	}
+	madeLongAgo(t, srv, "tokens.json")
 	before := devicesPage(t, h)
 	requireNoOtherKind(t, "with a device", before)
 	if strings.Contains(before, noDevicesRow) {
 		t.Error("the page says that no device is paired beside one")
+	}
+	if !strings.Contains(before, "2d ago") {
+		t.Errorf("the device's row does not say \"2d ago\", a premise of this test: %s", before)
 	}
 	_, tok, err := srv.deps.UploadTokens.Make("library-a", "Attic server")
 	if err != nil {
