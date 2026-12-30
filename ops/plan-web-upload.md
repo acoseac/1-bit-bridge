@@ -385,6 +385,7 @@ don't "fix" this backward. Absent the header, the server-computed SHA-256 is
 recorded in the manifest and reported at commit.
 
 **Status codes worth pinning:** `409` offset mismatch (carries the real offset),
+`409` `upload_incomplete` for a commit that left a file out (B2008, below),
 `400` digest mismatch, `413` declared session bytes exceed `maxSessionBytes`,
 `507` free space fell below `minFreeBytes` mid-stream, `415` wrong Content-Type
 (the csrfGuard path).
@@ -404,6 +405,12 @@ which failed and why. Sequence per file: validate the destination path *fresh* �
 `os.MkdirAll` the parent → `atomicwrite.RenameWithRetry` (absorbs the Windows AV
 scan-on-close window) → `fsutil.SyncParentDir`. Then remove the session directory,
 then trigger **one** scan.
+
+Since 2026-12-30 (B2008) the session directory goes only where no file failed. A
+commit that left a file out keeps it, with all that was sent, starts the scan of
+what it did add, and answers `409` `upload_incomplete` with the first such file and
+its reason; the next commit adds what is missing. The record is in
+`ops/engineering-log/2026-12/`.
 
 ### Delete and trash (PR 5)
 

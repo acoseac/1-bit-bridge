@@ -650,7 +650,7 @@
   `traySettingsPromise`
   (`TestADroppedTraySnapshotIsNotCachedWhenItsAnswerArrives`).
 
-- **…and so does every other console error body that carried a filesystem error: what failed and what to do, in words that name no path, with the error logged whole at Error** (2026-10-31, B604's second round: a review of the integrated branch, and a sweep of the console's 500s beside its findings). `GET` and `POST /api/backups` (`backupsListRefusal`, `snapshotRefusal`: a permission; a file held busy past the read's retries, asked first, since on Windows its last error is an access denial; a stop; or the log, which keeps a player-identity refusal's advice), `GET /api/cert` (the 404 keeps `bridge cert rotate` and the pairing warning without the path; the 500 is a permission or the log), `POST` and `DELETE /api/roots` (`rootStatRefusal`: no folder there, a permission on the way to it, or the stat's own answer through `fsutil.ErrorWithoutPath`; a file; a relative path the working directory cannot resolve; the two basename refusals name the folders by their names, which the app keys tracks by), the four token writes (`writeTokenStoreFault`: what did not happen, a token not revoked or rotated still working, then a permission or the log) and the compaction's 500. Every one wrote the error's text or the path, and a relative root named the bridge's working directory. A path the console shows in a SUCCESS body stays (the roots); the backups' bodies have named none since B653 (the next bullet), whose create logs the prune's warning (`TestPruneWarningTextSurfacesBothErrors` pins its text). Status and error codes are unchanged. **Don't write a filesystem error's text, or a path a request carried or resolved, into a console error body; add a class with its remedy.** `TestABackupThatFailsAnswersWithoutAPath`, `TestTheCertificateTileAnswersWithoutAPath`, `TestARootTheConsoleRefusesIsRefusedInWords`, `TestATokenWriteThatFailsAnswersWithoutAPath`, `TestACompactionThatFailsAnswersWithoutAPath` and `TestTheConsoleSaysWhatFailedByItsClass` pin it.
+- **…and so does every other console error body that carried a filesystem error: what failed and what to do, in words that name no path, with the error logged whole at Error** (2026-10-31, B604's second round: a review of the integrated branch, and a sweep of the console's 500s beside its findings). `GET` and `POST /api/backups` (`backupsListRefusal`, `snapshotRefusal`: a permission; a file held busy past the read's retries, asked first, since on Windows its last error is an access denial; a stop; or the log, which keeps a player-identity refusal's advice), `GET /api/cert` (the 404 keeps `bridge cert rotate` and the pairing warning without the path; the 500 is a permission or the log), `POST` and `DELETE /api/roots` (`rootStatRefusal`: no folder there, a permission on the way to it, or the stat's own answer through `fsutil.ErrorWithoutPath`; a file; a relative path the working directory cannot resolve; the two basename refusals name the folders by their names, which the app keys tracks by), the four token writes (`writeTokenStoreFault`: what did not happen, a token not revoked or rotated still working, then a permission or the log) and the compaction's 500. Every one wrote the error's text or the path, and a relative root named the bridge's working directory. A path the console shows in a SUCCESS body stays (the roots); the backups' bodies have named none since B653 (the next bullet), whose create logs the prune's warning (`TestPruneWarningTextSurfacesBothErrors` pins its text). Status and error codes are unchanged. **Don't write a filesystem error's text, or a path a request carried or resolved (but an upload's file by its path in the library, in 409 `upload_incomplete`, B2008), into a console error body; add a class with its remedy.** That one names its file by design: a person can see to a file that could not be added only once it is named, and the path is the one their browser sent, never one of this host; its reason is `pathless`'s. `TestABackupThatFailsAnswersWithoutAPath`, `TestTheCertificateTileAnswersWithoutAPath`, `TestARootTheConsoleRefusesIsRefusedInWords`, `TestATokenWriteThatFailsAnswersWithoutAPath`, `TestACompactionThatFailsAnswersWithoutAPath` and `TestTheConsoleSaysWhatFailedByItsClass` pin it.
 
 - **The Player page's three writes hold the console's lock (`Server.mu`) from their read of the player configuration (`before`) to their answer, and it is not redundant with the holder's** (B601 round 3; a review on #1371 read it as redundant; the OpenHome switch since B612). Each write compares `before` with the clone its `CfgHolder.UpdateChecked` changes (`playerInterruption`: `Withholds(before, next)`) and with its answer's `after` (`writePlayerChange`), and the holder's lock begins only at the update. The three writes are the only writers of `output.player` in the process and each takes it (`lockPlayerWrite`), so `before` is the player configuration the update changes; writers that take no console lock (the variants folder's, the UPnP servers') may still change other fields before the clone. Without it, a DAC choice saved between another write's Load and its clone lifts a withholding `before` still shows, and the play that starts on it is stopped unasked and answered as not interrupted. The OpenHome switch compares nothing for an interruption, and takes the lock for its unchanged answer, which reads `before`: without the lock, a value another write saves beside it can be answered unchanged with nothing saved. **Don't take the lock out of any of the three, or load `before` or the answer's `after` outside it.** `TestTheOpenHomeSwitchWaitsItsTurnBehindAnotherPlayerWrite` holds a DAC choice or the player switch inside its turn and requires the OpenHome switch to wait for the console's lock before it reads `before` (red at once with its lock taken out); `TestAWriteBehindADACChoiceAsksBeforeStoppingThePlayItLetStart` parks a choice of the boot DAC inside its turn and lets it go only once the second write (the switch turning the player off, or a third DAC) waits for the console's lock (`testPlayerWriteWaits`, a per-Server hook told when a write finds the lock held, a wait no fake can see) or, with a lock taken out, has read `before`; each lock taken out alone turns it red.
 
@@ -797,9 +797,9 @@
   chunk and every resume a write on the library's disk, cut back to its offset
   and synced there. On a network share, a slow disk or a mounted object store
   that is where an upload's time goes. The setting is off unless an operator
-  names a folder. Without it a commit is the rename it was, nothing is held
-  (`hold`; since B2004 a library with a limit, the next bullet, holds its
-  commits too), no mark is made or asked for, and no other place is looked at.
+  names a folder. Without it a commit is the rename it was, no mark is made or
+  asked for, and no other place is looked at (nor was anything held, until
+  B2008, below: every commit holds its session now, `hold`).
   Three things changed for such a bridge too: a root whose folder cannot be
   read hides no session in another (`findSession`), a session's manifest and a
   chunk's progress go only into a folder that is there
@@ -873,8 +873,9 @@
 
   **The copy** (`copyIn`, in `commitOne`) stands in the rename's place, under
   the same locks and after the same checks. Each copy asks B776's guard again,
-  and then for the mark: the commit asked when it began, and a volume that
-  goes away between two files would leave the next one on the bare mount
+  and then for the mark (`stillThere` since B2008, which an empty file and a
+  file that starts over ask too): the commit asked when it began, and a volume
+  that goes away between two files would leave the next one on the bare mount
   point, reported as committed and its part deleted, for the scans to read as
   what the library holds. Without the setting the parts go away with the
   volume. The copy goes to a new file (`O_EXCL`) directly under the root's
@@ -897,11 +898,11 @@
   **A commit that runs is left alone.** It can take minutes, so it holds its
   session: an abandon is refused (`ErrCommitRunning`, 409 `commit_in_flight`),
   the sweep passes the session over, and a second commit waits for it and then
-  finds no session. While any commit runs, the sweep leaves every stray file in
-  the roots' own folders, one of which may be that commit's copy; they go with
-  the next pass. In the staging folder it removes only an expired session of a
-  configured root, in a folder named as sessions are: whatever else is there is
-  the operator's.
+  finds no session, or since B2008 adds what this one could not. While any
+  commit runs, the sweep leaves every stray file in the roots' own folders, one
+  of which may be that commit's copy; they go with the next pass. In the staging
+  folder it removes only an expired session of a configured root, in a folder
+  named as sessions are: whatever else is there is the operator's.
 
   **Room.** The declared bytes and the floor must fit on both disks, the
   staging disk asked first. On one disk for both the declared bytes count twice
@@ -910,13 +911,13 @@
   an emptied trash frees nothing there.
 
   Accepted: the commit answers only once the copy is over, so a proxy in front
-  of the console may give up first, and the bridge finishes all the same. One
-  attempt ends the session, and a file that failed is uploaded again, as
-  before. An overwrite finished after a crash calls a file failed where the
-  killed commit had landed it and removed its part. A chunk staged in that
-  folder is taken while its library's volume is away, since it writes nothing
-  there; the create and the commit ask (B776). The check of the folder is
-  `config-lifecycle.md`'s.
+  of the console may give up first, and the bridge finishes all the same. A
+  chunk staged in that folder is taken while its library's volume is away,
+  since it writes nothing there; the create and the commit ask (B776). The
+  check of the folder is `config-lifecycle.md`'s. Accepted then, and gone
+  since B2008 (below): one attempt ended the session, and a file that failed
+  was uploaded again; and an overwrite finished after a crash called a file
+  failed where the killed commit had landed it and removed its part.
 
   **Don't write under a file's final name or remove first what it replaces,
   copy a file without asking the guard and for the mark, make a folder in the
@@ -982,17 +983,20 @@
   B2004). Whoever runs a bridge for somebody else could bound the library only
   with a filesystem quota, which reads as a full disk, cannot be set below what
   is there already, and which not every store has. The setting is off unless it
-  names a file, and then `checkLimit`, `hold` and `moved` return at once:
-  nothing is read, walked, locked or held.
+  names a file, and then `checkLimit` and `moved` return at once: nothing is
+  read, walked or counted, and no commit waits its turn. (`hold` did too,
+  until B2008, below: a commit holds its session whatever is set.)
 
-  **The commit is refused whole.** A commit ends its session whatever became of
-  its files, so refusing one file in `commitOne` would throw away what was an
-  hour on its way. `Commit` asks once, after its other whole refusals and before
-  its first file, and leaves the session, its parts and its manifest as they
-  were. A count can take minutes, so the root guard and the session's mark are
-  asked again after it: a volume that went meanwhile would fail every file, and
-  the session end with them. The page shows the sentence with Try again, which commits the same
-  session with nothing sent twice; its script needed no change for that.
+  **The commit is refused whole.** Until B2008 a commit ended its session
+  whatever became of its files, so refusing one file in `commitOne` would have
+  thrown away what was an hour on its way. The session would stay now, and such
+  a refusal still leave part of an album in a library that has no room for the
+  rest. `Commit` asks once, after its other whole refusals and before its first
+  file, and leaves the session, its parts and its manifest as they were. A count
+  can take minutes, so the root guard and the session's mark are asked again
+  after it: a volume that went meanwhile would fail every file. The page shows
+  the sentence with Try again, which commits the same session with nothing sent
+  twice; its script needed no change for that.
 
   **What an upload adds** (`growth`): each file's declared size, less the
   regular file it replaces where the session overwrites, and nothing for a file
@@ -1043,8 +1047,8 @@
   from a kept count, keep a count a commit ran beside, take a missing or
   malformed limit file for no limit or for the last one, take a failed walk for
   zero, count a root without asking its guard, tell the data directory by its
-  name, put the limit's file or a path in an answer, or read, count or hold
-  anything while the setting is off.**
+  name, put the limit's file or a path in an answer, or read or count anything
+  while the setting is off.**
   (`TestWithNoLimitFileNothingIsReadOrCounted`,
   `TestALimitFileThatHoldsNoNumberTakesNoUpload`,
   `TestALimitIsReadAsItsHostWritesIt`,
@@ -1070,6 +1074,98 @@
   node is installed) and cmd/bridge's
   `TestAPublicBridgesFirstUploadIntoARootNotMadeYetIsHeldToTheLibrarysLimit`
   pin it.)
+
+- **An upload's session ends with the commit after which every file is in the
+  library or was skipped for one that is there; any failure keeps it, the
+  console answering 409 `upload_incomplete`, and the next commit adds what is
+  missing** (2026-12-30, backlog B2008). `Commit` removed the session whatever
+  became of its files, and the console answered 200. A share that stumbled as
+  the last track of an album came in cost that track: its staged copy went with
+  the session, the page forgot the upload, and the person had to send the track
+  again.
+
+  **When a session ends.** `removeSession` runs only where `res.Failed == 0`.
+  Until then the manifest, the metas, the parts that have not landed and the
+  library's mark stay as they are. No failure is judged a lasting one: a share
+  that is back in a minute gives the same error as one that is gone for good.
+  The person reads the reason, and an upload that can never land ends with
+  Discard it or at its session's age. A commit makes no session younger, but for
+  the one that records an empty file as sent (below).
+
+  **What landed is told by its missing part** (`settled`), and nothing is
+  written down as a file lands. A part leaves the staging folder only once its
+  file is in the library: the rename takes it, or `commitOne` removes it after
+  the copy's rename. A session that does not overwrite skips whatever stands at
+  the destination, as before. Where one that overwrites finds a part gone
+  (`fs.ErrNotExist` alone; any other error fails the file and keeps
+  everything), a regular file of the declared size at the destination is the
+  one that landed, and is skipped too. With nothing there, or a file of another
+  size, neither copy is left, and the file starts over. The file's record is
+  read before that. It lies beside the part, so a staging disk that went away
+  makes the file incomplete and lets nothing pass for landed.
+
+  **A file that starts over** (`startOver`) is one whose part is gone as above,
+  or whose staged bytes are not what the session recorded (`errPartChanged`),
+  which Try again would otherwise meet for ever. Its meta is written again with
+  offset 0, no hash and the time of its last chunk, so the page sends this file
+  again and no other. The meta is never removed and gets no new time, since the
+  sweep ages the session by it (B213). What is left of the part is cut by the
+  next chunk. The library is asked for first (`stillThere`: the root guard, then
+  the mark): with its volume away no file that landed is found, and each of them
+  would be sent again.
+
+  **An empty file** gets no chunk from the page (`transferAll`), so its commit
+  said "incomplete", and would now keep its session for ever. `finishEmpty`
+  records it as sent through `writeChunk`, the part of `WriteChunk` after its
+  lookup, so that no session is looked for twice (B1946), and asks for the
+  library first as above. Its error is that file's failure and no other's.
+
+  **One commit of a session at a time, whatever is set** (`hold`). A session in
+  its library's own folder was held only with a limit set, since its commit
+  takes an instant. A second one matters now: a person who presses Try again
+  after a proxy gave up would run it beside the first, whose end takes the
+  records from under it, and it would report files that landed as failed. It
+  waits instead, and an abandon and the sweep leave the session alone meanwhile.
+
+  **The answer.** The scan of what was added starts before it, on a 409 too. The
+  page takes every success for the end of an upload, in a tab opened before an
+  update as well, and every refusal to `showUploadFailure`, which keeps the
+  session and offers Try again. So a commit that left a file out has to be a
+  refusal, and the script needed corrected comments only. The message says how
+  many files were added and how many could not be, and names the first of those
+  with its reason; the log has a line for each. No path of this host is in
+  either: `pathless` words the reason in both kinds of staging, where an
+  ordinary rename answered with the error's own text, and `AssertRootContains`
+  quotes no destination.
+
+  **Accepted.** An old file of exactly the declared size reads as landed where
+  somebody removed the new one's part by hand. A part that could not be removed
+  once it had landed is brought in again by a session that overwrites, the same
+  bytes over the same. A session none of whose files has an offset above 0 is
+  not found by choosing the folder again (`isSessionOfPick`); Try again carries
+  it on. **Don't end a session over a failure, judge one lasting, answer one
+  with a success, write down that a file landed or tell it by anything but its
+  missing part, start a file over for any cause but a part gone or changed,
+  without asking for the library, by removing its meta or making it younger, run
+  two commits of one session at once, or put a path of the host in a reason.**
+  (`TestAFileThatCannotBeAddedKeepsTheUpload`,
+  `TestEveryFileThatCouldNotBeAddedIsLogged`,
+  `TestARetryIsChargedForWhatIsMissingAlone`,
+  `TestAKilledCommitIsFinishedByTheNext`,
+  `TestAFileWhoseUploadedCopyIsGoneIsSentAgain`,
+  `TestAnUploadedCopyThatCannotBeReadIsNotGone`,
+  `TestAFileThatCannotStartOverKeepsItsRecord`,
+  `TestADestinationThatCannotBeReadKeepsAnOverwrite`,
+  `TestARetryWhoseVolumeGoesStartsNothingOver`,
+  `TestAStagingDiskThatGoesLetsNothingPassForLanded`,
+  `TestAFileThatStartsOverMakesItsUploadNoYounger`,
+  `TestAnEmptyFileIsAddedWithoutAChunk`,
+  `TestAnEmptyFileThatCannotBeStagedFailsAlone`,
+  `TestAnEmptyFileIsNotFinishedWithItsLibraryAway`,
+  `TestOneCommitOfAnUploadRunsAtATimeOnOneDisk`,
+  `TestAKeptUploadGoesAtItsAgeOrWithADiscard`,
+  `TestACommitThatLeavesAFileOutIsRefusedAndTheNextAddsIt` and, under node,
+  where node is installed, `TestAFileACommitLeftOutIsAddedFromThePage` pin it.)
 
 - **An upload may name a dot-named folder where a scan walks it ("...And
   Justice for All", ".38 Special") and no other: each folder of its path is

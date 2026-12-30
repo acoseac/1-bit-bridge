@@ -122,8 +122,8 @@ func (m *Manager) stillThere(doc sessionDoc, paths ...string) error {
 // startOver has a file whose staged bytes are of no use, for the reason why,
 // begin again at its first byte, and answers that reason, or what kept it from
 // doing so. The record is written anew and never removed, with the time of the
-// file's last chunk: the sweep ages the session by it, and a commit makes none
-// younger. WriteChunk cuts what is left of the staged file.
+// file's last chunk: the sweep ages the session by it, and a file that starts
+// over makes none younger. WriteChunk cuts what is left of the staged file.
 //
 // The library is asked for first. With its volume away no file that landed is
 // found, and each of them would be sent again.
