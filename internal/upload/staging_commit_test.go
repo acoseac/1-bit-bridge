@@ -180,17 +180,18 @@ func waitFor(t *testing.T, what string, ended <-chan struct{}) {
 	}
 }
 
+// waitedFor is whether somebody has key of k and another waits for it.
+func waitedFor(k *keyedLocks, key string) bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	e := k.m[key]
+	return e != nil && e.refs == 2
+}
+
 // waitForWaiter waits until somebody has key of k and another waits for it.
 func waitForWaiter(t *testing.T, k *keyedLocks, key string) {
 	t.Helper()
-	for end := time.Now().Add(waitLimit); ; time.Sleep(time.Millisecond) {
-		k.mu.Lock()
-		e := k.m[key]
-		waits := e != nil && e.refs == 2
-		k.mu.Unlock()
-		if waits {
-			return
-		}
+	for end := time.Now().Add(waitLimit); !waitedFor(k, key); time.Sleep(time.Millisecond) {
 		if time.Now().After(end) {
 			t.Fatalf("nobody waits for %q", key)
 		}
@@ -326,7 +327,8 @@ func TestNobodySeesAHalfCopiedFile(t *testing.T) {
 // TestACopyThatFailsLeavesTheLibraryAsItWas: whatever fails between the first
 // byte of a copy and its rename, the file that was there stays, nothing of the
 // copy does, the session's other file lands, and the outcome says what failed
-// and names no path. As ever one attempt ends the session.
+// and names no path. The upload stays, the staged file with it
+// (TestAFileThatCannotBeAddedKeepsTheUpload has its next commit).
 func TestACopyThatFailsLeavesTheLibraryAsItWas(t *testing.T) {
 	disk := func(op string, err error) error {
 		return &fs.PathError{Op: op, Path: "/a/path/on/this/host", Err: err}
@@ -383,38 +385,37 @@ func TestACopyThatFailsLeavesTheLibraryAsItWas(t *testing.T) {
 			dest, old, next := filepath.Join(root, "Album", "01.flac"), []byte("the file that was here"), pattern(2, 3000)
 			putFile(t, dest, old)
 			s := r.staged(t, CreateOptions{Overwrite: true}, upFile{"Album/01.flac", pattern(1, copied)}, upFile{"Album/02.flac", next})
+			left := r.inStaging(t, s, "Album/02.flac")
 			tc.spoil(t, r, dest)
 
 			wantLines(t, "the commit", reportOf(r.Commit(s.ID)), []string{"failed Album/01.flac: " + tc.reason, "committed Album/02.flac"})
 			wantFile(t, dest, old)
 			wantFile(t, filepath.Join(root, "Album", "02.flac"), next)
-			wantLines(t, "the library", treeOf(t, root), []string{StagingDirName, "Album", "Album/01.flac", "Album/02.flac"})
-			wantLines(t, "the staging folder", treeOf(t, r.staging), []string{filepath.Base(r.partOf(root))})
-			if _, err := r.Get(s.ID); !errors.Is(err, ErrNotFound) {
-				t.Errorf("the session after its one commit: %v, want %v", err, ErrNotFound)
-			}
+			wantLines(t, "the library", treeOf(t, root), []string{StagingDirName, markOf(s.ID), "Album", "Album/01.flac", "Album/02.flac"})
+			wantLines(t, "what is staged", r.inStaging(t, s), left)
+			wantLines(t, "the upload", sentOf(r.kept(t, s.ID)), []string{"Album/01.flac 2097169/2097169 whole", "Album/02.flac 3000/3000 whole"})
 		})
 	}
 }
 
 // TestAStagedFileChangedAfterItsUploadIsNotCopiedIn: a staged file that is no
 // longer what was uploaded, by a bit, by its length or because it is gone, is
-// refused, and the library stays as it was before the upload.
+// refused, and the library stays as it was before the upload. Its bytes are of no
+// use to a second try, so the file starts over at its first byte, and lands once
+// it was sent again.
 func TestAStagedFileChangedAfterItsUploadIsNotCopiedIn(t *testing.T) {
-	const refused = "the staged file is not what was uploaded; upload it again"
 	song := pattern(1, copied)
 	flipped := bytes.Clone(song)
 	flipped[len(song)/2] ^= 1
-	_, missing := os.Open(filepath.Join(t.TempDir(), "missing"))
 	for _, tc := range []struct {
 		name   string
 		now    []byte
 		reason string
 	}{
-		{"by one bit", flipped, refused},
-		{"a byte longer", append(bytes.Clone(song), 0), refused},
-		{"a byte shorter", song[:len(song)-1], refused},
-		{"gone", nil, fsutil.ErrorWithoutPath(missing)},
+		{"by one bit", flipped, copyChanged},
+		{"a byte longer", append(bytes.Clone(song), 0), copyChanged},
+		{"a byte shorter", song[:len(song)-1], copyChanged},
+		{"gone", nil, copyGone},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newStagedRig(t, 1)
@@ -431,7 +432,13 @@ func TestAStagedFileChangedAfterItsUploadIsNotCopiedIn(t *testing.T) {
 
 			wantLines(t, "the commit", reportOf(r.Commit(s.ID)), []string{"failed Album/01.flac: " + tc.reason})
 			wantFile(t, dest, old)
-			wantLines(t, "the library", treeOf(t, root), []string{StagingDirName, "Album", "Album/01.flac"})
+			wantLines(t, "the library", treeOf(t, root), []string{StagingDirName, markOf(s.ID), "Album", "Album/01.flac"})
+			wantLines(t, "the upload after it", sentOf(r.kept(t, s.ID)), []string{"Album/01.flac 0/2097169"})
+
+			writeAll(t, r.Manager, s.ID, s.Files[0].ID, song, copied)
+			wantFile(t, dest, old)
+			wantLines(t, "the commit once it was sent again", reportOf(r.Commit(s.ID)), []string{"committed Album/01.flac"})
+			wantFile(t, dest, song)
 		})
 	}
 }
@@ -491,7 +498,6 @@ func TestACopyThatFailedIsNotSynced(t *testing.T) {
 func TestAKilledCommitIsFinishedByTheNext(t *testing.T) {
 	const there = "skipped Album/01.flac: a file already exists at this path"
 	song, next, old := pattern(1, copied), pattern(2, 3000), []byte("the file that was here")
-	_, missing := os.Open(filepath.Join(t.TempDir(), "missing"))
 	nothing := func() error { return nil }
 	for _, tc := range []struct {
 		name      string
@@ -523,7 +529,7 @@ func TestAKilledCommitIsFinishedByTheNext(t *testing.T) {
 		}, true, false, there},
 		{"between two files, overwriting", func(_ *testing.T, r *stagedRig, _ string, kill func() error) {
 			r.atBlock(1, 0, kill)
-		}, true, true, "failed Album/01.flac: " + fsutil.ErrorWithoutPath(missing)},
+		}, true, true, "skipped Album/01.flac: it is in the library already"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newStagedRig(t, 1)
@@ -672,7 +678,8 @@ func TestChunksGoOnBesideARunningCommit(t *testing.T) {
 // TestAFileThatComesDuringTheCopyIsKept: a file that somebody else puts at the
 // destination while the upload is copied is not replaced unless the upload
 // overwrites, which is skipped as it is for a file that was there before. Where
-// the destination cannot be looked at, the upload fails and replaces nothing.
+// the destination cannot be looked at, the upload fails, replaces nothing and
+// stays.
 func TestAFileThatComesDuringTheCopyIsKept(t *testing.T) {
 	theirs, song := []byte("somebody else's file"), pattern(1, copied)
 	for _, tc := range []struct {
@@ -700,7 +707,12 @@ func TestAFileThatComesDuringTheCopyIsKept(t *testing.T) {
 			putFile(t, dest, theirs)
 			wantLines(t, "the commit", reportOf(held.finish(t)), []string{tc.want})
 			wantFile(t, dest, tc.file)
-			wantLines(t, "the library", treeOf(t, r.roots[0]), []string{StagingDirName, "01.flac"})
+			library := []string{StagingDirName, "01.flac"}
+			if tc.blind {
+				library = []string{StagingDirName, markOf(s.ID), "01.flac"}
+				wantLines(t, "the upload", sentOf(r.kept(t, s.ID)), []string{"01.flac 2097169/2097169 whole"})
+			}
+			wantLines(t, "the library", treeOf(t, r.roots[0]), library)
 		})
 	}
 }
@@ -766,7 +778,7 @@ func TestAFileIsNotCopiedToWhereItsLibraryWas(t *testing.T) {
 	})
 
 	wantLines(t, "the commit", reportOf(r.Commit(s.ID)), []string{"committed Album/01.flac",
-		"failed Album/02.flac: the library folder reads as a volume that is not mounted; upload the file again once it is"})
+		"failed Album/02.flac: " + guardsAnswer})
 	wantLines(t, "the bare mount point", treeOf(t, root), nil)
 	wantLines(t, "the library", treeOf(t, volume), []string{StagingDirName, markOf(s.ID), "Album", "Album/01.flac"})
 	wantFile(t, filepath.Join(volume, "Album", "01.flac"), song)

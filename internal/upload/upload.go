@@ -52,8 +52,8 @@ var (
 	// ErrStagingNotWritable is its like for the folder upload.stagingDir names.
 	ErrStagingNotWritable = errors.New("upload: the folder upload.stagingDir names is not writable")
 
-	// ErrCommitRunning refuses an abandon while the session's commit copies
-	// its files into the library (Manager.hold).
+	// ErrCommitRunning refuses an abandon while the session's commit runs
+	// (Manager.hold).
 	ErrCommitRunning = errors.New("upload: the session is being finished or removed")
 )
 
@@ -134,8 +134,8 @@ type Manager struct {
 	// the fail-closed path without filling a disk.
 	freeBytes func(dir string) (int64, error)
 
-	// destStat is the existence check at a commit destination. Nil is
-	// os.Stat. A test injects a fault so a failed check can be told from
+	// destStat is the existence check at a commit destination, os.Stat but
+	// in a test, which injects a fault so a failed check can be told from
 	// "nothing there".
 	destStat func(path string) (os.FileInfo, error)
 
@@ -151,13 +151,16 @@ type Manager struct {
 	dataDir   fsutil.DataDir // the bridge's own (WithDataDir)
 
 	// stagingDir is where new sessions are staged, empty for each root's own
-	// folder (WithStagingDir). The three below serve that setting alone: what
-	// a commit, an abandon and the sweep hold a session by, the file a commit
-	// copies into, and whether the folder and a root share a disk.
+	// folder (WithStagingDir). openCopy, the file a commit copies into, and
+	// oneVolume, whether the folder and a root share a disk, serve that setting
+	// alone. commits is what a commit, an abandon and the sweep hold a session
+	// by, whatever is set (hold).
 	stagingDir string
 	commits    *keyedLocks
 	openCopy   func(name string) (copyFile, error)
 	oneVolume  func(a, b string) (bool, error)
+
+	limit libraryLimit // the library's size limit (WithLibraryLimitFile)
 
 	now func() time.Time
 }
@@ -171,7 +174,7 @@ func WithFreeBytes(fn func(dir string) (int64, error)) Option {
 }
 
 // WithDestStat overrides the stat of a commit destination. Production leaves
-// it nil, which is os.Stat.
+// it os.Stat.
 func WithDestStat(fn func(path string) (os.FileInfo, error)) Option {
 	return func(m *Manager) { m.destStat = fn }
 }
@@ -189,9 +192,9 @@ func WithReclaimable(fn func(root string) int64) Option {
 // every path a request would write (a create's staging and its declared
 // destinations, a chunk's staging, a commit's destinations), and for every
 // root when a session is in none, and an answer that is not nil refuses the
-// whole request with it. A commit that copies its files asks again before each
-// one, and there the answer refuses that file alone (copyIn). cmd/bridge passes
-// the scanner's (manifest.Scanner.WriteGuard).
+// whole request with it. A commit asks again before it copies a file, finishes an
+// empty one or has one start over, and there the answer refuses that file alone
+// (stillThere). cmd/bridge passes the scanner's (manifest.Scanner.WriteGuard).
 func WithRootGuard(fn func(paths []string) error) Option {
 	return func(m *Manager) { m.rootGuard = fn }
 }
@@ -207,8 +210,10 @@ func NewManager(cfg Config, roots func() []string, opts ...Option) *Manager {
 		destLocks: newKeyedLocks(),
 		roots:     roots,
 		freeBytes: defaultFreeBytes,
+		destStat:  os.Stat,
 		commits:   newKeyedLocks(),
 		oneVolume: transcode.SameVolume,
+		limit:     libraryLimit{read: readLimit, walk: fsutil.WalkConfigured, turn: newKeyedLocks()},
 		now:       time.Now,
 		// A new file, never one that is there. Its mode is a staged file's
 		// (openStagedFile), and the one it keeps in the library.
@@ -423,6 +428,9 @@ func (m *Manager) Create(decls []FileDecl, opts CreateOptions) (*Session, error)
 		return nil, err
 	}
 	if err := m.checkSpace(root, total); err != nil {
+		return nil, err
+	}
+	if err := m.checkLimit(doc); err != nil {
 		return nil, err
 	}
 
@@ -732,11 +740,17 @@ func (m *Manager) WriteChunk(sid, fid string, offset int64, r io.Reader, chunkDi
 	if err := m.guard([]string{doc.dir}); err != nil {
 		return 0, err
 	}
+	return m.writeChunk(doc, sid, *fd, offset, r, chunkDigest, contentLength)
+}
 
-	unlock := m.locks.lock(sid + "/" + fid)
+// writeChunk is WriteChunk for a session and a file that were found, with the
+// root its staging is in asked for. A commit finishes an empty file by it
+// (finishEmpty), and looks for its session no second time.
+func (m *Manager) writeChunk(doc sessionDoc, sid string, fd fileDoc, offset int64, r io.Reader, chunkDigest []byte, contentLength int64) (int64, error) {
+	unlock := m.locks.lock(sid + "/" + fd.ID)
 	defer unlock()
 
-	st, err := doc.readState(fid)
+	st, err := doc.readState(fd.ID)
 	if err != nil {
 		return 0, err
 	}
@@ -761,7 +775,7 @@ func (m *Manager) WriteChunk(sid, fid string, offset int64, r io.Reader, chunkDi
 			ErrTooLarge, contentLength, remaining)
 	}
 
-	part := doc.path(fid + PartSuffix)
+	part := doc.path(fd.ID + PartSuffix)
 	f, err := openStagedFile(part)
 	if err != nil {
 		return st.Offset, err
@@ -852,7 +866,7 @@ func (m *Manager) WriteChunk(sid, fid string, offset int64, r io.Reader, chunkDi
 	}
 	// Into the session's folder or nowhere: with the session discarded meanwhile
 	// that is gone, and a new one would hold a chunk of no upload.
-	if err := atomicwrite.WriteBytesInExisting(doc.path(fid+".meta"), b, ".meta-"); err != nil {
+	if err := atomicwrite.WriteBytesInExisting(doc.path(fd.ID+".meta"), b, ".meta-"); err != nil {
 		return st.Offset, fmt.Errorf("persist upload offset: %w", err)
 	}
 	if copyErr != nil && !errors.Is(copyErr, io.EOF) {
@@ -864,7 +878,7 @@ func (m *Manager) WriteChunk(sid, fid string, offset int64, r io.Reader, chunkDi
 }
 
 // Abandon removes a session's staging directory, or answers ErrCommitRunning
-// while its commit copies it into the library.
+// while its commit runs (hold).
 func (m *Manager) Abandon(sid string) error {
 	release := m.hold(sid, false)
 	if release == nil {
@@ -913,14 +927,25 @@ type CommitResult struct {
 
 // Commit brings every complete staged file into the library: by a rename, or,
 // where the session is staged elsewhere (WithStagingDir), by a copy and a
-// rename. A second commit of that session waits for this one and finds the
-// session gone.
+// rename. The session ends with the commit after which every one of its files is
+// in the library or was skipped for one that is there. Until then it stays, with
+// all that was sent and has not landed, and its next commit adds what is
+// missing. No failure is taken for a lasting one: an upload that can never land
+// goes at its age (Sweep), or once it is discarded.
+//
+// A second commit of a session waits for the one that runs, and then finds the
+// session gone or adds what that one could not. With a limit on the library
+// (WithLibraryLimitFile) commits run one at a time, and one whose files do not
+// fit is refused whole, its session kept.
 //
 // Per-file best-effort with an honest report: files that landed are real files,
 // so a partial album is incomplete rather than corrupt, and the caller is told
 // exactly which failed and why.
 func (m *Manager) Commit(sid string) (*CommitResult, error) {
 	defer m.hold(sid, true)()
+	if m.limit.file != "" {
+		defer m.limit.turn.lock("")()
+	}
 	doc, err := m.findSession(sid)
 	if err != nil {
 		return nil, err
@@ -931,15 +956,32 @@ func (m *Manager) Commit(sid string) (*CommitResult, error) {
 	// stays as it is, and its commit once the volume is back lands every file
 	// (backlog B776).
 	targets := m.commitTargets(doc)
-	if err := m.guard(targets); err != nil {
-		return nil, err
+	ready := func() error {
+		if err := m.guard(targets); err != nil {
+			return err
+		}
+		return doc.here("mount it and finish the upload, or discard the upload and start it again")
 	}
-	if err := doc.here("mount it and finish the upload, or discard the upload and start it again"); err != nil {
+	if err := ready(); err != nil {
 		return nil, err
 	}
 	if err := m.refuseDataDir(doc.Root, targets...); err != nil {
 		return nil, err
 	}
+	// Refused whole too, before the first file: a refusal once one has landed
+	// would leave part of an album in a library that has no room for the rest.
+	// Counting a library can take minutes, so the volumes are asked for again
+	// after it.
+	if err := m.checkLimit(doc); err != nil {
+		return nil, err
+	}
+	if m.limit.file != "" {
+		if err := ready(); err != nil {
+			return nil, err
+		}
+	}
+	m.limit.moved(doc.Files)
+	defer m.limit.moved(nil)
 	res := &CommitResult{Root: doc.Root}
 	dirs := make(map[string]struct{})
 
@@ -953,9 +995,17 @@ func (m *Manager) Commit(sid string) (*CommitResult, error) {
 		// violation and RenameWithRetry burns its whole budget before
 		// reporting failure — and the class of reasoning that has to be
 		// redone from scratch every time either side is edited.
-		unlock := m.locks.lock(sid + "/" + fd.ID)
-		out, dir := m.commitOne(doc, sid, fd)
-		unlock()
+		//
+		// An empty file is finished first, which takes that lock itself.
+		var out CommitOutcome
+		var dir string
+		if err := m.finishEmpty(doc, sid, fd); err != nil {
+			out = CommitOutcome{Path: fd.RelPath, Status: "failed", Reason: pathless(err), Bytes: fd.Size}
+		} else {
+			unlock := m.locks.lock(sid + "/" + fd.ID)
+			out, dir = m.commitOne(doc, sid, fd)
+			unlock()
+		}
 
 		switch out.Status {
 		case "committed":
@@ -967,6 +1017,8 @@ func (m *Manager) Commit(sid string) (*CommitResult, error) {
 			res.Skipped++
 		default:
 			res.Failed++
+			// Each of them here: the console names the first alone.
+			logger.Warn("an uploaded file could not be added to the library", "session", sid, "path", out.Path, "reason", out.Reason)
 		}
 		res.Outcomes = append(res.Outcomes, out)
 	}
@@ -976,10 +1028,30 @@ func (m *Manager) Commit(sid string) (*CommitResult, error) {
 	}
 	sort.Strings(res.ScanDirs)
 
-	if err := m.removeSession(doc, sid); err != nil {
-		logger.Warn("remove staging dir after commit", "session", sid, "err", err)
+	if res.Failed == 0 {
+		if err := m.removeSession(doc, sid); err != nil {
+			logger.Warn("remove staging dir after commit", "session", sid, "err", err)
+		}
 	}
 	return res, nil
+}
+
+// finishEmpty records a file that has no bytes as sent, and leaves one that was
+// recorded, and every other file, as it is. A client that sends bytes in chunks
+// has none to send for it, as the console does not, and without this its session
+// would never end.
+func (m *Manager) finishEmpty(doc sessionDoc, sid string, fd fileDoc) error {
+	if fd.Size > 0 {
+		return nil
+	}
+	if st, err := doc.readState(fd.ID); err != nil || st.SHA256 != "" {
+		return nil // commitOne answers for a record that cannot be read
+	}
+	err := m.stillThere(doc, doc.dir)
+	if err == nil {
+		_, err = m.writeChunk(doc, sid, fd, 0, strings.NewReader(""), nil, 0)
+	}
+	return err
 }
 
 // commitOne brings ONE staged file into the library. The caller holds this
@@ -1010,7 +1082,7 @@ func (m *Manager) commitOne(doc sessionDoc, sid string, fd fileDoc) (CommitOutco
 		err = m.refuseDataDir(doc.Root, dest)
 	}
 	if err != nil {
-		out.Status, out.Reason = "failed", fsutil.ErrorWithoutPath(err)
+		out.Status, out.Reason = "failed", pathless(err)
 		return out, ""
 	}
 	// The collision check and the rename must be atomic AGAINST OTHER
@@ -1033,25 +1105,19 @@ func (m *Manager) commitOne(doc sessionDoc, sid string, fd fileDoc) (CommitOutco
 	unlockDest := m.destLocks.lock(destLockKey(dest))
 	defer unlockDest()
 
-	if !doc.Overwrite {
-		// A failed check is not "nothing there". os.Rename replaces, so
-		// going ahead on EIO or ESTALE would overwrite a file the stat
-		// could not see.
-		switch presence, reason := fsutil.StatDestination(m.destStat, dest); presence {
-		case fsutil.DestPresent:
-			out.Status, out.Reason = "skipped", "a file already exists at this path"
-			return out, ""
-		case fsutil.DestUnreadable:
-			out.Status, out.Reason = "failed", reason
-			return out, ""
-		}
+	part := doc.path(fd.ID + PartSuffix)
+	if out.Status, out.Reason = m.settled(doc, fd, st, dest); out.Status != "" {
+		return out, ""
 	}
-	part, reason := doc.path(fd.ID+PartSuffix), error.Error
 	from, own := part, filepath.Join(doc.Root, StagingDirName)
 	if filepath.Dir(part) != filepath.Join(own, sid) {
-		from, reason = filepath.Join(own, "."+newID()+".tmp"), pathless
-		if err := m.copyIn(doc, part, from, dest, st); err != nil {
-			out.Status, out.Reason = "failed", reason(err)
+		from = filepath.Join(own, "."+newID()+".tmp")
+		err := m.copyIn(doc, part, from, dest, st)
+		if errors.Is(err, errPartChanged) {
+			err = m.startOver(doc, fd, st, dest, err)
+		}
+		if err != nil {
+			out.Status, out.Reason = "failed", pathless(err)
 			return out, ""
 		}
 		defer func() { _ = os.Remove(from) }() // of a copy that landed, nothing is left there
@@ -1066,18 +1132,18 @@ func (m *Manager) commitOne(doc sessionDoc, sid string, fd fileDoc) (CommitOutco
 		// So is the library: an open file outlives the unmount of its disk, so
 		// the copy may have ended well after it, and an album's folder on the
 		// bare mount point would have the guard take that for the library.
-		if err := doc.here("upload the file again once it is mounted"); err != nil {
-			out.Status, out.Reason = "failed", reason(err)
+		if err := doc.here("try again once it is mounted"); err != nil {
+			out.Status, out.Reason = "failed", pathless(err)
 			return out, ""
 		}
 	}
 	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
-		out.Status, out.Reason = "failed", reason(err)
+		out.Status, out.Reason = "failed", pathless(err)
 		return out, ""
 	}
 	// RenameWithRetry absorbs the Windows scan-on-close window.
 	if err := atomicwrite.RenameWithRetry(from, dest); err != nil {
-		out.Status, out.Reason = "failed", reason(err)
+		out.Status, out.Reason = "failed", pathless(err)
 		return out, ""
 	}
 	if err := fsutil.SyncParentDir(dest); err != nil {
@@ -1092,6 +1158,56 @@ func (m *Manager) commitOne(doc sessionDoc, sid string, fd fileDoc) (CommitOutco
 		return out, d
 	}
 	return out, "."
+}
+
+// settled is the outcome of a file that is not to be brought in, or whose staged
+// file cannot be, and empty where it is to be. commitOne asks it under both its
+// locks, before it writes anything, and once it has read st, the file's record.
+// A staging disk that went away since, or went and came back, is no staged file
+// that is gone (stagedFile), so nothing passes for landed because of it.
+//
+// No record says that a file landed under an earlier commit of its session. Its
+// staged file does, which leaves the session's folder only once the file is in
+// the library: where it is gone, the file is there already, or it is lost and
+// starts over. Under a session that overwrites, a file of its size is taken for
+// it. So an old file of exactly that size reads as landed where somebody removed
+// the new one's staged file by hand; a staged file that could not be removed once
+// it had landed is brought in again, the same bytes over the same; and a file
+// that landed and was deleted since, or was given another size where the session
+// overwrites, by a tag editor say, reads as lost and is sent again.
+func (m *Manager) settled(doc sessionDoc, fd fileDoc, st fileState, dest string) (status, reason string) {
+	info, gone, err := doc.stagedFile(fd.ID)
+	if !doc.Overwrite || gone {
+		landed := false
+		presence, unreadable := fsutil.StatDestination(func(path string) (os.FileInfo, error) {
+			info, err := m.destStat(path)
+			landed = err == nil && info.Mode().IsRegular() && info.Size() == fd.Size
+			return info, err
+		}, dest)
+		switch {
+		case presence == fsutil.DestPresent && !doc.Overwrite:
+			return "skipped", "a file already exists at this path"
+		case landed:
+			return "skipped", "it is in the library already"
+		case presence == fsutil.DestUnreadable:
+			// A failed check is not "nothing there". os.Rename replaces, so
+			// going ahead on EIO or ESTALE would overwrite a file the stat
+			// could not see.
+			return "failed", unreadable
+		}
+	}
+	switch {
+	case gone:
+		err = m.startOver(doc, fd, st, dest, errPartGone)
+	case info != nil && info.Size() != fd.Size:
+		// A rename would bring it in as it is. Its bytes are compared where
+		// they are copied (copyIn), and only there.
+		err = m.startOver(doc, fd, st, dest, errPartChanged)
+	}
+	if err != nil {
+		return "failed", pathless(err)
+	}
+	return "", ""
 }
 
 // destLockKey folds a commit destination so two spellings of one file take one

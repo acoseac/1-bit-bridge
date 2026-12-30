@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"io"
@@ -111,6 +112,39 @@ func TestAPublicBridgesFirstUploadIntoARootNotMadeYetMakesIt(t *testing.T) {
 	}
 	if !slices.ContainsFunc(entries, func(e os.DirEntry) bool { return e.Name() == ".bridge-upload" }) {
 		t.Errorf("the root's folder holds %v, want the upload's staging", entries)
+	}
+}
+
+// TestAPublicBridgesFirstUploadIntoARootNotMadeYetIsHeldToTheLibrarysLimit: the
+// same start with upload.libraryLimitFile. A root that isn't made yet holds
+// nothing, so its first upload is taken where the limit has room for it, and
+// refused where not, nothing made. A new number is taken with no restart.
+func TestAPublicBridgesFirstUploadIntoARootNotMadeYetIsHeldToTheLibrarysLimit(t *testing.T) {
+	var limit string
+	setLimit := func(text string) {
+		t.Helper()
+		if err := cmp.Or(os.WriteFile(limit+".new", []byte(text), 0o600), os.Rename(limit+".new", limit)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	console, session, lib, stderr := publicServeOverRoot(t, func(lib, cfgPath string) {
+		limit = filepath.Join(filepath.Dir(cfgPath), "library-limit")
+		setLimit("3\n")
+		appendToFile(t, cfgPath, "  libraryLimitFile: library-limit\n")
+		if err := os.RemoveAll(lib); err != nil {
+			t.Fatal(err)
+		}
+	})
+	code, out := postUpload(t, console, session, stderr)
+	if code != http.StatusInsufficientStorage || out["error"] != "insufficient_storage" || out["freeBytes"] != 3.0 || out["neededBytes"] != 4.0 {
+		t.Errorf("an upload one byte over the limit = %d %v, want 507 insufficient_storage, 3 bytes free and 4 needed", code, out)
+	}
+	if _, err := os.Lstat(lib); !os.IsNotExist(err) {
+		t.Errorf("the refused upload made the root's folder: %v", err)
+	}
+	setLimit("4\n")
+	if code, out := postUpload(t, console, session, stderr); code != http.StatusCreated {
+		t.Errorf("the first upload into a root not made yet, one that fits exactly = %d %v, want 201", code, out)
 	}
 }
 

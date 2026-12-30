@@ -6769,6 +6769,7 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		// tests, which is why they were green.
 		upload.WithReclaimable(trashMgr.Reclaimable),
 		upload.WithStagingDir(cfg.Upload.StagingDir),
+		upload.WithLibraryLimitFile(cfg.Upload.LibraryLimitFile),
 		upload.WithDataDir(dataDir),
 		upload.WithRootGuard(writeGuard))
 	// A restore and a commit of one path share the commit's destination lock.
@@ -7247,18 +7248,20 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 	// Started here, after adminSrv exists; the nudge channel's buffer
 	// carries anything fired in the gap.
 	consoleLANServer.Store(adminSrv)
-	startCatalogInvalidator(scanCtx, catalogNudge, adminSrv)
+	folderRootAgain := make(chan struct{}, 1)
+	startCatalogInvalidator(scanCtx, catalogNudge, adminSrv, folderRootAgain)
 
 	// Build the player's library snapshot ahead of the first request.
 	// Without this the first person to open the console after a restart
 	// pays the whole fold synchronously — and since the snapshot is
 	// invalidated lazily, an operator who visits occasionally pays it on
-	// essentially every visit. Joined to bgWriters so the fold cannot
+	// essentially every visit. Then the first page of Folders, and that
+	// again after each full scan. Joined to bgWriters so the fold cannot
 	// still be streaming the store after Store.Close.
 	bgWriters.Add(1)
 	go func() {
 		defer bgWriters.Done()
-		adminSrv.WarmLibraryCatalog(scanCtx)
+		warmConsole(scanCtx, adminSrv.WarmLibraryCatalog, adminSrv.PrepareFolderRoot, folderRootAgain)
 	}()
 
 	adminCtx, adminCancel := context.WithCancel(context.Background())

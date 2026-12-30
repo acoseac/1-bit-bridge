@@ -5,6 +5,7 @@ paths:
   - "internal/trash/**"
   - "cmd/bridge/status*.go"
   - "internal/librarycat/quality.go"
+  - "internal/manifest/unmarked_writes*.go"
 ---
 # Admin console and the web player
 
@@ -62,6 +63,7 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   Invalidation is LAZY (an epoch bump; the next reader rebuilds) — that IS the
   debounce, because an eager rebuild re-folds the library at every bump: a full
   scan's end, a delete's retired rows, each folder the console scans (B1838).
+- **The folder browser gives a kept answer again only while every fact it was computed from reads the same (`folder_answers.go`)** (2026-12-29, backlog B1997). **Don't write a table its queries read without moving the watermark or `Store.UnmarkedWrites`, let anything reach an answer past its question, its facts and its decoder verdicts, keep one whose count failed or that a write overtook, or share a computation by its question alone.** → History-rules-admin-console.md
 - **An album is a SET of tracks, never a path prefix.** `FolderPath` is the
   common directory, and on a real library ~8% of albums share one — so a prefix
   submit enqueues every neighbour and a prefix delete reclaims their sidecars. A
@@ -157,6 +159,8 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   wherever the library is a separate mount — the normal case. Only
   `upload.stagingDir`, off unless set, stages elsewhere (the next bullet).
 - **With `upload.stagingDir` set, a new session is staged in that folder under a hash of its root and leaves a mark in the root's own `.bridge-upload/` (`sessionDoc.mark`); its commit asks for the mark at its start and for each file, copies the file to a new hidden one there, hashing what it writes and reading nothing back, syncs, closes, asks for the mark again, renames the copy into place and deletes the part last** (2026-12-28, backlog B1946, two rounds) **Don't write under a file's final name or remove first what it replaces, copy a file without asking the guard and for the mark, make a folder in the library after a copy without asking for the mark again, take a mark away before its session or because its session is not found (it goes by its age), claim the mark shows more than that the library changed after the upload began, tell a session's root by its manifest, look for a session anywhere but in `places`, look again for the folder a session was found in (`sessionDoc.dir`) or make it again, let a place that cannot be read hide a session in another or a list leave one out, let the sweep or an abandon touch a session whose commit runs, remove from that folder anything but an expired session of a configured root, or fall back to the library where the folder cannot be used.** → History-rules-admin-console.md
+- **With `upload.libraryLimitFile` set, an upload that would take the library over the number in that file is refused at its create and again, whole and before its first file, at its commit, which asks for the volumes once more after the count and keeps its session; every regular file under every configured root counts, trash and files no scan knows included, but for each root's own `.bridge-upload`, the data directory, a nested root's second time and a folder a volume keeps for itself at its top that may not be read (`volumesOwn`); a count kept for two minutes may only say yes; and commits run one at a time, each holding its session** (2026-12-29, backlog B2004) **Don't refuse a file of a commit that has begun, refuse from a kept count, keep a count a commit ran beside, take a missing or malformed limit file for no limit or for the last one, take a failed walk for zero, count a root without asking its guard, tell the data directory by its name, widen `volumesOwn` to a folder that can hold the library's files, look up what an overwrite replaces outside the root, put the limit's file or a path in an answer, or read or count anything while the setting is off.** → History-rules-admin-console.md
+- **An upload's session ends with the commit after which every file is in the library or was skipped for one that is there; any failure keeps it, the console answering 409 `upload_incomplete`, and the next commit adds what is missing** (2026-12-30, backlog B2008) **Don't end a session over a failure, judge one lasting, answer one with a success, write down that a file landed or tell it by anything but its missing part, start a file over for any cause but a part gone or changed, without asking for the library, by removing its meta or making it younger, run two commits of one session at once, or put a path of the host in a reason.** → History-rules-admin-console.md
 - **An upload may name a dot-named folder where a scan walks it ("...And Justice for All", ".38 Special") and no other: each folder of its path is asked `fsutil.HiddenDir`, and the file its leading dot alone, since a scan takes no dot-named file** (2026-12-23, backlog B1651) **Don't take a segment's role from anything but its place in the path, ask `HiddenDir` of the file, or ask `ValidateRelPath` or `IsUnderStaging` about a folder's path alone.** → History-rules-admin-console.md
 - **The durable upload offset is the meta record, never the staged file's
   size**; ordering is bytes → fsync → offset → fsync, and every open truncates
@@ -186,25 +190,7 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   purge-all. (`TestAnEmptyIDListDoesNotEmptyTheTrash`,
   `TestPurgeOfAnEmptySliceRefuses`, `TestPurgeWithNoIDsEmptiesEverything`,
   `TestPurgeIsWhatActuallyReclaims`.)
-- **A library path is never trimmed** (2026-10-09, backlog B178).
-  `validRel` and `splitID` refuse a path or id that `strings.TrimSpace`
-  would change, and `ValidateRelPath` refuses the same shape, so an upload
-  cannot create a file the trash API cannot name. The refusal is for the
-  whole trash request, before any move: one padded path answers 400 and
-  leaves every file where it was. `validRel` removes one leading `/` and
-  then checks, so `"/ Various/Album/01.flac"` is the padded name
-  `" Various/..."`. Checking before the strip let it through, Trash moved
-  that file, and `List`'s id failed `splitID`, so Restore and `Purge(nil)`
-  could not name it. `ValidateRelPath` refuses a leading `/` as absolute
-  and does not strip one, so its padding check stays on the raw string.
-  A space inside a segment (`Artist/ Album/01.flac`) is that segment's
-  own name. Upload can create it (a segment that ends in a space or a dot
-  is what Windows strips, and a leading space inside a segment is kept),
-  and trash must still be able to name it. (`TestAPaddedPathDoesNotTrashTheUnpaddedFile`,
-  `TestALeadingSlashThenASpaceIsRefused`, `TestValidateRelPath`.)
-  `planScanDirs` trims nothing either: a folder may end in a no-break
-  space, and trimmed it can be its neighbour's name (B1651,
-  `TestAnUploadsScanReadsItsOwnFolderNotItsNeighbourWithoutTheSpace`).
+- **A library path is never trimmed: the trash (`validRel`, `splitID`) and an upload (`ValidateRelPath`) refuse one `strings.TrimSpace` would change, the trash its whole request before any move, and a space inside a segment is that segment's own** (2026-10-09, backlog B178) → History-rules-admin-console.md
 - **A destination that cannot be stated is not "nothing there"**
   (2026-10-09, backlog B179). `commitOne` (when not overwriting) and
   `Restore` proceed only on `fs.ErrNotExist`. Any other stat error fails
@@ -247,10 +233,10 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   kept its staging folder while its library content went, or an old session's
   staging left on a bare mount point; asked at every chunk, the answer never
   kept; staging in `upload.stagingDir`'s folder is in no root, so its chunks
-  are taken, B1946), a commit's destinations (`commitTargets`; one that copies
-  asks again before each file, `copyIn`, and for the upload's mark as well,
-  since this guard takes a bare mount point for a library nothing is indexed
-  of, B1946), a restore's
+  are taken, B1946), a commit's destinations (`commitTargets`; asked again
+  before a file is copied, finished empty or started over (`stillThere`,
+  B2008), and for the upload's mark as well, since this guard takes a bare
+  mount point for a library nothing is indexed of, B1946), a restore's
   (`guardRestore`). A session in no root, or a restore entry in no root's
   trash, asks every root's own look, since its id names no root: with more
   than one root, one gone for good is then answered so too while any root's
@@ -347,8 +333,8 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   3): the page changes the list itself where the server's answer has
   changed before a read could say so, Stop putting its session on it (in
   place of the copy the list holds already, if any) and taking off, once
-  answered, a commit's session whatever its files' outcomes and whether or
-  not the run still owns the page, Discard it's, and the one the pre-flight
+  answered, the session of a commit that succeeded (B2008), whether or not
+  the run still owns the page, Discard it's, and the one the pre-flight
   deleted; each change advances the generation and draws the banner again
   from the list's first session (`changeResumable`, `forgetResumable`,
   `renderResumable`). A read asked under an older generation, or older
@@ -422,29 +408,7 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   `scrollWidth == clientWidth` rather than eyeballing it. (2026-09-20)
 
 - **A control the server will refuse must not look live, and the panel reads the refusal's own predicate** (2026-09-28) **Don't serve the configured `optimizeEnabled` instead** **The panel-wide note must close wherever the upscale gate does** → History-rules-admin-console.md
-- **A tray redraws the page only through its spec's `onSaved`, and a page
-  redraws only for a switch it draws from** (2026-09-28, CodeRabbit on
-  #1068). A feature tray saves one switch and repaints nothing else, so
-  after the CarPlay kind's tray said "Saved." the row beside it still said
-  "switched off" over a disabled button until the next render.
-  `saveTrayField` calls `onSaved(field)` once for a save the server
-  answered `live` (with a reason or without), after the snapshot, the
-  status line and every other tray have the new value, and outside the
-  `try`, so a callback that throws cannot turn a save that landed into
-  "Save failed". Never for `restart` or `unchanged`: nothing on the page
-  moved, and a redraw that took the tray would take the restart
-  instruction in it with it. The variant panel's trays call its own
-  redraw (the bullet on the panel's in-place redraw, below): the CarPlay
-  kind's tray for its one switch, and the panel-wide tray for
-  `upscaleEnabled`, and for `optimizeEnabled` once generation is on:
-  while it is off nothing the panel draws depends on the CarPlay switch,
-  so a redraw for it would fetch and repaint the same panel for nothing,
-  the reason Generate does not redraw either. **Don't make a tray redraw
-  by itself, or a page redraw for every field.**
-  `TestATrayCallsOnSavedOnlyAfterASaveTheServerAppliedLive` runs the
-  shipped `buildFeatureTray` and save under node, and
-  `TestAVariantTraySaveRedrawsThePanelWhereTheSwitchChangesIt` the shipped
-  panel on the summaries the album detail serves.
+- **A tray redraws the page only through its spec's `onSaved`, and a page redraws only for a switch it draws from** (2026-09-28, CodeRabbit on #1068): once for a save answered `live`, never for `restart` or `unchanged`. **Don't make a tray redraw by itself, or a page redraw for every field.** → History-rules-admin-console.md
 - **…and a page that redraws after a save reads what it draws from the server, never the page seed** (2026-09-28, backlog B35) **nothing a gear on a player page can save belongs in it** **The player also drops the trays' shared settings snapshot on every route** **A drop also discards the answer to a request made before it** → History-rules-admin-console.md
 - **…and a tray save gives focus back to its switch** (2026-09-28). A save
   disables its switch while the PATCH is out, and a browser moves focus off
@@ -553,7 +517,7 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
 - **The dashboard's player checklist panel shows `GET /api/output/checklist` and is hidden unless the bridge is a player; its Phone line opens the Devices page's own pairing dialog** (B473 B2c). The dialog is one template, `layout.html`'s `pair-dialog`, filled by `pairDialogData` and rendered by `devices.html` and `dashboard.html`, with one opener in app.js (`initPairModal`), which is the one place the console mints a pairing token. The panel loads with the page and on Check again, never on a poll or the SSE tick, and paints with `textContent`. The checklist's lines and words are `internal/outputcheck`'s (output.md). **Don't copy the dialog or its submit into a second place, and don't poll the checklist.** `TestTheDashboardCarriesThePlayerChecklistAndThePairingQR`, `TestThePlayerChecklistScriptIsWired`, `TestOutputChecklistIsInactiveOffAPlayer` and `TestOutputChecklistPassesTheLinesThrough` pin it; the script is pinned structurally, so a node-run test of `renderPlayerChecklist` is still open.
 - **One function shows a new token, `showPairToken`: whole, under the heading of the write that made it, in the dialog of the page shown as the answer comes; and one mint or rotation is out at a time on the whole page (`pairTokenOut`, asked first by Pair manually, the Phone line, Generate and Rotate, cleared in a `finally`)** (2026-12-25, backlog B1101). **Don't fill the dialog anywhere else, look its elements up as the page is wired, send a second such write while one is out, ask after Rotate's `confirm`, or put a token in an alert.** `TestOneTokenAtATimeEachUnderItsOwnHeading` pins it under node.
 - **A console save of bridge.yaml that is refused or fails answers 500 `save-config` with what to do in words, never the error's text, and logs the error** (2026-10-30, B604, the 0.2.2 logging audit) **Don't write a config save's error text into a console body; add a class to `saveConfigRefusal` with its remedy instead; and don't log the left-unloadable refusal's error again on the console's line, or drop another refusal's.** → History-rules-admin-console.md
-- **…and so does every other console error body that carried a filesystem error: what failed and what to do, in words that name no path, with the error logged whole at Error** **Don't write a filesystem error's text, or a path a request carried or resolved, into a console error body; add a class with its remedy.** → History-rules-admin-console.md
+- **…and so does every other console error body that carried a filesystem error: what failed and what to do, in words that name no path, with the error logged whole at Error** **Don't write a filesystem error's text, or a path a request carried or resolved (but an upload's file by its path in the library, in 409 `upload_incomplete`, B2008), into a console error body; add a class with its remedy.** → History-rules-admin-console.md
 - **…and the console's install and rollback answer backlog B898's three classes in fixed words that name no path, before every other class: 500 `recovery-required` for a binary not on disk (a put-back that left none, or the recovery latch's refusal), 500 `marker-not-restored`, and 409 `binary-in-use` for a hold that ended it with the binary in place, each error logged whole at Error (`mapUpdaterError`, `updaterWords`, `logUpdaterFailure`; `classifyUpdateError`)** (2026-11-15, backlog B898). **Don't put an updater error's text or a path in these answers, or answer a class out of that precedence.** `TestTheConsoleAnswersEachUpdaterOutcomeInWords` and `TestClassifyUpdateError` pin it; what stays open beside it is backlog B898's F2.
 - **The console's backups read the snapshots' manifests and name no path, and the verification of a snapshot it takes is a job of the server's** (2026-11-09, backlog B653 PR 1; the rules of the verification itself are `backup.md`'s) **Don't verify on the request's context, answer the create before the capture is written, put a path back in a backups body, log a published or unfinished write as not recorded, or let a backups surface run a verification or read the live database.** → History-rules-admin-console.md
 - **The console's server takes its `ErrorLog` from handshakelog on plain HTTP too** (2026-10-31, B604's second round). It was nil there, net/http's default, on the reasoning that plain HTTP has no handshake to fail, and net/http's recovered-panic line names the client it was serving; `ServeListener` starts from `handshakelog.ErrorLog()` and its TLS branch takes Wrap's pair, as before. **Don't leave it nil.** `TestEveryServeHTTPServerRedactsPeerAddresses` (cmd/bridge) finds every `http.Server` in the module.
