@@ -159,6 +159,7 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   wherever the library is a separate mount — the normal case. Only
   `upload.stagingDir`, off unless set, stages elsewhere (the next bullet).
 - **With `upload.stagingDir` set, a new session is staged in that folder under a hash of its root and leaves a mark in the root's own `.bridge-upload/` (`sessionDoc.mark`); its commit asks for the mark at its start and for each file, copies the file to a new hidden one there, hashing what it writes and reading nothing back, syncs, closes, asks for the mark again, renames the copy into place and deletes the part last** (2026-12-28, backlog B1946, two rounds) **Don't write under a file's final name or remove first what it replaces, copy a file without asking the guard and for the mark, make a folder in the library after a copy without asking for the mark again, take a mark away before its session or because its session is not found (it goes by its age), claim the mark shows more than that the library changed after the upload began, tell a session's root by its manifest, look for a session anywhere but in `places`, look again for the folder a session was found in (`sessionDoc.dir`) or make it again, let a place that cannot be read hide a session in another or a list leave one out, let the sweep or an abandon touch a session whose commit runs, remove from that folder anything but an expired session of a configured root, or fall back to the library where the folder cannot be used.** → History-rules-admin-console.md
+- **With `upload.libraryLimitFile` set, an upload that would take the library over the number in that file is refused at its create and again, whole and before its first file, at its commit, which asks for the volumes once more after the count and keeps its session; every regular file under every configured root counts, trash and files no scan knows included, but for each root's own `.bridge-upload`, the data directory, a nested root's second time and a folder a volume keeps for itself at its top that may not be read (`volumesOwn`); a count kept for two minutes may only say yes; and commits run one at a time, each holding its session** (2026-12-29, backlog B2004) **Don't refuse a file of a commit that has begun, refuse from a kept count, keep a count a commit ran beside, take a missing or malformed limit file for no limit or for the last one, take a failed walk for zero, count a root without asking its guard, tell the data directory by its name, widen `volumesOwn` to a folder that can hold the library's files, look up what an overwrite replaces outside the root, put the limit's file or a path in an answer, or read, count or hold anything while the setting is off.** → History-rules-admin-console.md
 - **An upload may name a dot-named folder where a scan walks it ("...And Justice for All", ".38 Special") and no other: each folder of its path is asked `fsutil.HiddenDir`, and the file its leading dot alone, since a scan takes no dot-named file** (2026-12-23, backlog B1651) **Don't take a segment's role from anything but its place in the path, ask `HiddenDir` of the file, or ask `ValidateRelPath` or `IsUnderStaging` about a folder's path alone.** → History-rules-admin-console.md
 - **The durable upload offset is the meta record, never the staged file's
   size**; ordering is bytes → fsync → offset → fsync, and every open truncates
@@ -424,29 +425,7 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   `scrollWidth == clientWidth` rather than eyeballing it. (2026-09-20)
 
 - **A control the server will refuse must not look live, and the panel reads the refusal's own predicate** (2026-09-28) **Don't serve the configured `optimizeEnabled` instead** **The panel-wide note must close wherever the upscale gate does** → History-rules-admin-console.md
-- **A tray redraws the page only through its spec's `onSaved`, and a page
-  redraws only for a switch it draws from** (2026-09-28, CodeRabbit on
-  #1068). A feature tray saves one switch and repaints nothing else, so
-  after the CarPlay kind's tray said "Saved." the row beside it still said
-  "switched off" over a disabled button until the next render.
-  `saveTrayField` calls `onSaved(field)` once for a save the server
-  answered `live` (with a reason or without), after the snapshot, the
-  status line and every other tray have the new value, and outside the
-  `try`, so a callback that throws cannot turn a save that landed into
-  "Save failed". Never for `restart` or `unchanged`: nothing on the page
-  moved, and a redraw that took the tray would take the restart
-  instruction in it with it. The variant panel's trays call its own
-  redraw (the bullet on the panel's in-place redraw, below): the CarPlay
-  kind's tray for its one switch, and the panel-wide tray for
-  `upscaleEnabled`, and for `optimizeEnabled` once generation is on:
-  while it is off nothing the panel draws depends on the CarPlay switch,
-  so a redraw for it would fetch and repaint the same panel for nothing,
-  the reason Generate does not redraw either. **Don't make a tray redraw
-  by itself, or a page redraw for every field.**
-  `TestATrayCallsOnSavedOnlyAfterASaveTheServerAppliedLive` runs the
-  shipped `buildFeatureTray` and save under node, and
-  `TestAVariantTraySaveRedrawsThePanelWhereTheSwitchChangesIt` the shipped
-  panel on the summaries the album detail serves.
+- **A tray redraws the page only through its spec's `onSaved`, and a page redraws only for a switch it draws from** (2026-09-28, CodeRabbit on #1068): once for a save answered `live`, never for `restart` or `unchanged`. **Don't make a tray redraw by itself, or a page redraw for every field.** → History-rules-admin-console.md
 - **…and a page that redraws after a save reads what it draws from the server, never the page seed** (2026-09-28, backlog B35) **nothing a gear on a player page can save belongs in it** **The player also drops the trays' shared settings snapshot on every route** **A drop also discards the answer to a request made before it** → History-rules-admin-console.md
 - **…and a tray save gives focus back to its switch** (2026-09-28). A save
   disables its switch while the PATCH is out, and a browser moves focus off

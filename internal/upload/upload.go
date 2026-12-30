@@ -52,8 +52,8 @@ var (
 	// ErrStagingNotWritable is its like for the folder upload.stagingDir names.
 	ErrStagingNotWritable = errors.New("upload: the folder upload.stagingDir names is not writable")
 
-	// ErrCommitRunning refuses an abandon while the session's commit copies
-	// its files into the library (Manager.hold).
+	// ErrCommitRunning refuses an abandon while the session's commit runs
+	// (Manager.hold).
 	ErrCommitRunning = errors.New("upload: the session is being finished or removed")
 )
 
@@ -151,13 +151,16 @@ type Manager struct {
 	dataDir   fsutil.DataDir // the bridge's own (WithDataDir)
 
 	// stagingDir is where new sessions are staged, empty for each root's own
-	// folder (WithStagingDir). The three below serve that setting alone: what
-	// a commit, an abandon and the sweep hold a session by, the file a commit
-	// copies into, and whether the folder and a root share a disk.
+	// folder (WithStagingDir). openCopy, the file a commit copies into, and
+	// oneVolume, whether the folder and a root share a disk, serve that setting
+	// alone. commits, what a commit, an abandon and the sweep hold a session
+	// by, serves the limit below too (hold).
 	stagingDir string
 	commits    *keyedLocks
 	openCopy   func(name string) (copyFile, error)
 	oneVolume  func(a, b string) (bool, error)
+
+	limit libraryLimit // the library's size limit (WithLibraryLimitFile)
 
 	now func() time.Time
 }
@@ -209,6 +212,7 @@ func NewManager(cfg Config, roots func() []string, opts ...Option) *Manager {
 		freeBytes: defaultFreeBytes,
 		commits:   newKeyedLocks(),
 		oneVolume: transcode.SameVolume,
+		limit:     libraryLimit{read: readLimit, walk: fsutil.WalkConfigured, turn: newKeyedLocks()},
 		now:       time.Now,
 		// A new file, never one that is there. Its mode is a staged file's
 		// (openStagedFile), and the one it keeps in the library.
@@ -423,6 +427,9 @@ func (m *Manager) Create(decls []FileDecl, opts CreateOptions) (*Session, error)
 		return nil, err
 	}
 	if err := m.checkSpace(root, total); err != nil {
+		return nil, err
+	}
+	if err := m.checkLimit(doc); err != nil {
 		return nil, err
 	}
 
@@ -864,7 +871,7 @@ func (m *Manager) WriteChunk(sid, fid string, offset int64, r io.Reader, chunkDi
 }
 
 // Abandon removes a session's staging directory, or answers ErrCommitRunning
-// while its commit copies it into the library.
+// while its commit runs (hold).
 func (m *Manager) Abandon(sid string) error {
 	release := m.hold(sid, false)
 	if release == nil {
@@ -914,13 +921,18 @@ type CommitResult struct {
 // Commit brings every complete staged file into the library: by a rename, or,
 // where the session is staged elsewhere (WithStagingDir), by a copy and a
 // rename. A second commit of that session waits for this one and finds the
-// session gone.
+// session gone. With a limit on the library (WithLibraryLimitFile) commits run
+// one at a time, and one whose files do not fit is refused whole, its session
+// kept.
 //
 // Per-file best-effort with an honest report: files that landed are real files,
 // so a partial album is incomplete rather than corrupt, and the caller is told
 // exactly which failed and why.
 func (m *Manager) Commit(sid string) (*CommitResult, error) {
 	defer m.hold(sid, true)()
+	if m.limit.file != "" {
+		defer m.limit.turn.lock("")()
+	}
 	doc, err := m.findSession(sid)
 	if err != nil {
 		return nil, err
@@ -931,15 +943,31 @@ func (m *Manager) Commit(sid string) (*CommitResult, error) {
 	// stays as it is, and its commit once the volume is back lands every file
 	// (backlog B776).
 	targets := m.commitTargets(doc)
-	if err := m.guard(targets); err != nil {
-		return nil, err
+	ready := func() error {
+		if err := m.guard(targets); err != nil {
+			return err
+		}
+		return doc.here("mount it and finish the upload, or discard the upload and start it again")
 	}
-	if err := doc.here("mount it and finish the upload, or discard the upload and start it again"); err != nil {
+	if err := ready(); err != nil {
 		return nil, err
 	}
 	if err := m.refuseDataDir(doc.Root, targets...); err != nil {
 		return nil, err
 	}
+	// Refused whole too, before the first file: a refusal once one has landed
+	// would end the session, and lose what was sent with it. Counting a library
+	// can take minutes, so the volumes are asked for again after it.
+	if err := m.checkLimit(doc); err != nil {
+		return nil, err
+	}
+	if m.limit.file != "" {
+		if err := ready(); err != nil {
+			return nil, err
+		}
+	}
+	m.limit.moved(doc.Files)
+	defer m.limit.moved(nil)
 	res := &CommitResult{Root: doc.Root}
 	dirs := make(map[string]struct{})
 

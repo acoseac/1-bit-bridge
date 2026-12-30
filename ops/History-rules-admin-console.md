@@ -798,7 +798,8 @@
   and synced there. On a network share, a slow disk or a mounted object store
   that is where an upload's time goes. The setting is off unless an operator
   names a folder. Without it a commit is the rename it was, nothing is held
-  (`hold`), no mark is made or asked for, and no other place is looked at.
+  (`hold`; since B2004 a library with a limit, the next bullet, holds its
+  commits too), no mark is made or asked for, and no other place is looked at.
   Three things changed for such a bridge too: a root whose folder cannot be
   read hides no session in another (`findSession`), a session's manifest and a
   chunk's progress go only into a folder that is there
@@ -970,6 +971,105 @@
   `TestAFileInACopysWayStays`, `TestACopyThatFailedIsNotSynced`,
   `TestACopyIsNeverAFileThatIsThere` and `TestACommitCrossesRealDisks` pin
   it.)
+
+- **With `upload.libraryLimitFile` set, an upload that would take the library
+  over the number in that file is refused at its create and again, whole and
+  before its first file, at its commit, which keeps its session; every regular
+  file under every configured root counts, trash and files no scan knows
+  included, but for each root's own `.bridge-upload`, the data directory and a
+  nested root's second time; a count kept for two minutes may only say yes; and
+  commits run one at a time, each holding its session** (2026-12-29, backlog
+  B2004). Whoever runs a bridge for somebody else could bound the library only
+  with a filesystem quota, which reads as a full disk, cannot be set below what
+  is there already, and which not every store has. The setting is off unless it
+  names a file, and then `checkLimit`, `hold` and `moved` return at once:
+  nothing is read, walked, locked or held.
+
+  **The commit is refused whole.** A commit ends its session whatever became of
+  its files, so refusing one file in `commitOne` would throw away what was an
+  hour on its way. `Commit` asks once, after its other whole refusals and before
+  its first file, and leaves the session, its parts and its manifest as they
+  were. A count can take minutes, so the root guard and the session's mark are
+  asked again after it: a volume that went meanwhile would fail every file, and
+  the session end with them. The page shows the sentence with Try again, which commits the same
+  session with nothing sent twice; its script needed no change for that.
+
+  **What an upload adds** (`growth`): each file's declared size, less the
+  regular file it replaces where the session overwrites, and nothing for a file
+  that is there already where it does not, since the commit skips that one. So a
+  killed commit is finished at an exact fit. An upload that adds nothing is
+  taken over the limit or not, whatever the file says.
+
+  **What the library holds** (`countLibrary`) is read from the disk, not from
+  the catalog, which knows neither the trash nor the files no scan takes. A root
+  is looked at first and the root guard asked after, by a path under it: the
+  other way round, a volume that goes in between would pass for a root not made
+  yet. Once walked it is looked at again (`fsutil.DirStillIs`), since a volume
+  that goes during the walk can leave an empty folder and no error. A root its
+  first upload makes holds nothing. Whatever else cannot be read, but for what
+  vanished below a root meanwhile, leaves no number: what is missing from a
+  count would pass for room. The one exception is a folder that ext4, Windows or
+  macOS keeps for itself directly under a root (`volumesOwn`: `lost+found`,
+  `System Volume Information`, `.Trashes` and their like) and lets nobody else
+  open: a library with a disk of its own holds one, and would take no upload
+  ever again. The bridge's own trash that cannot be read still fails the count. The data directory and a nested root are told by
+  their identity, not by name as a scan tells the first, since a link can lead
+  to either.
+
+  **A kept count may only say yes.** It belongs to its list of roots and grows
+  by a commit's whole declared sizes as that commit begins, so no commit makes
+  it short. What does not fit by it is counted again before it is refused:
+  an emptied trash is room at once, and neither the trash nor a restore has to
+  tell anybody. A count that a commit ran or ended beside answers its own
+  question and is not kept, since it may have passed a folder before a file
+  landed there (`moves`, odd while a commit adds).
+
+  **The answers.** A full library is the 507 of a full disk, in the same words,
+  with the room left under the limit, what the upload adds and what the trash of
+  every root holds as its numbers. A
+  limit or a library that cannot be read is 503 `storage_unavailable` in fixed
+  words, the file, the place and the reason in the log. It pauses uploads and
+  never stops a start.
+
+  **Left as they are.** A file moved to the trash between a commit's question
+  and its rename is there twice, so the library can end over the limit by that
+  commit's files, and the next upload that adds bytes is refused. A file moved
+  as the library is counted (to the trash, or back) can be missed, and one
+  copied in by other means is not in a kept count: room that is not there, for
+  two minutes at most. The small
+  record beside a trashed file counts, and nothing foresees it. A file the
+  library holds under another path is charged at the first create, as the disk
+  check charges it. **Don't refuse a file of a commit that has begun, refuse
+  from a kept count, keep a count a commit ran beside, take a missing or
+  malformed limit file for no limit or for the last one, take a failed walk for
+  zero, count a root without asking its guard, tell the data directory by its
+  name, put the limit's file or a path in an answer, or read, count or hold
+  anything while the setting is off.**
+  (`TestWithNoLimitFileNothingIsReadCountedOrHeld`,
+  `TestALimitFileThatHoldsNoNumberTakesNoUpload`,
+  `TestALimitIsReadAsItsHostWritesIt`,
+  `TestALibraryIsFilledToItsLimitAndNotPastIt`,
+  `TestWhatCountsTowardsTheLimit`,
+  `TestTheDataDirectoryIsLeftOutHoweverItIsReached`,
+  `TestALinkIsFollowedAtARootAndNotBelowOne`,
+  `TestARootInsideAnotherCountsOnce`,
+  `TestALibraryThatCannotBeReadWholeTakesNoUpload`,
+  `TestALibraryWhoseVolumeIsAwayIsNoRoomForAnother`,
+  `TestWhatIsRemovedAsTheLibraryIsCountedIsNoFault`,
+  `TestARootNotMadeYetHoldsNothing`,
+  `TestAKeptCountSavesACountOfTheLibrary`,
+  `TestALimitLoweredBeforeTheCommitKeepsTheUpload`,
+  `TestTwoUploadsThatFitOnlyOneAtATime`,
+  `TestACountACommitRanBesideIsNotKept`,
+  `TestACommitThatWaitsItsTurnKeepsItsSession`,
+  `TestAnOverwriteIsChargedForWhatItAdds`,
+  `TestAFileThatIsThereAlreadyCostsNothing`,
+  `TestAnEmptiedTrashIsRoomAtOnce`,
+  `TestALibraryThatTakesNoMoreSaysSoAtACreateAndAtACommit`,
+  `TestTheUploadPageKeepsAnUploadTheLibraryHasNoRoomFor` (under node, where
+  node is installed) and cmd/bridge's
+  `TestAPublicBridgesFirstUploadIntoARootNotMadeYetIsHeldToTheLibrarysLimit`
+  pin it.)
 
 - **An upload may name a dot-named folder where a scan walks it ("...And
   Justice for All", ".38 Special") and no other: each folder of its path is
@@ -1144,3 +1244,27 @@
   apart from its gate, and `TestTheJobsCardsSayNoNextSweepWhileTheirGateIsClosed`
   runs the shipped renderJobCards and applyAnalysisStats under node over
   the payloads served.
+
+- **A tray redraws the page only through its spec's `onSaved`, and a page
+  redraws only for a switch it draws from** (2026-09-28, CodeRabbit on
+  #1068). A feature tray saves one switch and repaints nothing else, so
+  after the CarPlay kind's tray said "Saved." the row beside it still said
+  "switched off" over a disabled button until the next render.
+  `saveTrayField` calls `onSaved(field)` once for a save the server
+  answered `live` (with a reason or without), after the snapshot, the
+  status line and every other tray have the new value, and outside the
+  `try`, so a callback that throws cannot turn a save that landed into
+  "Save failed". Never for `restart` or `unchanged`: nothing on the page
+  moved, and a redraw that took the tray would take the restart
+  instruction in it with it. The variant panel's trays call its own
+  redraw (the bullet on the panel's in-place redraw, below): the CarPlay
+  kind's tray for its one switch, and the panel-wide tray for
+  `upscaleEnabled`, and for `optimizeEnabled` once generation is on:
+  while it is off nothing the panel draws depends on the CarPlay switch,
+  so a redraw for it would fetch and repaint the same panel for nothing,
+  the reason Generate does not redraw either. **Don't make a tray redraw
+  by itself, or a page redraw for every field.**
+  `TestATrayCallsOnSavedOnlyAfterASaveTheServerAppliedLive` runs the
+  shipped `buildFeatureTray` and save under node, and
+  `TestAVariantTraySaveRedrawsThePanelWhereTheSwitchChangesIt` the shipped
+  panel on the summaries the album detail serves.
