@@ -81,3 +81,23 @@ The tests came first: 13 failed on the code as it was, by the answer they ask fo
 before and after. They drive both routes of the real handler with a fake signer on a real Unix socket, the ten seconds
 on a clock only the test moves. `TestTheProtocolsReasonTableIsTheRoutes` failed until `PROTOCOL.md` had the reason's
 row: it holds that table of reasons to the code, which no guard did.
+
+### Negative controls
+
+Each is one edit of the committed code, the tests it had to turn red written down before it ran, and each turned those
+red and no other.
+
+| What was broken | Red |
+|---|---|
+| The second classification left out, a file that is still the one resolved being enough | `TestASilentSignersResolveFollowsTheTable`, `TestASilentSignersAnswerIsTheByteRoutesOwnDecision`, `TestASilentSignerTurnsNoRefusalIntoADelivery` (its seven rows of a decision), `TestAnyAnswerToAMintEndsTheSilence`, `TestWhatIsNeitherAnAnswerNorASilenceLeavesTheMemoryAsItWas`, `TestASongIsJudgedForTheBridgeOnce`, `TestRetryAfterIsHeldToItsBounds`, `TestExportIOSMediaURLFixtures` |
+| The app's version not handed on by the route | `TestASongGoesOnThroughTheBridgeWhileTheSignerGivesNoAnswer` (after the cutoff), `TestASilentSignersAnswerIsTheByteRoutesOwnDecision`, `TestAfterASilenceNoSongAsksTheSignerForTenSeconds`, `TestEachSignerAnswerIsItsRoutesCode`, `TestExportIOSMediaURLFixtures` |
+| A silence that no answer ends | `TestAnyAnswerToAMintEndsTheSilence`, `TestTheMintThatEndsLastDecidesWhetherASilenceStands` (the refusal last) |
+| The signer's `fair_use_refused` treated as its own `503` is | `TestEachSignerAnswerIsItsRoutesCode`, `TestTheMintThatEndsLastDecidesWhetherASilenceStands`, `TestTheSignersSilenceIsSaidOnceAndSoIsItsEnd` |
+| A bound that passed once an answer had begun taken for a silence | `TestADeadlineOnceAnAnswerHasBegunIsNoSilence` |
+| The file not compared on the second look | `TestASilentSignerTurnsNoRefusalIntoADelivery` (another size, another time), `TestASecondStatThatMovedIsRecordedAndClassifiedAgain` (its `503`) |
+| No byte read after a failed write | `TestAnAnswerGivenBeforeTheRequestWasReadIsNoSilence`, `TestEachSignerFailureIsItsClosedOutcome` |
+| The byte route judged a second time while a silence stands | `TestASongIsJudgedForTheBridgeOnce` |
+
+The first of them found a hole on its first run. `TestExportIOSMediaURLFixtures` held only the fixtures of a `bridge`
+answer to their names and stayed green, though its `503 media_unavailable` would have gone to the app's fixtures as a
+`200`. It holds every case to the answer it is named for since.
