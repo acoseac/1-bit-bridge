@@ -29,7 +29,13 @@ type uploadInstall struct {
 func newUploadInstall(t *testing.T) uploadInstall {
 	t.Helper()
 	cfg := writeValidConfig(t)
-	data := filepath.Join(filepath.Dir(cfg), "data")
+	return uploadInstallAt(t, cfg, filepath.Join(filepath.Dir(cfg), "data"))
+}
+
+// uploadInstallAt pairs the one device of the install whose config is at cfg
+// and whose data directory is data.
+func uploadInstallAt(t *testing.T, cfg, data string) uploadInstall {
+	t.Helper()
 	in := uploadInstall{cfg: cfg, data: data, tokens: filepath.Join(data, tokensFileName), uploads: filepath.Join(data, uploadTokensFileName)}
 	if err := os.MkdirAll(data, 0o755); err != nil {
 		t.Fatal(err)

@@ -8,12 +8,12 @@ import (
 // KeepOwner gives a file staged for a rename-into-place the owner of the
 // file it will replace, when this process runs as root. Callers are the
 // temp-file + rename writers of the small files a CLI rewrites beside a
-// running bridge: tokens.json, adminauth.json and its login tickets,
-// bridge.yaml, the TLS pair and update-state.json. The job and database
-// CLIs call it too, on the files they write themselves: a cached cover
-// (atomicwrite.WriteBytes), a waveform, a backup snapshot's copies and
-// manifest, and a restored file (the backup package's copyFile). Each
-// calls it on the staged file, while it is open and before the rename,
+// running bridge: tokens.json, upload-tokens.json, adminauth.json and its
+// login tickets, bridge.yaml, the TLS pair and update-state.json. The job
+// and database CLIs call it too, on the files they write themselves: a
+// cached cover (atomicwrite.WriteBytes), a waveform, a backup snapshot's
+// copies and manifest, and a restored file (the backup package's copyFile).
+// Each calls it on the staged file, while it is open and before the rename,
 // as one more of its own steps (CLAUDE.md, "Atomic writes": each site
 // keeps its own Chmod / Sync / parent-dir fsync).
 //
