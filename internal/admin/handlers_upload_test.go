@@ -466,11 +466,9 @@ func TestASplicedUploadWithADeclaredDigestIsNotCommitted(t *testing.T) {
 	}
 	var commit map[string]any
 	code = doJSON(t, h, "POST", "/api/upload/sessions/"+sid+"/commit", nil, &commit)
-	if code != http.StatusOK {
-		t.Fatalf("commit = %d %v", code, commit)
-	}
-	if commit["committed"] != float64(0) || commit["failed"] != float64(1) {
-		t.Fatalf("commit counts = %v, want committed 0 failed 1", commit)
+	if says := "1 file could not be added to the library: Album/01.flac (incomplete)."; code != http.StatusConflict ||
+		commit["error"] != "upload_incomplete" || commit["message"] != says {
+		t.Fatalf("commit = %d %v, want 409 upload_incomplete, %q", code, commit, says)
 	}
 	dest := filepath.Join(cfg.LibraryRoots[0], "Album", "01.flac")
 	if _, err := os.Stat(dest); !os.IsNotExist(err) {

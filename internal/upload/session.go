@@ -6,12 +6,15 @@ import (
 	"encoding"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"time"
 
+	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 	"github.com/acoseac/1-bit-bridge/internal/manifest"
 )
 
@@ -140,6 +143,33 @@ func (d sessionDoc) readState(fid string) (fileState, error) {
 		return fileState{}, err
 	}
 	return st, nil
+}
+
+// errIncomplete is a file that was not all sent, as far as can be seen.
+var errIncomplete = errors.New("incomplete")
+
+// stagedFile looks for a file's staged bytes. They are gone only where the
+// file's record lies beside the place they had, and then both are asked of one
+// open folder: by its path, a disk that goes away and comes back between two
+// looks would hide the bytes and show the record. A folder that cannot be
+// opened, or has neither, is errIncomplete.
+func (d sessionDoc) stagedFile(fid string) (info os.FileInfo, gone bool, err error) {
+	info, err = os.Stat(d.path(fid + PartSuffix))
+	if !errors.Is(err, fs.ErrNotExist) {
+		return info, false, err
+	}
+	dir, err := fsutil.OpenRoot(d.dir)
+	if err == nil {
+		defer dir.Close()
+		if info, err = dir.Stat(fid + PartSuffix); errors.Is(err, fs.ErrNotExist) {
+			_, err = dir.Stat(fid + ".meta")
+			gone = err == nil
+		}
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		err = errIncomplete
+	}
+	return info, gone, err
 }
 
 // resumeHasher rebuilds the running SHA-256 from persisted state.

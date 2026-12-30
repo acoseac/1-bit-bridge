@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
@@ -87,14 +88,11 @@ func (m *Manager) logStaging() {
 // hold takes a session for its commit, which waits for it, or for what removes
 // it, an abandon or the sweep, which does not: they get nil while a commit
 // runs, since with files to copy, or a library to count and other commits to
-// wait for, that can take minutes. It answers what lets the session go. With
-// neither a staging folder nor a limit nothing is held.
-func (m *Manager) hold(sid string, wait bool) func() {
-	if m.stagingDir == "" && m.limit.file == "" {
-		return func() {}
-	}
-	return m.commits.take(sid, wait)
-}
+// wait for, that can take minutes. It answers what lets the session go. A second
+// commit waits where each file takes an instant too: beside the first it would
+// lose the session's records as that one ends, and report files that landed as
+// failed.
+func (m *Manager) hold(sid string, wait bool) func() { return m.commits.take(sid, wait) }
 
 // copyFile is the file a commit copies into. A test wraps it to fail or to
 // hold a copy half way.
@@ -103,21 +101,50 @@ type copyFile interface {
 	Sync() error
 }
 
+// Why a staged file is of no use to a commit, which then has its file start over.
+var (
+	errPartGone    = errors.New("its uploaded copy is gone, so it has to be sent again")
+	errPartChanged = errors.New("its uploaded copy has changed, so it has to be sent again")
+)
+
+// stillThere asks for the library again, for one file of a commit, which asked
+// when it began: that can be long ago, and a volume that went away since then
+// leaves its mount point. What is written there would be read as what the
+// library holds (backlog B776), and what had landed is not found there. The
+// guard's own words name the library's folder, so these stand in for them.
+func (m *Manager) stillThere(doc sessionDoc, paths ...string) error {
+	if m.guard(paths) != nil {
+		return errors.New("the library folder reads as a volume that is not mounted; try again once it is")
+	}
+	return doc.here("try again once it is mounted")
+}
+
+// startOver has a file whose staged bytes are of no use, for the reason why,
+// begin again at its first byte, and answers that reason, or what kept it from
+// doing so. The record is written anew and never removed, with the time of the
+// file's last chunk: the sweep ages the session by it, and a file that starts
+// over makes none younger. WriteChunk cuts what is left of the staged file.
+//
+// The library is asked for first. With its volume away no file that landed is
+// found, and each of them would be sent again.
+func (m *Manager) startOver(doc sessionDoc, fd fileDoc, st fileState, dest string, why error) error {
+	if err := m.stillThere(doc, dest); err != nil {
+		return err
+	}
+	b, err := json.Marshal(fileState{UpdatedAt: st.UpdatedAt})
+	if err == nil {
+		err = atomicwrite.WriteBytesInExisting(doc.path(fd.ID+".meta"), b, ".meta-")
+	}
+	return cmp.Or(err, why)
+}
+
 // copyIn copies the staged file part to the new file to, in a library root's
 // own staging folder, and answers nil only for a copy whose bytes, as they were
-// written, are what the session recorded, and which the disk took. A file of
-// that name that was there before is refused and stays; a copy that failed is
-// removed.
-//
-// It asks for the library first. The commit asked when it began, which can be
-// long ago, and a volume that went away since then leaves its mount point: a
-// copy there, and then the file at dest, would be read as what the library
-// holds (backlog B776).
+// written, are what the session recorded, and which the disk took. Other bytes
+// are errPartChanged. A file of that name that was there before is refused and
+// stays; a copy that failed is removed. It asks for the library first.
 func (m *Manager) copyIn(doc sessionDoc, part, to, dest string, want fileState) error {
-	if m.guard([]string{to, dest}) != nil {
-		return errors.New("the library folder reads as a volume that is not mounted; upload the file again once it is")
-	}
-	if err := doc.here("upload the file again once it is mounted"); err != nil {
+	if err := m.stillThere(doc, to, dest); err != nil {
 		return err
 	}
 	src, err := os.Open(part)
@@ -133,7 +160,7 @@ func (m *Manager) copyIn(doc sessionDoc, part, to, dest string, want fileState) 
 	// One byte past the length tells a file that grew without reading it all.
 	n, err := io.CopyBuffer(io.MultiWriter(dst, h), io.LimitReader(src, want.Offset+1), make([]byte, 1<<20))
 	if err == nil && (n != want.Offset || hex.EncodeToString(h.Sum(nil)) != want.SHA256) {
-		err = errors.New("the staged file is not what was uploaded; upload it again")
+		err = errPartChanged
 	} else if err == nil {
 		err = dst.Sync()
 	}
@@ -144,9 +171,9 @@ func (m *Manager) copyIn(doc sessionDoc, part, to, dest string, want fileState) 
 	return err
 }
 
-// pathless says why a copy did not land, naming no path. A mount nested in the
-// library is another disk than the root the copy lies in, and no rename
-// crosses that, which Windows says in plain words of its own.
+// pathless says why a file did not land, naming no path. A mount nested in the
+// library is another disk than the root the file is staged in or copied to, and
+// no rename crosses that, which Windows says in plain words of its own.
 func pathless(err error) string {
 	if errors.Is(err, syscall.EXDEV) {
 		return "the destination is on another disk than its library folder"

@@ -76,7 +76,7 @@ func (r *limitedRig) create(path string, size int64, opts ...CreateOptions) erro
 
 // commitBeside starts the commit of session sid on a goroutine. free lets go of
 // what holds it, which a test that ends early does too.
-func (r *limitedRig) commitBeside(t *testing.T, sid string, free func()) *heldCommit {
+func (r *stagedRig) commitBeside(t *testing.T, sid string, free func()) *heldCommit {
 	t.Helper()
 	h := &heldCommit{letGo: free, ended: make(chan struct{})}
 	go func() {
@@ -127,10 +127,7 @@ func comesFirst(t *testing.T, what string, reached, ended <-chan struct{}) {
 func waitsOrEnds(t *testing.T, k *keyedLocks, key string, ended <-chan struct{}) {
 	t.Helper()
 	for end := time.Now().Add(waitLimit); time.Now().Before(end); time.Sleep(time.Millisecond) {
-		k.mu.Lock()
-		e := k.m[key]
-		waits := e != nil && e.refs == 2
-		k.mu.Unlock()
+		waits := waitedFor(k, key)
 		select {
 		case <-ended:
 			return
@@ -169,10 +166,9 @@ func wantUnavailable(t *testing.T, what string, err error) {
 	}
 }
 
-// TestWithNoLimitFileNothingIsReadCountedOrHeld: without the setting an upload
-// is what it was before it. No limit is read, no library walked, no turn taken
-// and no session held.
-func TestWithNoLimitFileNothingIsReadCountedOrHeld(t *testing.T) {
+// TestWithNoLimitFileNothingIsReadOrCounted: without the setting an upload is
+// what it was before it. No limit is read, no library walked and no turn taken.
+func TestWithNoLimitFileNothingIsReadOrCounted(t *testing.T) {
 	r := newStagedRig(t, 1, WithStagingDir(""))
 	r.limit.read = func(string) (int64, error) {
 		t.Error("a limit is read")
@@ -183,18 +179,10 @@ func TestWithNoLimitFileNothingIsReadCountedOrHeld(t *testing.T) {
 		return nil
 	}
 	r.limit.turn = nil // a commit that takes one ends the test
-	dest, song := filepath.Join(r.roots[0], "Album", "01.flac"), pattern(1, 5000)
-	onRename(t, dest, func() error {
-		r.commits.mu.Lock()
-		defer r.commits.mu.Unlock()
-		if len(r.commits.m) != 0 {
-			t.Error("the commit holds its session")
-		}
-		return nil
-	}, func() error { return nil })
+	song := pattern(1, 5000)
 	s := r.staged(t, CreateOptions{}, upFile{"Album/01.flac", song})
 	wantLines(t, "the commit", reportOf(r.Commit(s.ID)), []string{"committed Album/01.flac"})
-	wantFile(t, dest, song)
+	wantFile(t, filepath.Join(r.roots[0], "Album", "01.flac"), song)
 }
 
 // TestALimitFileThatHoldsNoNumberTakesNoUpload: whatever is wrong with the file,
@@ -441,8 +429,8 @@ func TestTheVolumesOwnFoldersAreNotTheLibrarys(t *testing.T) {
 }
 
 // TestAVolumeThatGoesAsTheLibraryIsCountedKeepsTheUpload: the count can take
-// minutes, so the commit asks again after it whether the library is there. A
-// commit that went on would fail each file, and end the session with them.
+// minutes, so the commit asks again after it whether the library is there, and is
+// refused whole where it is not. One that went on would fail each file.
 func TestAVolumeThatGoesAsTheLibraryIsCountedKeepsTheUpload(t *testing.T) {
 	r := newLimitedRig(t, 2, 100_000)
 	r.stagingDir = r.staging

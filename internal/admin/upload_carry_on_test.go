@@ -164,10 +164,11 @@ const tryAgain = async () => {
   await settle(retry, "Try again");
   out.shown.final = shown();
 };
-const sameFilesAgain = async () => {
-  await uploadOf([oldFile()]);
+const sameFilesAgain = async (files = oldAlone) => {
+  await uploadOf(files());
   out.shown.final = shown();
 };
+const twoFiles = () => [oldFile(), otherFile()];
 // goneElsewhere deletes the session of the page's upload as another tab would.
 const goneElsewhere = () => rigCall("/__test/abandon?sid=" + encodeURIComponent(uploadState.session.id), "POST");
 // lostPage starts a request the case's rule holds, has leave take the page from
@@ -232,6 +233,8 @@ Object.assign(steps, {
   "failed-same-files": failedThen(false, sameFilesAgain),
   "failed-read-try-again": failedThen(true, tryAgain),
   "failed-read-same-files": failedThen(true, sameFilesAgain),
+  "two-files-try-again": failedThen(true, tryAgain, twoFiles),
+  "two-files-same-files": failedThen(true, () => sameFilesAgain(twoFiles), twoFiles),
   "gone-try-again": failedThen(true, async () => {
     await goneElsewhere();
     await tryAgain();
