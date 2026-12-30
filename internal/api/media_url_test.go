@@ -459,3 +459,30 @@ func TestAMediaURLRoutingLookupThatFailsIsInternalOrAClientGone(t *testing.T) {
 		t.Errorf("a client gone answered %d, want %d", rr.Code, statusClientClosedRequest)
 	}
 }
+
+// TestTheProtocolsReasonTableIsTheRoutes: PROTOCOL.md's table of the route's
+// bridge answers has one row for each reason the route can give and no other:
+// the reasons of the classes, and the resolver's own for a signer that gives
+// no answer.
+func TestTheProtocolsReasonTableIsTheRoutes(t *testing.T) {
+	want := []string{"`" + directmedia.SignerUnavailable + "`"}
+	for _, c := range directmedia.Classes() {
+		if r := "`" + c.Reason() + "`"; c.Reason() != "" && !slices.Contains(want, r) {
+			want = append(want, r)
+		}
+	}
+	lines := specPart(t, readProtocolSpec(t), "### `POST /v1/media-url` (additive; `directMediaV1`)")
+	end := slices.IndexFunc(lines, func(l string) bool { return strings.HasPrefix(l, "**Errors.**") })
+	if end < 0 {
+		t.Fatal("the route's section has no **Errors.** paragraph after its answers")
+	}
+	var got []string
+	for _, row := range specTable(t, specTables(t, lines[:end]), "`reason` | When | The client fetches from this bridge") {
+		got = append(got, row[0])
+	}
+	slices.Sort(want)
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Errorf("PROTOCOL.md's table names the reasons\n%v, the route gives\n%v", got, want)
+	}
+}

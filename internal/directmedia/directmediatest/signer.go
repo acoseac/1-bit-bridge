@@ -10,6 +10,7 @@ package directmediatest
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -32,11 +33,20 @@ type Answer struct {
 	// Header is sent as written.
 	Header http.Header
 	Body   string
-	// Raw, where set, is written whole in place of an HTTP answer.
+	// Raw, where set, is written whole in place of an HTTP answer; set and
+	// empty, the connection ends with no byte of one, the request read.
 	Raw []byte
-	// CloseUnread closes the connection as it is accepted, reading and
-	// answering nothing: the signer's refusal of a UID it does not take.
+	// Left, where set, keeps the connection open once Raw is written, until
+	// the client ends it, and is then sent whether the client had read every
+	// byte of Raw. It needs room for what is sent.
+	Left chan<- bool
+	// CloseUnread closes the connection as it is accepted, reading nothing
+	// and answering nothing but Raw: the signer's refusal of a UID it does
+	// not take.
 	CloseUnread bool
+	// Read, where set, runs once the request is read, before the answer, on
+	// a goroutine of the fake's: it never ends the test itself.
+	Read func()
 	// Hold, where set, keeps the answer until it is closed, the request read.
 	Hold <-chan struct{}
 }
@@ -48,13 +58,14 @@ type Signer struct {
 	// test's working directory being the socket's.
 	Path, Socket string
 
-	l       *net.UnixListener
-	mu      sync.Mutex
-	answers []Answer
-	next    int
-	reqs    [][]byte
-	wg      sync.WaitGroup
-	stopped chan struct{}
+	l        *net.UnixListener
+	mu       sync.Mutex
+	answers  []Answer
+	next     int
+	accepted int
+	reqs     [][]byte
+	wg       sync.WaitGroup
+	stopped  chan struct{}
 }
 
 // Start serves a fake signer for the rest of t, answering with answers in
@@ -98,6 +109,14 @@ func (s *Signer) Requests() [][]byte {
 	return out
 }
 
+// Accepted is how many connections the fake has taken, those among them it
+// read no request from, which Requests does not hold.
+func (s *Signer) Accepted() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.accepted
+}
+
 // Stop closes the listener, lets a held answer go, and waits for every
 // connection's goroutine, at most ten seconds.
 func (s *Signer) Stop() {
@@ -133,10 +152,12 @@ func (s *Signer) serve() {
 	}
 }
 
-// take is the next answer: the last repeats; none is a 500.
+// take counts a connection and is its answer: the last repeats; none is a
+// 500.
 func (s *Signer) take() Answer {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.accepted++
 	if len(s.answers) == 0 {
 		return Answer{Status: http.StatusInternalServerError}
 	}
@@ -148,6 +169,9 @@ func (s *Signer) take() Answer {
 // answer reads one request from c, recording its bytes, and gives a.
 func (s *Signer) answer(c *net.UnixConn, a Answer) {
 	if a.CloseUnread {
+		if len(a.Raw) > 0 {
+			_, _ = c.Write(a.Raw)
+		}
 		return
 	}
 	_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
@@ -161,6 +185,9 @@ func (s *Signer) answer(c *net.UnixConn, a Answer) {
 	s.mu.Lock()
 	s.reqs = append(s.reqs, append([]byte(nil), seen.Bytes()...))
 	s.mu.Unlock()
+	if a.Read != nil {
+		a.Read()
+	}
 	if a.Hold != nil {
 		select {
 		case <-a.Hold:
@@ -170,6 +197,13 @@ func (s *Signer) answer(c *net.UnixConn, a Answer) {
 	}
 	if a.Raw != nil {
 		_, _ = c.Write(a.Raw)
+		if a.Left != nil {
+			// A Unix socket closed with bytes in it unread resets its peer; one
+			// closed empty ends it.
+			_ = c.SetReadDeadline(time.Time{})
+			_, err := c.Read(make([]byte, 1))
+			a.Left <- errors.Is(err, io.EOF)
+		}
 		return
 	}
 	h := http.Header{}

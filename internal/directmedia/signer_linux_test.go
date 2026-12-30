@@ -86,8 +86,9 @@ func TestTheSignerTransportSendsOneRequestOnAConnectionOfItsOwn(t *testing.T) {
 
 // TestEachSignerFailureIsItsClosedOutcome: the socket missing, refused,
 // closed unread, past the exchange's bound or held by a peer of another
-// UID, an answer past its bound and one that is no HTTP each answer the
-// transport's own outcome, which names nothing but itself.
+// UID, an answer past its bound, one that is no HTTP and one given before the
+// request was read each answer the transport's own outcome, which names
+// nothing but itself.
 func TestEachSignerFailureIsItsClosedOutcome(t *testing.T) {
 	t.Run("no socket configured", func(t *testing.T) {
 		_, err := (&Signer{}).Do(context.Background(), http.MethodGet, "/v1/health", nil, nil)
@@ -113,6 +114,14 @@ func TestEachSignerFailureIsItsClosedOutcome(t *testing.T) {
 		if n := len(fake.Requests()); n != 0 {
 			t.Errorf("the fake read %d requests it closed unread", n)
 		}
+	})
+	t.Run("closed with an answer begun, the request unread", func(t *testing.T) {
+		// The request is longer than the socket's buffer, so its write fails
+		// while the answer waits to be read.
+		fake := directmediatest.Start(t, directmediatest.Answer{CloseUnread: true, Raw: []byte("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")})
+		_, err := signerFor(fake).Do(context.Background(), http.MethodPost, "/v1/mint", []byte(`{}`),
+			http.Header{"X-Request-ID": {strings.Repeat("r", 1<<20)}})
+		requireFailure(t, err, FailMalformed)
 	})
 	t.Run("past the exchange's bound", func(t *testing.T) {
 		hold := make(chan struct{})

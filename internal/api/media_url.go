@@ -119,7 +119,8 @@ func (s *Server) mediaURL(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, codeInvalidPath, "path names a directory or something that is not a file")
 		return
 	}
-	ask := directmedia.Ask{Path: abs, Size: info.Size(), MTimeNs: info.ModTime().UnixNano(), RequestID: RequestIDFromContext(r.Context())}
+	ask := directmedia.Ask{Path: abs, Size: info.Size(), MTimeNs: info.ModTime().UnixNano(), RequestID: RequestIDFromContext(r.Context()),
+		ClientVersion: r.Header.Get("X-Client-Version")}
 	if variant != "" {
 		if !s.renditionServable(w, r, path, info, variant) {
 			return

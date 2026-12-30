@@ -185,7 +185,8 @@ func asciiLower(s string) string {
 
 // refusalOf is §2.7's row for the signer's answer a, a status other than
 // 200, its code taken only where its header and its envelope name it alike;
-// a 4xx, a 5xx or anything else is mapped as it stands, no fact recorded.
+// a 4xx, a 5xx or anything else is mapped as it stands, no fact recorded, and
+// its own 503 media_unavailable alone is marked undecided.
 func refusalOf(a *Answer) Resolution {
 	code := ""
 	if a.Envelope != nil && a.Envelope.Error == a.Code {
@@ -208,7 +209,7 @@ func refusalOf(a *Answer) Resolution {
 		}
 	case a.Status == 503 && code == "media_unavailable":
 		ra, _ := retryAfter(a.RetryAfter, maxUnavailableRetry)
-		return Resolution{Outcome: OutcomeUnavailable, RetryAfter: ra}
+		return Resolution{Outcome: OutcomeUnavailable, RetryAfter: ra, undecided: true}
 	case a.Status == 503 && code == string(RefusalPolicyUnavailable):
 		return Resolution{Outcome: OutcomeRefused, Refusal: RefusalPolicyUnavailable}
 	}
