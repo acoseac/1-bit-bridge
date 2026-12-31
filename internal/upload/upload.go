@@ -236,7 +236,7 @@ func NewManager(cfg Config, roots func() []string, opts ...Option) *Manager {
 	for _, o := range opts {
 		o(m)
 	}
-	m.proof.since = m.now()
+	m.proof.since = m.now().Add(proofAhead) // as for another folder (turnTo)
 	return m
 }
 

@@ -87,7 +87,8 @@ type proving struct {
 
 	pass   sync.Mutex              // held while the document is read and the list written, over all that follows
 	of     string                  // the library folder the rest is about
-	since  time.Time               // a document from before can speak of another library
+	since  time.Time               // a document that was not listed later can speak of another library
+	ahead  time.Time               // the latest time a document had that lay in the future as it was read
 	said   string                  // why the document does not count, as it was logged last
 	failed string                  // why the list could not be written, likewise
 	wrote  []byte                  // the list as it was written last
@@ -374,12 +375,15 @@ var (
 	errProofFile   = errors.New("it names a file without a path, a size and a time that this bridge takes, or one twice")
 	errProofAhead  = errors.New("its listedAt lies in the future")
 	errProofOld    = errors.New("its listedAt is more than a day ago")
-	errProofBefore = errors.New("it was listed before this bridge started")
+	errProofCaught = errors.New("it was listed no later than one that had a listedAt in the future as it was read")
+	errProofBefore = errors.New("it was not listed more than two minutes after this bridge started, or after another library folder came first")
 )
 
 // readProof reads the proof document, whole or not at all. It is somebody else's file,
 // replaced as they like: no link is followed at its name, nothing but a regular file is
-// read, and never more than a document can hold.
+// read, and never more than a document can hold. One of the future does not count once
+// this clock has come to its time either, nor does any that is not later than it. The
+// caller holds pass.
 func (m *Manager) readProof() (proofDocument, error) {
 	var out proofDocument
 	f, err := fsutil.OpenLockFileNoFollow(filepath.Dir(m.proof.file), filepath.Base(m.proof.file), "", 0, false)
@@ -418,12 +422,17 @@ func (m *Manager) readProof() (proofDocument, error) {
 		out.files = append(out.files, provedFile{clean, *f.Size, *f.StoredAt})
 	}
 	out.listed = *doc.ListedAt
-	switch now := m.now(); {
+	switch now, p := m.now(), &m.proof; {
 	case out.listed.After(now.Add(proofAhead)):
+		if out.listed.After(p.ahead) {
+			p.ahead = out.listed
+		}
 		return out, errProofAhead
 	case out.listed.Before(now.Add(-proofAge)):
 		return out, errProofOld
-	case out.listed.Before(m.proof.since):
+	case !out.listed.After(p.ahead):
+		return out, errProofCaught
+	case !out.listed.After(p.since):
 		return out, errProofBefore
 	}
 	return out, nil
@@ -447,13 +456,13 @@ func (m *Manager) sayProof(why error) {
 }
 
 // provePass is the look of every minute: it has what the proof document shows called
-// stored, and writes down what still waits. The document is read only while something
-// does.
+// stored, and writes down what still waits. The document is asked, and spoken of, only
+// while something does. But it is read first and at every look, so that one of the future
+// is known for that before this clock has come to its time.
 func (m *Manager) provePass(ctx context.Context) {
 	if m.proof.file == "" {
 		return
 	}
-	ready := m.ready(ctx)
 	root, err := m.resolveRoot("")
 	if err != nil {
 		return
@@ -461,8 +470,9 @@ func (m *Manager) provePass(ctx context.Context) {
 	m.proof.pass.Lock()
 	defer m.proof.pass.Unlock()
 	m.turnTo(root)
+	proof, why := m.readProof()
+	ready := m.ready(ctx)
 	if _, oldest, err := m.proof.waiting.UnprovenUploads(ctx, root); ready == nil && err == nil && oldest != 0 && m.stands(root) == nil {
-		proof, why := m.readProof()
 		m.sayProof(why)
 		if why == nil {
 			err = m.settleProved(ctx, root, proof)
@@ -486,14 +496,17 @@ func (m *Manager) listWaiting(ctx context.Context, root string) {
 }
 
 // turnTo has the pass be about root. A document listed while another library folder was
-// the first one can be about that. The caller holds pass, as for all below.
+// the first one can be about that, whenever it comes, and by a clock that is ahead by
+// what is let pass (proofAhead) it can seem to be from after the turn. So one counts only
+// from that much later on, as after a start (NewManager). The caller holds pass, as for
+// all below.
 func (m *Manager) turnTo(root string) {
 	p := &m.proof
 	if p.of == root {
 		return
 	}
 	if p.of != "" {
-		p.since = m.now()
+		p.since = m.now().Add(proofAhead)
 	}
 	p.of, p.wrote, p.gone = root, nil, map[listPlace]time.Time{}
 	p.part, p.idle = listPart{}, 0

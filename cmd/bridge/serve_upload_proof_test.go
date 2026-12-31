@@ -81,14 +81,38 @@ func TestServeCallsAReceivedFileStoredOnTheProofsWordAlone(t *testing.T) {
 	}
 	stopServed(t, s.servedBridge)
 
-	// Listed a little ahead of this host's clock, within what is let pass, so that it
-	// was also listed after the next start.
-	now := time.Now().UTC()
-	doc := fmt.Sprintf(`{"schemaVersion":1,"listedAt":%q,"files":[{"path":%q,"size":%d,"storedAt":%q}]}`,
-		now.Add(100*time.Second).Format(time.RFC3339Nano), song, len(body), now.Format(time.RFC3339Nano))
-	if err := os.WriteFile(proof, []byte(doc), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	// A document counts that was listed more than two minutes after the start, and a clock
+	// may be two minutes ahead of this one. So one that is comes again and again, for the
+	// pass at the next start to find one of a moment after it.
+	stored := time.Now()
+	stop, stopped := make(chan struct{}), make(chan error, 1)
+	go func() {
+		for {
+			listed := time.Now().Add(2*time.Minute - time.Millisecond)
+			doc := fmt.Sprintf(`{"schemaVersion":1,"listedAt":%q,"files":[{"path":%q,"size":%d,"storedAt":%q}]}`,
+				listed.Format(time.RFC3339Nano), song, len(body), stored.Format(time.RFC3339Nano))
+			err := os.WriteFile(proof+".new", []byte(doc), 0o644)
+			if err == nil {
+				err = os.Rename(proof+".new", proof)
+			}
+			if err != nil {
+				stopped <- err
+				return
+			}
+			select {
+			case <-stop:
+				stopped <- nil
+				return
+			case <-time.After(time.Millisecond):
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		close(stop)
+		if err := <-stopped; err != nil {
+			t.Errorf("the document could not be written: %v", err)
+		}
+	})
 	rec := loggingtest.Record(t)
 	s = in.serve(t, settings)
 	untilServed(t, func() bool { return len(rec.Lines("the storage has confirmed received files")) > 0 }, "the pass that reads the document")

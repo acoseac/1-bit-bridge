@@ -49,8 +49,14 @@ func mounted(t *testing.T, on *receivingBridge) *mountedBridge {
 	return b
 }
 
-// again starts the bridge anew over the same folders and the same database.
+// again is anew, two minutes ago: no document counts that is from before then.
 func (b *mountedBridge) again() {
+	b.anew()
+	b.later(2 * time.Minute)
+}
+
+// anew starts the bridge anew over the same folders and the same database.
+func (b *mountedBridge) anew() {
 	folders := b.folders
 	b.opts = []Option{WithDataDir(fsutil.DataDir{Dir: b.data}), func(m *Manager) { m.roots = func() []string { return folders } }}
 	if !b.without {
@@ -316,11 +322,111 @@ func TestOnlyAProofThatFitsMakesAFileStored(t *testing.T) {
 		wantLines(t, "a check with a link in the proof's place", b.check(t, f), waitingLines(f))
 	}
 	b.again()
-	b.put(t, proofOf(t, now.Add(-1), one))
-	wantLines(t, "a check after a list from before the start", b.check(t, f), waitingLines(f))
-
 	b.put(t, proofOf(t, now.Add(2*time.Minute), one))
+	wantLines(t, "a check after a list from two minutes after the start", b.check(t, f), waitingLines(f))
+
+	b.put(t, proofOf(t, now.Add(2*time.Minute+1), one))
 	wantLines(t, "a check after the right proof", b.check(t, f), []string{stored(f)})
+}
+
+// TestADocumentFromBeforeCountsNowhere: a document can be listed before the bridge turns
+// to another library folder, or before it starts, and come into its place after that,
+// and the clock it was listed by can be ahead by as much as is let pass. It stores
+// nothing in the folder that is first now, where a file of that path and size waits, not
+// at once and not later. One that was listed more than two minutes after does.
+func TestADocumentFromBeforeCountsNowhere(t *testing.T) {
+	f := upFile{"Album/01.flac", pattern(1, 3000)}
+	for what, turn := range map[string]func(b *mountedBridge){
+		"a turn":  func(b *mountedBridge) { folders := b.folders; b.roots = func() []string { return folders } },
+		"a start": (*mountedBridge).anew,
+	} {
+		t.Run(what, func(t *testing.T) {
+			b, other := newMountedBridge(t), t.TempDir()
+			b.land(t, f)
+			b.folders = []string{other, b.root}
+			b.again()
+			b.provePass(t.Context())
+
+			b.folders = []string{b.root, other}
+			turn(b)
+			b.provePass(t.Context())
+			at := b.now()
+			proof := func(listed time.Duration) []byte { return proofOf(t, at.Add(listed), shown{f.path, 3000, at}) }
+			waits := func(when string) {
+				t.Helper()
+				wantLines(t, "a check "+when, b.check(t, f), waitingLines(f))
+			}
+			b.put(t, proof(90*time.Second))
+			waits("once the other folder's document has come")
+			for range 3 {
+				b.later(time.Minute)
+				b.provePass(t.Context())
+				waits("a while later")
+			}
+			b.put(t, proof(2*time.Minute))
+			waits("after one that was listed two minutes after " + what)
+			b.put(t, proof(2*time.Minute+1))
+			wantLines(t, "a check after one that was listed later than that", b.check(t, f), []string{stored(f)})
+		})
+	}
+}
+
+// TestADocumentEveryFewMinutesStoresAsEver: those two minutes are all that a start costs.
+func TestADocumentEveryFewMinutesStoresAsEver(t *testing.T) {
+	b := newMountedBridge(t)
+	f := upFile{"Album/01.flac", pattern(1, 3000)}
+	b.land(t, f)
+	b.anew()
+	for _, c := range []struct {
+		after time.Duration
+		want  string
+	}{{time.Minute, waits(f)}, {5 * time.Minute, stored(f)}} {
+		b.later(c.after)
+		b.put(t, proofOf(t, b.now().Add(-10*time.Second), shown{f.path, 3000, b.oldest(t, f).Add(time.Second)}))
+		wantLines(t, fmt.Sprintf("a check %v later", c.after), b.check(t, f), []string{c.want})
+	}
+}
+
+// TestADocumentOfTheFutureNeverCounts: one that was ahead of this clock by more than is
+// let pass says nothing later either, once the clock has come to it. So too where nobody
+// asked it as it came, since nothing waited or the library was away. One that was listed
+// after it counts.
+func TestADocumentOfTheFutureNeverCounts(t *testing.T) {
+	f := upFile{"Album/01.flac", pattern(1, 3000)}
+	for what, meanwhile := range map[string]func(t *testing.T, b *mountedBridge, comes func()){
+		"while a file waits": func(t *testing.T, b *mountedBridge, comes func()) {
+			b.land(t, f)
+			comes()
+			b.later(4 * time.Minute)
+		},
+		"while nothing waits": func(t *testing.T, b *mountedBridge, comes func()) {
+			comes()
+			b.later(4 * time.Minute)
+			b.land(t, f)
+		},
+		"while the library is away": func(t *testing.T, b *mountedBridge, comes func()) {
+			b.land(t, f)
+			must(t, os.Rename(b.root, b.root+".away"))
+			comes()
+			b.later(4 * time.Minute)
+			must(t, os.Rename(b.root+".away", b.root))
+		},
+	} {
+		t.Run(what, func(t *testing.T) {
+			b := newMountedBridge(t)
+			ahead := b.now().Add(5 * time.Minute)
+			meanwhile(t, b, func() { b.put(t, proofOf(t, ahead, shown{f.path, 3000, ahead})) })
+			for range 3 {
+				b.provePass(t.Context())
+				wantLines(t, "a check at "+b.now().Sub(ahead).String()+" from its time", b.check(t, f), waitingLines(f))
+				b.later(time.Minute)
+			}
+			b.put(t, proofOf(t, ahead.Add(-1), shown{f.path, 3000, ahead.Add(-1)}))
+			wantLines(t, "a check after one that was listed before it", b.check(t, f), waitingLines(f))
+			b.put(t, proofOf(t, ahead.Add(1), shown{f.path, 3000, ahead}))
+			wantLines(t, "a check after one that was listed after it", b.check(t, f), []string{stored(f)})
+		})
+	}
 }
 
 // TestAFileThatIsNoLongerTheReceiptsIsNotStored: the storage can still show what
@@ -506,6 +612,7 @@ func TestWhatWaitsIsWrittenDown(t *testing.T) {
 	want("with nothing waiting", `{"schemaVersion":1,"files":[]}`)
 	late, early := upFile{"a.flac", pattern(1, 30)}, upFile{"b/é.flac", pattern(2, 20)}
 	b.start = time.Date(2026, 3, 1, 8, 0, 0, 120_000_000, time.FixedZone("", 3600))
+	b.age.Store(0)
 	b.land(t, early, late)
 	both := `{"schemaVersion":1,"oldestReceivedAt":"2026-03-01T07:00:01.120000000Z","files":[{"path":"b/é.flac","size":20},{"path":"a.flac","size":30}]}`
 	want("after the commits", both)
@@ -816,12 +923,15 @@ func TestTheProofsStateIsSaidOnce(t *testing.T) {
 	b.put(t, proofOf(t, b.now().Add(time.Hour)))
 	said("with one of the future", 4)
 	b.put(t, proofOf(t, b.now()))
-	said("with one that counts", 4)
+	said("with one that was listed before that", 5)
+	b.later(time.Hour + 1)
+	b.put(t, proofOf(t, b.now()))
+	said("with one that counts", 5)
 	if got := log.Lines("the proof document counts again"); len(got) != 1 {
 		t.Errorf("%d lines say that it counts again, want 1: %q", len(got), got)
 	}
 	must(t, os.Remove(b.doc))
-	said("with it gone again", 5)
+	said("with it gone again", 6)
 }
 
 // TestASessionBegunInTheLibraryIsNotThereForItsToken: a session from before the
