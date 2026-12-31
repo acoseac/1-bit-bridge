@@ -394,15 +394,23 @@ func (r *Receiver) Check(ctx context.Context, files []FileQuery) ([]FileAnswer, 
 // words name no path of the host.
 func (m *Manager) unfit(root string, f FileQuery) string {
 	clean, err := ValidateRelPath(f.Path)
-	switch {
-	case err != nil:
+	if err != nil {
 		return strings.TrimPrefix(err.Error(), ErrInvalidPath.Error()+": ")
-	case !norm.NFC.IsNormalString(clean):
-		return reasonNotNFC
-	case m.dataDir.Names(root, filepath.Join(root, filepath.FromSlash(clean))):
+	} else if why := m.unfitName(root, clean); why != "" {
+		return why
+	} else if m.dataDir.Names(root, filepath.Join(root, filepath.FromSlash(clean))) {
 		return reasonInDataDir
 	}
 	return m.unfitSize(f.Size)
+}
+
+// unfitName is why a file of the path rel, which is one, is not taken from another bridge
+// for what it is called, and empty where it is.
+func (m *Manager) unfitName(root, rel string) string {
+	if !norm.NFC.IsNormalString(rel) {
+		return reasonNotNFC
+	}
+	return m.unprovable(root, rel)
 }
 
 // unplaceable is why no commit could bring the file rel into root, whatever was sent

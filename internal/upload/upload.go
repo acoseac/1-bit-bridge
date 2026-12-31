@@ -384,9 +384,11 @@ func (m *Manager) create(decls []FileDecl, opts CreateOptions, owner string) (*S
 			reject(d.Path, strings.TrimPrefix(err.Error(), ErrInvalidPath.Error()+": "))
 			continue
 		}
-		if owner != "" && !norm.NFC.IsNormalString(clean) {
-			reject(d.Path, reasonNotNFC)
-			continue
+		if owner != "" {
+			if why := m.unfitName(root, clean); why != "" {
+				reject(d.Path, why)
+				continue
+			}
 		}
 		if seen[clean] {
 			reject(d.Path, "declared twice")

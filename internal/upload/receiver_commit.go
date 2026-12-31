@@ -234,6 +234,10 @@ func (m *Manager) receiveOne(ctx context.Context, doc sessionDoc, sid string, fd
 	case what == regular && !marked:
 		return m.meet(ctx, doc, sid, fd, st, whole, info, mine)
 	}
+	// Asked again before anything is placed: the session can be from before the setting.
+	if why := m.unprovable(doc.Root, clean); why != "" {
+		return notReceived(fd, errors.New(why))
+	}
 	if why, err := m.taken(ctx, doc.Root, clean, dest, who); err != nil {
 		return notReceived(fd, err)
 	} else if why != "" {

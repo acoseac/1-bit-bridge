@@ -18,6 +18,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"golang.org/x/text/unicode/norm"
 
@@ -42,6 +43,10 @@ const (
 	mostProofFiles = 5000    // that either document names
 	mostProofBytes = 4 << 20 // of the proof document
 	mostListBytes  = 3 << 20 // of the list, whose entries are shorter than the proof's
+
+	// mostKeyBytes is how long a path can be that a key of the storage has room for: a
+	// key has 1,024 bytes, and 128 of them are kept for what stands before the path.
+	mostKeyBytes = 1024 - 128
 
 	proveEvery = time.Minute
 	proofAhead = 2 * time.Minute // of this clock, at most, for a proof that counts
@@ -167,6 +172,31 @@ func (m *Manager) proofKind(root string, had int) int {
 // byProof is whether the proof document alone can have rec called stored.
 func (m *Manager) byProof(rec manifest.UploadReceipt) bool {
 	return m.proofKind(rec.Root, rec.Proof) == manifest.ProofDocument
+}
+
+// unprovable is why the storage behind the library folder root could never confirm a file
+// of the path rel, and empty where it could. The signs are those a mount writes in place
+// of what a key of the storage may not hold, so that a name which has one itself stands
+// there as another; and a longer path has no room in a key. No proof would name such a
+// file: it would wait for ever, and fill the backlog.
+func (m *Manager) unprovable(root, rel string) string {
+	if !m.proves(root) {
+		return ""
+	}
+	for _, r := range rel {
+		if 0x2400 <= r && r <= 0x2421 && r != 0x2420 || r == 0x201B || r == unicode.ReplacementChar {
+			return fmt.Sprintf("the library's storage can never confirm a name with the sign %U", r)
+		}
+	}
+	for part := range strings.SplitSeq(rel, "/") {
+		if part == "\uFF0E" || part == "\uFF0E\uFF0E" {
+			return "the library's storage can never confirm a folder named with one or two full-width dots alone"
+		}
+	}
+	if len(rel) > mostKeyBytes {
+		return fmt.Sprintf("the library's storage can never confirm a path of more than %d bytes", mostKeyBytes)
+	}
+	return ""
 }
 
 // waits is whether rec still waits for that.
