@@ -95,6 +95,7 @@ const (
 	wireUnfinished   = "commit_unfinished"
 	wireStopping     = "shutting_down"
 	wireRate         = "rate_limited"
+	wireBacklog      = "backlog_full"
 	wireNoRoot       = "root_not_mounted"
 	wireNoTokens     = "upload_tokens_unreadable"
 	wireNoProbe      = "space_unknown"
@@ -119,6 +120,7 @@ var kinds = map[string]Kind{
 	wireUnfinished:   KindNotAvailable,
 	wireStopping:     KindNotAvailable,
 	wireRate:         KindNotAvailable,
+	wireBacklog:      KindNotAvailable, // it still stores what it has: nothing failed
 	wireNoRoot:       KindNotAvailable,
 	wireNoTokens:     KindNotAvailable,
 	wireNoProbe:      KindNotAvailable,
