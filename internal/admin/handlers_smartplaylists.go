@@ -346,15 +346,23 @@ func (s *Server) keyCoverage(ctx context.Context) map[string]int {
 	return out
 }
 
-// smartMixTracksForView decodes a cached row into display rows. The
-// time-of-day family stores per-UTC-hour pools; flatten to distinct tracks in
-// hour order so the page shows a stable representative list.
+// smartMixTracksForView is a cached row's display rows, none where the row
+// cannot be read: smartMixTracks without its error.
 func smartMixTracksForView(row manifest.StoredSmartPlaylist) []smartMixTrackView {
+	tracks, _ := smartMixTracks(row)
+	return tracks
+}
+
+// smartMixTracks decodes a cached row into display rows, or says that it cannot,
+// for a caller to whom a mix that does not read must not look like an empty one.
+// The time-of-day family stores per-UTC-hour pools; flatten to distinct tracks in
+// hour order so the page shows a stable representative list.
+func smartMixTracks(row manifest.StoredSmartPlaylist) ([]smartMixTrackView, error) {
 	var items []manifest.SmartPlaylistItem
 	if row.Kind == "timeOfDay" {
 		var hb manifest.SmartPlaylistHourlyBlob
-		if json.Unmarshal(row.ItemsJSON, &hb) != nil {
-			return nil
+		if err := json.Unmarshal(row.ItemsJSON, &hb); err != nil {
+			return nil, err
 		}
 		seen := map[string]struct{}{}
 		for h := 0; h < 24; h++ {
@@ -366,8 +374,8 @@ func smartMixTracksForView(row manifest.StoredSmartPlaylist) []smartMixTrackView
 				items = append(items, it)
 			}
 		}
-	} else if json.Unmarshal(row.ItemsJSON, &items) != nil {
-		return nil
+	} else if err := json.Unmarshal(row.ItemsJSON, &items); err != nil {
+		return nil, err
 	} else {
 		items = consoleMixItems(row.Kind, items)
 	}
@@ -375,5 +383,5 @@ func smartMixTracksForView(row manifest.StoredSmartPlaylist) []smartMixTrackView
 	for _, it := range items {
 		out = append(out, smartMixTrackView{Position: it.Position, Title: it.Title, Artist: it.Artist, Path: it.Path})
 	}
-	return out
+	return out, nil
 }

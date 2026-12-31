@@ -49,16 +49,17 @@ func wallClock() clock {
 	}}
 }
 
-// Job is the bridge's one sign-in and the goroutine that moves it on. That
-// goroutine alone writes the file and asks the service, one after the other
-// and with no lock held; a press (SignIn, SignOut) changes the state in
-// memory, ends the request under way and wakes it.
+// Job is the bridge's one sign-in and the goroutine that moves it on, with the
+// one beside it that makes plans (planner). The first alone writes the file and
+// asks the service, one after the other and with no lock held; a press (SignIn,
+// SignOut) changes the state in memory, ends the request under way and wakes it.
 type Job struct {
 	dir    string
 	client *client
 	clock  clock
 	done   chan struct{}
-	broken string // why the feature is off, "" where it runs
+	broken string   // why the feature is off, "" where it runs
+	plans  *planner // nil where the feature is off
 
 	// The goroutine's own.
 	backoff   time.Duration // the last wait after a failure, 0 after none
@@ -103,7 +104,15 @@ func start(ctx context.Context, dir string, ended func(), c *client, by clock) *
 	// What waits for the service, or was forgotten, is written once more before
 	// it is acted on: a file that is there may be one whose sync failed.
 	j.rec, j.saved = rec, rec.step == stepNone && !rec.forgotten || rec.step == stepActive
-	go j.run(ctx, ended)
+	j.plans = newPlanner(ctx, j)
+	go func() {
+		defer close(j.done)
+		defer ended()
+		var both sync.WaitGroup
+		both.Go(func() { j.run(ctx) })
+		both.Go(func() { j.plans.run(ctx) })
+		both.Wait()
+	}()
 	return j
 }
 
@@ -120,7 +129,7 @@ func (j *Job) off(reason, cause string) *Job {
 	return j
 }
 
-// Done is closed once the job's goroutine has ended.
+// Done is closed once the job's goroutines have ended.
 func (j *Job) Done() <-chan struct{} { return j.done }
 
 // Library is where this bridge may add music, and what lets it: ok only while
@@ -129,10 +138,17 @@ func (j *Job) Done() <-chan struct{} { return j.done }
 func (j *Job) Library() (Library, bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	return j.library()
+}
+
+// library is Library for a caller that holds mu.
+func (j *Job) library() (Library, bool) {
 	if j.rec.step != stepActive || !j.saved {
 		return Library{}, false
 	}
-	return j.rec.library, true
+	l := j.rec.library
+	l.Grant = j.rec.grantID
+	return l, true
 }
 
 // SignIn starts a sign-in under name, what the owner's account will call this
@@ -195,9 +211,11 @@ func (j *Job) signOut(forget bool) (<-chan struct{}, error) {
 	return j.tried, nil
 }
 
-// pressed makes rec the state, for a caller that holds mu.
+// pressed makes rec the state, for a caller that holds mu. A sign-in begins or
+// ends by it, so no plan outlives it.
 func (j *Job) pressed(rec record, saved bool) {
 	j.set(rec, saved)
+	j.plans.forget()
 	j.press++
 	j.cancel()
 	select {
@@ -210,9 +228,7 @@ func (j *Job) set(rec record, saved bool) {
 	j.rec, j.saved, j.disk, j.trouble, j.cause = rec, saved, "", "", ""
 }
 
-func (j *Job) run(ctx context.Context, ended func()) {
-	defer close(j.done)
-	defer ended()
+func (j *Job) run(ctx context.Context) {
 	for ctx.Err() == nil {
 		wait := j.turn(ctx)
 		if wait == 0 {
@@ -253,7 +269,8 @@ func (j *Job) turn(ctx context.Context) time.Duration {
 		case ok && rec.step == stepWaiting:
 			return rec.poll
 		case !ok && rec.step != stepEnding: // a sign-out goes on to the service all the same
-			return j.longer()
+			j.backoff = longer(j.backoff)
+			return j.backoff
 		}
 	}
 	wait := idle
@@ -306,35 +323,46 @@ func (j *Job) become(press uint64, rec record) time.Duration {
 	return 0
 }
 
-// longer is the wait after one more failure: half as long again as the one
+// longer is the wait after one more failure: half as long again as last, the one
 // before. So a service that comes back within the ten minutes it gives an
 // approval, or a token without its ack, is mostly asked again within them.
-func (j *Job) longer() time.Duration {
-	j.backoff = min(max(j.backoff*3/2, minWait), maxWait)
-	return j.backoff
-}
+func longer(last time.Duration) time.Duration { return min(max(last*3/2, minWait), maxWait) }
 
 // later is the wait after an answer that moved nothing on, and keeps why.
 func (j *Job) later(press uint64, a answer) time.Duration {
-	wait, trouble := j.longer(), reasonFailing
+	j.backoff = longer(j.backoff)
+	wait, trouble := a.trouble(j.backoff)
+	j.settle(press, func() { j.trouble, j.cause = trouble, a.forLog() })
+	return wait
+}
+
+// trouble is why a moved nothing on, as a reason of a Status, and how long to
+// wait before the next request, where a failure costs wait.
+func (a answer) trouble(wait time.Duration) (time.Duration, string) {
+	why := reasonFailing
 	switch {
 	case a.status == http.StatusTooManyRequests:
-		wait, trouble = max(wait, tooOften), reasonBusy
+		wait, why = max(wait, tooOften), reasonBusy
 	case a.status == http.StatusServiceUnavailable:
-		trouble = reasonBusy
+		why = reasonBusy
 	case a.cause == causeCertificate:
-		trouble = reasonCertificate
+		why = reasonCertificate
 	case a.status == 0 && a.cause != causeForm:
-		trouble = reasonUnreachable
+		why = reasonUnreachable
 	}
-	if trouble == reasonBusy && a.retry > 0 {
+	if why == reasonBusy && a.retry > 0 {
 		wait = a.retry
 	}
-	if a.status != 0 {
-		a.cause = strings.TrimSpace(fmt.Sprintf("%d %s", a.status, a.code))
+	return wait, why
+}
+
+// forLog is a in this package's own words: the status with a code it knows, or
+// why there was no answer.
+func (a answer) forLog() string {
+	if a.status == 0 {
+		return a.cause
 	}
-	j.settle(press, func() { j.trouble, j.cause = trouble, a.cause })
-	return wait
+	return strings.TrimSpace(fmt.Sprintf("%d %s", a.status, a.code))
 }
 
 func (j *Job) ask(ctx context.Context, press uint64, rec record) time.Duration {

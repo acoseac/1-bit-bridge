@@ -294,9 +294,9 @@ type MetricsConfig struct {
 }
 
 // CloudCopyConfig is the copying of this bridge's music to its owner's library
-// in 1-bit Cloud (internal/cloudcopy, backlog B2023). So far a bridge only
-// signs in there and out again: nothing is copied yet. Read at the start, so a
-// change takes a restart.
+// in 1-bit Cloud (internal/cloudcopy, backlog B2023). So far a bridge signs in
+// there and out again, and shows what a copy would take: nothing is copied yet.
+// Read at the start, so a change takes a restart.
 type CloudCopyConfig struct {
 	// Enabled offers the sign-in on the console. Off, the default, nothing of
 	// it runs; on, the bridge still asks 1-bit Cloud nothing before somebody

@@ -1,0 +1,516 @@
+package cloudcopy_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/acoseac/1-bit-bridge/internal/cloudcopy"
+	"github.com/acoseac/1-bit-bridge/internal/logging/loggingtest"
+	"github.com/acoseac/1-bit-bridge/internal/manifest"
+)
+
+// The plan the whole way: the console over HTTP, the bridge at home behind it, and
+// the real receiver of the owner's library over TLS, in one process. What a disk,
+// a file or an answer of the library makes of a plan is in the files beside this
+// one; here it is what the console makes of a press, and of a choice.
+
+// picture starts as one does, which the scan asks of a cover.
+const picture = "\xff\xd8\xff\xe0 a picture"
+
+// plans presses for a plan of what ids name, and requires that it is begun. One
+// this small may be ready before the answer is written.
+func (c *console) plans(kind string, ids ...string) cloudcopy.PlanStatus {
+	c.t.Helper()
+	body, err := json.Marshal(map[string][]string{kind: ids})
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	code, header, data := c.send(http.MethodPost, "/api/cloud-copy/plan", "application/json", string(body))
+	var got cloudcopy.PlanStatus
+	if err := json.Unmarshal([]byte(data), &got); err != nil || code != http.StatusAccepted || got.Choice == nil || got.Choice.Kind != kind ||
+		got.State != cloudcopy.PlanMaking && got.State != cloudcopy.PlanReady || header.Get("Cache-Control") != "no-store" {
+		c.t.Fatalf("%s is answered %d %v %s (%v)", body, code, header, data, err)
+	}
+	return got
+}
+
+// idOf is the id by which the player lists what is called name, among its albums,
+// playlists or mixes.
+func (c *console) idOf(kind, name string) string {
+	c.t.Helper()
+	_, _, body := c.send(http.MethodGet, "/api/player/"+kind, "", "")
+	var list struct {
+		Albums      []struct{ ID, Title string }
+		Collections []struct{ ID, Name string }
+	}
+	if err := json.Unmarshal([]byte(body), &list); err != nil {
+		c.t.Fatalf("%v: %s", err, body)
+	}
+	for _, a := range list.Albums {
+		if a.Title == name {
+			return a.ID
+		}
+	}
+	for _, l := range list.Collections {
+		if l.Name == name {
+			return l.ID
+		}
+	}
+	c.t.Fatalf("none of the %s is called %q: %s", kind, name, body)
+	return ""
+}
+
+// TestTheConsoleShowsWhatACopyWouldTake the whole way, by the console's routes
+// alone. A look asks nobody anything, a press waits for nobody's answer, one plan
+// is made at a time, and once it is ready its groups, their files and the room are
+// there. No file here changes, nothing arrives in the library, and no answer and
+// no line of the log names a secret, the grant's id or a place on the disk.
+func TestTheConsoleShowsWhatACopyWouldTake(t *testing.T) {
+	log := loggingtest.Record(t)
+	there := newCloud(t)
+	there.got("A/2.flac", "sent by a bridge")
+	there.has("A/3.flac", "of the same size")
+	there.has("A/4.flac", "another file altogether")
+	h := there.home()
+	h.Songs("Music/A/1.flac", "Music/B/5.flac")
+	h.Put("Music/A/2.flac", "sent by a bridge")
+	h.Put("Music/A/3.flac", "of an equal size")
+	h.Put("Music/A/4.flac", "shorter")
+	h.Put("Music/A/cover.png", "a picture of a kind that no library takes")
+	c := consoleOf(t, h)
+	mine, theirs := under(t, h.Music), under(t, filepath.Join(there.root, "A"))
+	want := cloudcopy.Files{
+		cloudcopy.GroupToSend:   {"Music/A/1.flac", "Music/B/5.flac"},
+		cloudcopy.GroupThere:    {"Music/A/2.flac"},
+		cloudcopy.GroupSameSize: {"Music/A/3.flac"},
+		cloudcopy.GroupOther:    {"Music/A/4.flac"},
+		cloudcopy.GroupKind:     {"Music/A/cover.png"},
+	}
+
+	c.asks(http.MethodGet, "plan", "", http.StatusOK, cloudcopy.PlanNone)
+	c.asks(http.MethodGet, "plan/files?group=to-send", "", http.StatusConflict, "cloud_copy_no_plan")
+	c.says("plan/cancel", "", http.StatusOK, cloudcopy.PlanNone)
+	if was := there.was(); len(was) != 0 {
+		t.Errorf("looks at the plan ask the library %v", was)
+	}
+
+	held := there.holds("capacity")
+	if st := c.plans(cloudcopy.ChoiceSources, "Music", "Music"); st.State != cloudcopy.PlanMaking || !slices.Equal(st.Choice.Names, []string{"Music"}) {
+		t.Errorf("the press is answered %+v of %+v", st, st.Choice)
+	}
+	cloudcopy.Within(t, held.Here, "the question for the room")
+	c.says("plan", `{"sources": ["Music"]}`, http.StatusConflict, "cloud_copy_planning")
+	got := c.asks(http.MethodGet, "plan", "", http.StatusOK, cloudcopy.PlanMaking)
+	for _, no := range []string{"groups", "complete", "room", "before"} {
+		if _, there := got[no]; there || got["progress"] == nil {
+			t.Errorf("a plan that is being made says %v", got)
+		}
+	}
+	close(held.Go)
+	st := h.Holds(want)
+	if !*st.Complete || st.Progress != nil || st.Before != nil {
+		t.Errorf("the plan says %+v", st)
+	}
+
+	need := st.Room.NeededBytes
+	for _, room := range []struct {
+		free int64
+		want map[string]any
+	}{
+		{need, map[string]any{"availableBytes": float64(need), "neededBytes": float64(need), "message": "It fits."}},
+		{need - 1, map[string]any{"availableBytes": float64(need - 1), "neededBytes": float64(need), "shortBytes": 1.0,
+			"message": "It does not fit. The bytes that your library lacks room for: 1."}},
+		{-1, map[string]any{"neededBytes": float64(need), "message": "Your library does not say how much room it has."}},
+	} {
+		there.free.Store(room.free)
+		c.plans(cloudcopy.ChoiceSources, "Music")
+		h.Holds(want)
+		if got := c.asks(http.MethodGet, "plan", "", http.StatusOK, cloudcopy.PlanReady); !reflect.DeepEqual(got["room"], room.want) {
+			t.Errorf("with %d bytes free the room is %v, want %v", room.free, got["room"], room.want)
+		}
+	}
+
+	c.says("plan/cancel", "{}", http.StatusOK, cloudcopy.PlanReady) // there is nothing to cancel
+	held = there.holds("check")
+	c.plans(cloudcopy.ChoiceSources, "Music")
+	cloudcopy.Within(t, held.Here, "the check")
+	c.says("plan/cancel", "", http.StatusOK, cloudcopy.PlanCancelled)
+	stays(t, h, h.Status(), 2)
+	close(held.Go)
+	c.plans(cloudcopy.ChoiceSources, "Music")
+	h.Holds(want)
+
+	for _, was := range there.was() {
+		if was != "capacity" && was != "check" {
+			t.Errorf("the library is asked for %q", was)
+		}
+	}
+	h.Asks()
+	if now := under(t, h.Music); !slices.Equal(now, mine) {
+		t.Errorf("the music here is %v, and was %v", now, mine)
+	}
+	if now := under(t, filepath.Join(there.root, "A")); !slices.Equal(now, theirs) {
+		t.Errorf("the library holds %v, and held %v", now, theirs)
+	}
+	marks := []string{cloudcopy.RecordedSecret, there.token, cloudcopy.RecordedGrant, h.Music, h.Dir}
+	for _, place := range marks[3:] { // and as an answer spells it, which on Windows is otherwise
+		spelled, err := json.Marshal(place)
+		if err != nil {
+			t.Fatal(err)
+		}
+		marks = append(marks, strings.Trim(string(spelled), `"`))
+	}
+	c.saidNothingOf(log, marks...)
+}
+
+// TestThePagesOfAGroup are of one plan: the place behind one is none in the next
+// plan, and none at all in words of somebody's own.
+func TestThePagesOfAGroup(t *testing.T) {
+	h := newCloud(t).home()
+	for n := range 401 {
+		h.Put(fmt.Sprintf("Music/%03d.flac", n), "a song")
+	}
+	c := consoleOf(t, h)
+	c.plans(cloudcopy.ChoiceSources, "Music")
+	h.Ready()
+	page, err := h.Page(cloudcopy.GroupToSend, "")
+	if err != nil || len(page.Files) != 200 || page.Next == "" {
+		t.Fatalf("the first page has %d files, next %q (%v)", len(page.Files), page.Next, err)
+	}
+	for _, query := range []string{"", "?group=", "?group=nothing", "?group=to-send&after=x", "?group=to-send&after=" + page.Next + "x",
+		"?group=empty&after=" + page.Next} {
+		c.asks(http.MethodGet, "plan/files"+query, "", http.StatusBadRequest, "bad_request")
+	}
+	c.plans(cloudcopy.ChoiceSources, "Music")
+	h.Ready()
+	c.asks(http.MethodGet, "plan/files?group=to-send&after="+page.Next, "", http.StatusConflict, "cloud_copy_no_plan")
+}
+
+// TestAPlanOfAnAlbum takes the album's songs and, of a folder that is theirs
+// alone, the pictures and PDFs. Of one that they share it is the cover, and
+// nothing else in a folder is anybody's to send: a file with lyrics, or a song
+// that the library here does not know.
+func TestAPlanOfAnAlbum(t *testing.T) {
+	h := newCloud(t).home()
+	h.Songs("Music/Own/01.flac", "Music/Own/02.flac")
+	for _, beside := range []string{"Own/back.jpg", "Own/booklet.pdf", "Own/cover.jpg", "Own/01.lrc", "Own/new.flac",
+		"Shared/cover.jpg", "Shared/other.jpg", "Shared/notes.pdf",
+		"Set/cover.jpg", "Set/booklet.pdf", "Set/CD1/disc.jpg"} {
+		h.Put("Music/"+beside, picture)
+	}
+	for song, album := range map[string]string{"Shared/a.flac": "Half", "Shared/b.flac": "The other half",
+		"Set/CD1/01.flac": "Set", "Set/CD2/01.flac": "Set"} {
+		h.Put("Music/"+song, "a song")
+		row := h.Row("Music/" + song)
+		row.Album = album
+		h.Add(row)
+	}
+	c := consoleOf(t, h)
+	own, half, set := c.idOf("albums", "Own"), c.idOf("albums", "Half"), c.idOf("albums", "Set")
+	ofOwn := []string{"Music/Own/01.flac", "Music/Own/02.flac", "Music/Own/back.jpg", "Music/Own/booklet.pdf", "Music/Own/cover.jpg"}
+	ofHalf := []string{"Music/Shared/a.flac", "Music/Shared/cover.jpg"}
+	ofSet := []string{"Music/Set/CD1/01.flac", "Music/Set/CD1/disc.jpg", "Music/Set/CD2/01.flac", "Music/Set/booklet.pdf", "Music/Set/cover.jpg"}
+	for _, choice := range []struct{ ids, names, send []string }{
+		{[]string{own}, []string{"The Band – Own"}, ofOwn},
+		{[]string{half}, []string{"The Band – Half"}, ofHalf},
+		{[]string{set}, []string{"The Band – Set"}, ofSet},
+		{[]string{set, own, half}, []string{"The Band – Set", "The Band – Own", "The Band – Half"}, slices.Concat(ofOwn, ofSet, ofHalf)},
+	} {
+		c.plans(cloudcopy.ChoiceAlbums, choice.ids...)
+		if st := h.Holds(cloudcopy.Files{cloudcopy.GroupToSend: choice.send}); !*st.Complete || !slices.Equal(st.Choice.Names, choice.names) {
+			t.Errorf("the plan of %v is complete %v, of %v", choice.names, *st.Complete, st.Choice.Names)
+		}
+	}
+}
+
+// TestAPlanOfAnAlbumFromElsewhere names the album's songs, and nothing here: no
+// folder is the album's own though it has the same path, neither that of a disc
+// nor the one above it. One song on this bridge's own disks makes them its folders.
+func TestAPlanOfAnAlbumFromElsewhere(t *testing.T) {
+	beside := []string{"Music/Set/CD1/disc.jpg", "Music/Set/CD1/notes.pdf", "Music/Set/booklet.pdf", "Music/Set/cover.jpg"}
+	for _, album := range []struct {
+		name        string
+		here, there []string // its songs
+		holds       cloudcopy.Files
+		asked       []string
+	}{
+		{"every song", nil, []string{"01", "02"},
+			cloudcopy.Files{cloudcopy.GroupElsewhere: {"The Band – 01", "The Band – 02"}}, []string{"capacity", "capacity"}},
+		{"one of two songs", []string{"01"}, []string{"02"},
+			cloudcopy.Files{cloudcopy.GroupElsewhere: {"The Band – 02"}, cloudcopy.GroupToSend: append([]string{"Music/Set/CD1/01.flac"}, beside...)},
+			[]string{"capacity", "check", "capacity"}},
+	} {
+		t.Run(album.name, func(t *testing.T) {
+			library := newCloud(t)
+			h := library.home()
+			for _, name := range beside {
+				h.Put(name, picture)
+			}
+			for _, song := range slices.Concat(album.here, album.there) {
+				row := h.Row("Music/Set/CD1/" + song + ".flac")
+				row.Album = "Set"
+				h.Add(row)
+				if slices.Contains(album.here, song) {
+					h.Put("Music/Set/CD1/"+song+".flac", "a song")
+				} else if err := h.Store.UpsertUPnPRouting(t.Context(), &manifest.UPnPRouting{SourcePath: row.Path, ServerUDN: "uuid:tv", ObjectID: song,
+					ResURL: "http://192.0.2.1/" + song}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			c := consoleOf(t, h)
+			c.plans(cloudcopy.ChoiceAlbums, c.idOf("albums", "Set"))
+			h.Holds(album.holds)
+			if was := library.was(); !slices.Equal(was, album.asked) {
+				t.Errorf("the library is asked %v, want %v", was, album.asked)
+			}
+		})
+	}
+}
+
+// TestAPlanOfAnAlbumWithNoFolderOfItsOwn, whose songs lie in a library folder
+// itself, here one that is a link: what lies beside them goes along all the same,
+// each file once and under its name below that library folder.
+func TestAPlanOfAnAlbumWithNoFolderOfItsOwn(t *testing.T) {
+	for _, folders := range [][]string{{"Music"}, {"Music", "Attic"}} {
+		t.Run(strings.Join(folders, " and "), func(t *testing.T) {
+			h := newCloud(t).home(folders...)
+			h.Songs("Music/1.flac")
+			for _, beside := range []string{"back.jpg", "booklet.pdf", "cover.jpg"} {
+				h.Put("Music/"+beside, picture)
+			}
+			h.Move("Music", "disk")
+			h.Link("disk", "Music")
+			c := consoleOf(t, h)
+			c.plans(cloudcopy.ChoiceAlbums, c.idOf("albums", "Music"))
+			h.Holds(cloudcopy.Files{cloudcopy.GroupToSend: {"Music/1.flac", "Music/back.jpg", "Music/booklet.pdf", "Music/cover.jpg"}})
+		})
+	}
+}
+
+// TestAPlanOfAPlaylist takes each song once, with its folder's cover. What it
+// cannot take is named, each entry of it: one that plays from another device, one
+// that the library here hides as a duplicate, and one that is gone.
+func TestAPlanOfAPlaylist(t *testing.T) {
+	ctx := context.Background()
+	h := newCloud(t).home()
+	h.Songs("Music/A/1.flac", "Music/A/2.flac", "Music/B/3.flac")
+	h.Put("Music/A/cover.jpg", picture)
+	h.Put("Music/A/other.jpg", picture)
+	far := h.Row("Music/A/1.flac")
+	far.Path, far.Title = "The TV/4.flac", "Through this bridge"
+	h.Add(far)
+	_, hidden := h.Store.ApplyDupeStamps(ctx, []manifest.DupeStamp{{Path: "A/2.flac", GroupID: "g", Tier: "same-format", Suppressed: true}})
+	for _, err := range []error{
+		hidden,
+		h.Store.UpsertUPnPRouting(ctx, &manifest.UPnPRouting{SourcePath: far.Path, ServerUDN: "uuid:tv", ObjectID: "4", ResURL: "http://192.0.2.1/4"}),
+		h.Store.UpsertPlaylist(ctx, "a phone", manifest.PlaylistRow{ID: "evening", Name: "Evening", LastModifiedAt: 1}, []manifest.PlaylistItemRow{
+			{Position: 0, Path: "A/1.flac", Title: "One"},
+			{Position: 1, OriginFingerprint: "another bridge", OriginPath: "X/9.flac", Title: "Elsewhere", Artist: "Them"},
+			{Position: 2, Path: "A/2.flac", Title: "Hidden"},
+			{Position: 3, Path: "A/gone.flac", Title: "Gone"},
+			{Position: 4, Path: far.Path, Title: "Far"},
+			{Position: 5, Path: "A/1.flac", Title: "One, again"},
+		}),
+		h.Store.UpsertPlaylist(ctx, "a phone", manifest.PlaylistRow{ID: "morning", Name: "Morning", LastModifiedAt: 1}, []manifest.PlaylistItemRow{
+			{Position: 0, Path: "B/3.flac"}, {Position: 1, Path: "A/1.flac"},
+		}),
+		h.Store.UpsertPlaylist(ctx, "a phone", manifest.PlaylistRow{ID: "none", Name: "None", LastModifiedAt: 1}, nil),
+	} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := consoleOf(t, h)
+	evening := cloudcopy.Files{
+		cloudcopy.GroupToSend:    {"Music/A/1.flac", "Music/A/cover.jpg"},
+		cloudcopy.GroupElsewhere: {"The Band – Through this bridge", "Them – Elsewhere"},
+		cloudcopy.GroupUnknown:   {"A/2.flac", "A/gone.flac"},
+	}
+	c.plans(cloudcopy.ChoicePlaylists, c.idOf("playlists", "Evening"))
+	if st := h.Holds(evening); *st.Complete || !slices.Equal(st.Choice.Names, []string{"Evening"}) {
+		t.Errorf("a plan that lacks two entries is complete %v, of %v", *st.Complete, st.Choice.Names)
+	}
+	c.plans(cloudcopy.ChoicePlaylists, "evening", "morning")
+	evening[cloudcopy.GroupToSend] = append(evening[cloudcopy.GroupToSend], "Music/B/3.flac")
+	h.Holds(evening)
+	c.plans(cloudcopy.ChoicePlaylists, "none")
+	if st := h.Holds(cloudcopy.Files{}); !*st.Complete || st.Room.NeededBytes != 0 {
+		t.Errorf("the plan of a playlist with nothing in it says %+v", st)
+	}
+}
+
+// TestAPlanOfAMix takes its songs as they were at the press, whatever the mix
+// becomes, and a playlist that was saved of it keeps its own. A mix that cannot be
+// read is refused: it must not pass for one with nothing in it.
+func TestAPlanOfAMix(t *testing.T) {
+	there := newCloud(t)
+	h := there.home()
+	h.Songs("Music/A/1.flac", "Music/A/2.flac", "Music/B/3.flac")
+	h.Put("Music/A/cover.jpg", picture)
+	mixes := func(drive string) {
+		t.Helper()
+		if err := h.Store.ReplaceSmartPlaylists(context.Background(), []manifest.StoredSmartPlaylist{
+			{Slug: "drive", Kind: "listening", Title: "Drive", RefreshedAt: 1, ItemsJSON: []byte(drive)},
+			{Slug: "hour", Kind: "timeOfDay", Title: "This hour", Position: 1, RefreshedAt: 1,
+				ItemsJSON: []byte(`{"hourly": {"7": [{"position": 0, "path": "A/2.flac"}], "23": [{"position": 0, "path": "B/3.flac"}, {"position": 1, "path": "A/2.flac"}]}}`)},
+			{Slug: "broken", Kind: "listening", Title: "Broken", Position: 2, RefreshedAt: 1, ItemsJSON: []byte(`[{"position": 0, "path": "A/1.fl`)},
+			{Slug: "broken-hour", Kind: "timeOfDay", Title: "Broken hour", Position: 3, RefreshedAt: 1, ItemsJSON: []byte(`[]`)},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mixes(`[{"position": 0, "path": "A/1.flac"}, {"position": 1, "path": "B/3.flac"}]`)
+	c := consoleOf(t, h)
+	first := cloudcopy.Files{cloudcopy.GroupToSend: {"Music/A/1.flac", "Music/A/cover.jpg", "Music/B/3.flac"}}
+	hour := cloudcopy.Files{cloudcopy.GroupToSend: {"Music/A/2.flac", "Music/A/cover.jpg", "Music/B/3.flac"}}
+	c.plans(cloudcopy.ChoiceMixes, c.idOf("mixes", "This hour"))
+	h.Holds(hour)
+
+	for _, broken := range []string{`["broken"]`, `["broken-hour"]`, `["drive", "broken"]`} {
+		c.says("plan", `{"mixes": `+broken+`}`, http.StatusInternalServerError, "internal")
+	}
+	h.Holds(hour)
+
+	code, _, body := c.send(http.MethodPost, "/api/smart-playlists/drive/save-as-playlist", "application/json", "{}")
+	var saved struct{ ID string }
+	if err := json.Unmarshal([]byte(body), &saved); err != nil || code != http.StatusOK {
+		t.Fatalf("the mix is not saved: %d %s", code, body)
+	}
+	held := there.holds("check")
+	c.plans(cloudcopy.ChoiceMixes, "drive")
+	cloudcopy.Within(t, held.Here, "the check")
+	mixes(`[{"position": 0, "path": "A/2.flac"}]`)
+	close(held.Go)
+	h.Holds(first)
+	c.plans(cloudcopy.ChoicePlaylists, saved.ID)
+	h.Holds(first)
+	c.plans(cloudcopy.ChoiceMixes, "drive")
+	h.Holds(cloudcopy.Files{cloudcopy.GroupToSend: {"Music/A/2.flac", "Music/A/cover.jpg"}})
+}
+
+// TestAChoiceThatNamesNothingIsRefused, and so is one of which this bridge does
+// not have every part: a choice of nothing must not read as one of everything, nor
+// a plan of some of it as one of all. The library is asked nothing, and the plan
+// that is there stays.
+func TestAChoiceThatNamesNothingIsRefused(t *testing.T) {
+	there := newCloud(t)
+	h := there.home()
+	h.Songs("Music/A/1.flac")
+	c := consoleOf(t, h)
+	c.plans(cloudcopy.ChoiceSources, "Music")
+	h.Ready()
+	there.was()
+	onDisk, err := json.Marshal(h.At("Music"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for status, bodies := range map[int]map[string][]string{
+		http.StatusBadRequest: {
+			"bad_request": {``, `{}`, `{"sources": null}`, `{"sources": []}`, `{"albums": []}`, `{"sources": ["Music"], "albums": ["x"]}`, `{"sources": [], "playlists": ["x"]}`},
+			"bad-json":    {`[]`, `"Music"`, `{"paths": ["Music"]}`, `{"sources": "Music"}`, `{"sources": [1]}`, `{"sources": ["Music"]}{}`, `{"sources": ["Music"]`},
+		},
+		http.StatusNotFound: {
+			"not_found": {`{"sources": ["Nowhere"]}`, `{"sources": ["Music", "Nowhere"]}`, `{"sources": ["A"]}`, `{"sources": ["Music/A"]}`, `{"sources": [""]}`,
+				`{"sources": [` + string(onDisk) + `]}`, `{"albums": ["x"]}`, `{"playlists": ["x"]}`, `{"mixes": ["x"]}`, `{"mixes": [""]}`},
+		},
+	} {
+		for word, list := range bodies {
+			for _, body := range list {
+				c.says("plan", body, status, word)
+			}
+		}
+	}
+	c.says("plan/cancel", `{"plan": 1}`, http.StatusBadRequest, "bad-json")
+	h.Holds(cloudcopy.Files{cloudcopy.GroupToSend: {"Music/A/1.flac"}})
+	if was := there.was(); len(was) != 0 {
+		t.Errorf("the library is asked %v", was)
+	}
+}
+
+// TestLibraryFoldersChangedOnTheSettingsPage end the plan that is being made, and
+// the settings page waits for no answer of the library. The plan before does not
+// hold either while the folders are others, and does again once they are the same.
+func TestLibraryFoldersChangedOnTheSettingsPage(t *testing.T) {
+	there := newCloud(t)
+	h := there.home("Attic", "Cellar")
+	h.Songs("Attic/1.flac", "Cellar/2.flac")
+	h.Put("Barn/3.flac", "a song")
+	c := consoleOf(t, h)
+	all := cloudcopy.Files{cloudcopy.GroupToSend: {"Attic/1.flac", "Cellar/2.flac"}}
+	c.plans(cloudcopy.ChoiceSources, "Attic", "Cellar")
+	h.Holds(all)
+	barn, err := json.Marshal(map[string]string{"path": h.At("Barn")})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	held := there.holds("check")
+	c.plans(cloudcopy.ChoiceSources, "Attic", "Cellar")
+	cloudcopy.Within(t, held.Here, "the check")
+	if code, _, body := c.send(http.MethodPost, "/api/roots", "application/json", string(barn)); code != http.StatusCreated {
+		t.Fatalf("the library folder is not added: %d %s", code, body)
+	}
+	close(held.Go)
+	if st := h.Stopped("other-folders", ""); st.Before == nil || st.Before.State != cloudcopy.PlanStopped || st.Before.Reason != "other-folders" {
+		t.Errorf("the plan before says %+v", st.Before)
+	}
+	c.asks(http.MethodGet, "plan/files?group=to-send", "", http.StatusConflict, "cloud_copy_no_plan")
+
+	if code, _, body := c.send(http.MethodDelete, "/api/roots", "application/json", string(barn)); code != http.StatusNoContent {
+		t.Fatalf("the library folder is not removed: %d %s", code, body)
+	}
+	stays(t, h, h.Status(), 2)
+	c.plans(cloudcopy.ChoiceSources, "Attic", "Cellar")
+	h.Holds(all)
+}
+
+// TestTheConsoleAfterARestart, after a restore in place with the same sign-in, and
+// after the sign-out.
+func TestTheConsoleAfterARestart(t *testing.T) {
+	there := newCloud(t)
+	h := there.home()
+	h.Songs("Music/1.flac")
+	all := cloudcopy.Files{cloudcopy.GroupToSend: {"Music/1.flac"}}
+	c := consoleOf(t, h)
+	c.plans(cloudcopy.ChoiceSources, "Music")
+	h.Holds(all)
+
+	held := there.holds("check")
+	c.plans(cloudcopy.ChoiceSources, "Music")
+	cloudcopy.Within(t, held.Here, "the check")
+	h.Start()
+	h.Rests()
+	c = consoleOf(t, h)
+	stays(t, h, h.Stopped("restarted", ""), 1)
+	c.plans(cloudcopy.ChoiceSources, "Music")
+	h.Holds(all)
+	h.Start()
+	h.Rests()
+	c = consoleOf(t, h)
+	h.Holds(all)
+
+	h.Restored()
+	c = consoleOf(t, h)
+	h.Stopped("restored", "")
+	c.asks(http.MethodGet, "plan/files?group=to-send", "", http.StatusConflict, "cloud_copy_no_plan")
+	c.plans(cloudcopy.ChoiceSources, "Music")
+	h.Holds(all)
+
+	h.Script.Answer("revoke")
+	if code, _, body := c.send(http.MethodPost, "/api/cloud-copy/sign-out", "", ""); code != http.StatusOK && code != http.StatusAccepted {
+		t.Fatalf("the sign-out: %d %s", code, body)
+	}
+	if got := c.asks(http.MethodGet, "plan", "", http.StatusOK, cloudcopy.PlanNone); got["next"] != "Sign in to 1-bit Cloud first." || got["before"] != nil {
+		t.Errorf("after the sign-out the plan says %v", got)
+	}
+	c.says("plan", `{"sources": ["Music"]}`, http.StatusConflict, "cloud_copy_not_signed_in")
+	c.says("plan/cancel", "", http.StatusOK, cloudcopy.PlanNone)
+	c.asks(http.MethodGet, "plan/files?group=to-send", "", http.StatusConflict, "cloud_copy_no_plan")
+}
