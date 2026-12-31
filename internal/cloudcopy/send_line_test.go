@@ -397,27 +397,38 @@ func TestTwoCommitsThatSettleNothing(t *testing.T) {
 
 // TestALibraryThatTakesOneFileACommit fails the others each time, as one does that
 // has no more room for files on their way to its storage: every commit has brought
-// one in, so the next one follows, with no byte sent again and no file given up.
+// one in, so the next one follows, with no byte sent again and no file given up. So it
+// goes also where every other commit brings none in, since no two in a row do.
 func TestALibraryThatTakesOneFileACommit(t *testing.T) {
-	a, l, h := pair(t)
-	var names []string
-	for i := range 6 {
-		names = append(names, fmt.Sprintf("%d.flac", i))
-		h.write(names[i], music(names[i], aChunk+1))
-	}
-	room := atomic.Int32{}
-	looks := func(paths []string) error {
-		if len(paths) == 1 && strings.HasSuffix(paths[0], ".flac") && room.Add(-1) < 0 {
-			return errors.New("away")
-		}
-		return nil
-	}
-	a.looks.Store(&looks)
-	l.on("commit", slices.Repeat([]trick{before(func() { room.Store(1) })}, len(names))...)
-	h.becomes("copied copied copied copied copied copied", h.batch(names...))
-	l.asks("create 0@0 0@1 1@0 1@1 2@0 2@1 3@0 3@1 4@0 4@1 5@0 5@1" + strings.Repeat(" commit status", 5) + " commit")
-	if h.moved != 12+6 {
-		t.Errorf("the caller was told %d times that something moved, want once a chunk and once a commit", h.moved)
+	for _, rooms := range [][]int32{{1}, {0, 1}} {
+		t.Run(fmt.Sprint(rooms), func(t *testing.T) {
+			a, l, h := pair(t)
+			var names []string
+			for i := range 6 {
+				names = append(names, fmt.Sprintf("%d.flac", i))
+				h.write(names[i], music(names[i], aChunk+1))
+			}
+			room := atomic.Int32{}
+			looks := func(paths []string) error {
+				if len(paths) == 1 && strings.HasSuffix(paths[0], ".flac") && room.Add(-1) < 0 {
+					return errors.New("away")
+				}
+				return nil
+			}
+			a.looks.Store(&looks)
+			var commits []trick
+			for range names {
+				for _, n := range rooms {
+					commits = append(commits, before(func() { room.Store(n) }))
+				}
+			}
+			l.on("commit", commits...)
+			h.becomes("copied copied copied copied copied copied", h.batch(names...))
+			l.asks("create 0@0 0@1 1@0 1@1 2@0 2@1 3@0 3@1 4@0 4@1 5@0 5@1" + strings.Repeat(" commit status", len(commits)-1) + " commit")
+			if h.moved != 12+6 {
+				t.Errorf("the caller was told %d times that something moved, want once a chunk and once a commit that brought one in", h.moved)
+			}
+		})
 	}
 }
 

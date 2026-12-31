@@ -9,5 +9,5 @@ const largeLibrary = 20_000
 // largeCopy is how many files TestALargeCopy copies.
 const largeCopy = 200_000
 
-// everyNth is which of a copy's steps some takes.
+// everyNth is which of a test's cases some takes.
 const everyNth = 1

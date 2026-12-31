@@ -24,9 +24,8 @@ var (
 )
 
 const (
-	patience   = 24 * time.Hour   // without a step forward, before a copy that waits is paused
-	askFirst   = time.Minute      // the first wait before the library is asked whether it has stored a file
-	leaveLimit = 30 * time.Second // for the last word about a session (farewell)
+	patience = 24 * time.Hour // without a step forward, before a copy that waits is paused
+	askFirst = time.Minute    // the first wait before the library is asked whether it has stored a file
 )
 
 // copyHead is the copy of one plan, but for its files. One that was shown is
@@ -134,10 +133,11 @@ func (j *Job) ResumeCopy(ctx context.Context, here Here) error {
 }
 
 // CancelCopy ends the copy, where one is under way or paused. What was copied stays
-// in the library.
+// in the library. A second press on a cancel that is not on the disk yet tries that
+// again at once.
 func (j *Job) CancelCopy(ctx context.Context) error {
 	return j.pressCopy(ctx, Here{}, func(p *planner) (*copyHead, error) {
-		if h := p.copy; h != nil && !h.over() && h.State != CopyCancelling {
+		if h := p.copy; h != nil && !h.over() {
 			return h.as(CopyCancelling, nil), nil
 		}
 		return nil, nil
@@ -152,11 +152,9 @@ func (j *Job) pressCopy(ctx context.Context, here Here, change func(*planner) (*
 	if written == nil {
 		return err
 	}
-	bound := time.NewTimer(most)
-	defer bound.Stop()
 	select {
 	case <-written:
-	case <-bound.C:
+	case <-time.After(most):
 	case <-ctx.Done():
 	case <-j.done:
 	}
@@ -247,19 +245,16 @@ func (c *copying) take(ctx context.Context) bool {
 			return false
 		}
 		err := c.become(ctx, &next, nil)
-		switch {
-		case err == nil:
-		case next.State != CopyCancelled:
-			c.be(next.as(CopyPaused, because(err)))
-		case wait == 0:
-			logger.Warn("cloud copy: a cancel is not on the disk yet", "file", PlanFileName, "cause", because(err).Error())
-			continue
-		default:
-			continue
+		if err == nil {
+			return true
 		}
-		c.settle(c.press, c.tell)
-		if err == nil || next.State == CopyRunning {
-			return err == nil
+		if next.State != CopyCancelled {
+			c.be(next.as(CopyPaused, because(err)))
+		} else if wait == 0 { // and nobody is told of it before the disk has it
+			logger.Warn("cloud copy: a cancel is not on the disk yet", "file", PlanFileName, "cause", because(err).Error())
+		}
+		if next.State == CopyRunning {
+			return false
 		}
 	}
 }
@@ -278,13 +273,16 @@ func (c *copying) keep(ctx context.Context, h *copyHead, files []file) error {
 	return c.seams.keep(func() error { return c.db.keep(ctx, h, files) })
 }
 
-// be makes h the copy as far as this run goes, shows it unless a press came since, and
-// logs what is new to whoever looks. A return to work after a wait is new once there was a
-// step forward.
+// be makes h the copy as far as this run goes. Unless a press came since, it shows that,
+// answers whoever made the last one, and logs what is new to whoever looks: a return to
+// work after a wait is, once there was a step forward.
 func (c *copying) be(h *copyHead) {
 	c.own = h
 	shown, at := false, h.State+" "+h.Reason
-	c.settle(c.press, func() { c.copy, c.leaving, shown = h, h.over() && h.batch != nil, true })
+	c.settle(c.press, func() {
+		c.copy, c.leaving, shown = h, h.over() && h.batch != nil, true
+		c.tell()
+	})
 	if !shown || at == c.logged || h.State == CopyRunning && !c.since.IsZero() {
 		return
 	}
@@ -343,7 +341,7 @@ func (c *copying) leave(ctx context.Context) {
 	if h.record == nil || h.record.Session == "" {
 		return
 	}
-	if err := farewell(ctx, c.current, *h.record, c.seams.limits); about(err).Cause == wireUnauthorized {
+	if err := farewell(ctx, c.current, *h.record, c.seams); about(err).Cause == wireUnauthorized {
 		c.j.refused(Library{Grant: h.record.SignIn})
 	}
 }
@@ -422,7 +420,7 @@ func (c *copying) later(ctx context.Context, d time.Duration, why *stopped) erro
 		if err := c.wait(ctx, step); err != nil {
 			return err
 		}
-		if asks && !c.now().Before(c.due) {
+		if asks { // also where the day is over before their time: the last word is theirs
 			c.briefly = true
 			err := c.follow(ctx)
 			c.briefly = false
@@ -481,10 +479,9 @@ func (c *copying) pace(ctx context.Context) {
 }
 
 // farewell ends the session that rec names in the library, by one request.
-func farewell(ctx context.Context, library CurrentLibrary, rec SessionRecord, by limits) error {
-	ctx, cancel := context.WithTimeout(ctx, leaveLimit)
+func farewell(ctx context.Context, library CurrentLibrary, rec SessionRecord, by seams) error {
+	ctx, cancel := context.WithTimeout(ctx, by.leave)
 	defer cancel()
-	s := &session{batch: Batch{Library: library, limits: by}, rec: rec, by: dialing(ctx, by)}
-	defer s.by.CloseIdleConnections()
+	s := &session{batch: Batch{Library: library, limits: by.limits}, rec: rec, by: dialing(ctx, by.limits)}
 	return s.askOnce(ctx, http.MethodDelete, s.path(""), nil, http.StatusNoContent, nil)
 }

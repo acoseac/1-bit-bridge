@@ -1,6 +1,7 @@
 package cloudcopy_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -8,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -117,27 +119,40 @@ func TestACopyOfAPlan(t *testing.T) {
 }
 
 // TestThePagesOfACopy are of one copy: the place behind one is none in the next, nor in the
-// first of a new sign-in, whose database numbers its plans and files from the start.
+// first of a new sign-in, whose database numbers its plans and files from the start. One that
+// is full and the last has no place behind it.
 func TestThePagesOfACopy(t *testing.T) {
 	c := newCloud(t)
 	h := c.home()
 	var names []string
-	for n := range 401 {
+	for n := range 601 {
 		name := fmt.Sprintf("%03d.flac", n)
 		h.Put("Music/"+name, "a song")
 		names = append(names, "Music/"+name)
 	}
 	h.Plan("Music")
 	h.Ready()
-	for n := range 401 {
-		c.has(fmt.Sprintf("%03d.flac", n), "a song") // somebody else's, since the plan
+	if _, err := h.CopyPage(cloudcopy.OutcomeSameSize, ""); !errors.Is(err, cloudcopy.ErrNoCopy) {
+		t.Errorf("beside a plan alone, the files of a copy are answered %v", err)
+	}
+	const same = 401
+	for n := range 601 { // somebody else's, since the plan
+		c.has(fmt.Sprintf("%03d.flac", n), map[bool]string{true: "a song", false: "another song"}[n < same])
 	}
 	passing(h)
 	h.Begin()
-	st, _ := h.Finishes(cloudcopy.Fates{cloudcopy.OutcomeSameSize: names})
+	st, _ := h.Finishes(cloudcopy.Fates{cloudcopy.OutcomeSameSize: names[:same], cloudcopy.OutcomeOther: names[same:]})
 	page, err := h.CopyPage(cloudcopy.OutcomeSameSize, "")
 	if err != nil || len(page.Files) != 200 || page.Next == "" {
 		t.Fatalf("the first page has %d files, next %q (%v)", len(page.Files), page.Next, err)
+	}
+	if last, err := h.CopyPage(cloudcopy.OutcomeOther, ""); err != nil || len(last.Files) != 200 || last.Next != "" {
+		t.Errorf("a full page that is the last has %d files, next %q (%v)", len(last.Files), last.Next, err)
+	}
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	if got, err := h.Job.CopyFiles(gone, cloudcopy.OutcomeSameSize, ""); !errors.Is(err, context.Canceled) || len(got.Files) != 0 {
+		t.Errorf("a page that cannot be read is answered %v and %d files", err, len(got.Files))
 	}
 	for _, c := range []struct {
 		outcome cloudcopy.Outcome
@@ -148,6 +163,8 @@ func TestThePagesOfACopy(t *testing.T) {
 		{"nothing", "", cloudcopy.ErrNoGroup},
 		{"to-send", "", cloudcopy.ErrNoGroup},
 		{cloudcopy.OutcomeSameSize, "x", cloudcopy.ErrNoGroup},
+		{cloudcopy.OutcomeSameSize, "-1", cloudcopy.ErrNoGroup},
+		{cloudcopy.OutcomeSameSize, st.PlanID + "-01", cloudcopy.ErrNoGroup},
 		{cloudcopy.OutcomeSameSize, page.Next + "x", cloudcopy.ErrNoGroup},
 		{cloudcopy.OutcomeSameSize, st.PlanID + "-1000000", cloudcopy.ErrNoGroup},
 		{cloudcopy.OutcomeSameSize, "another-1", cloudcopy.ErrNoCopy},
@@ -175,7 +192,7 @@ func TestThePagesOfACopy(t *testing.T) {
 			t.Errorf("%s a page of the copy before is answered %v and %d files", when, err, len(got.Files))
 		}
 	}
-	another("401.flac")
+	another("601.flac")
 	before("beside the next copy")
 	h.Hands.Free(nil)
 	signOut(t, h)
@@ -183,13 +200,61 @@ func TestThePagesOfACopy(t *testing.T) {
 	h.Enter(c.token)
 	before("under a new sign-in")
 	passing(h)
-	another("402.flac")
+	another("602.flac")
 	before("beside the copy of a new sign-in")
+}
+
+// TestACopyStaysReadableBesideNewerPlans, whatever is tidied away between them, and after a
+// restart. The next copy takes its place.
+func TestACopyStaysReadableBesideNewerPlans(t *testing.T) {
+	s := pair2(t)
+	h := s.home
+	h.Begin()
+	st, files := h.Finishes(s.want)
+	for range 3 {
+		h.Plan("Music")
+		h.Ready()
+		h.Idles()
+	}
+	still := func() {
+		t.Helper()
+		now, same := h.Finishes(s.want)
+		if now.PlanID != st.PlanID || !reflect.DeepEqual(same, files) {
+			t.Errorf("the copy is of the plan %q with %v, and was of %q with %v", now.PlanID, same, st.PlanID, files)
+		}
+	}
+	still()
+	h.Stop()
+	h.Again()
+	h.Idles()
+	still()
+	h.Songs("Music/A/3.flac")
+	h.Plan("Music")
+	h.Ready()
+	still()
+	h.Begin()
+	h.Finishes(cloudcopy.Fates{cloudcopy.OutcomeCopied: {"Music/A/1.flac", "Music/A/2.flac", "Music/A/3.flac"}})
+}
+
+// TestACopyOfNamesThatDifferInCaseAlone has both of them in it, whatever the library's disk
+// makes of the two: they are none of those that are no part of it.
+func TestACopyOfNamesThatDifferInCaseAlone(t *testing.T) {
+	h := newCloud(t).home("Music", "More")
+	h.Songs("Music/A/Song.flac", "More/a/song.flac")
+	h.Plan("Music", "More")
+	if st, _ := h.Ready(); st.MayNotBothFit == nil || st.MayNotBothFit.Count != 2 {
+		t.Fatalf("the plan says %+v", st)
+	}
+	passing(h)
+	h.Begin()
+	if st := h.Comes(cloudcopy.CopyFinished); st.NotPartOfIt.Count != 0 || st.NotPartOfIt.Bytes != 0 {
+		t.Errorf("no part of the copy are %+v", *st.NotPartOfIt)
+	}
 }
 
 // TestTheLogOfACopy has one line for each time that it becomes something else, however often
 // it waits, in this bridge's words, and names no file, no place on a disk, no secret and
-// neither the library nor the sign-in.
+// neither the library nor the sign-in. What it was before a restart is not told again.
 func TestTheLogOfACopy(t *testing.T) {
 	log := loggingtest.Record(t)
 	s := pair2(t)
@@ -207,8 +272,19 @@ func TestTheLogOfACopy(t *testing.T) {
 	if lines := own(); len(lines) != 0 {
 		t.Errorf("before a copy the log has %q", lines)
 	}
-	cannot := refusal(http.StatusServiceUnavailable, "storage_unavailable", "Retry-After", "40")
-	s.answers("commit", append(slices.Repeat([]http.HandlerFunc{cannot}, 5), refusal(http.StatusInsufficientStorage, "insufficient_storage"))...)
+	var creates, commits atomic.Int32 // a create that is lost is made three times before the copy waits
+	s.on(func(w http.ResponseWriter, r *http.Request, library http.Handler) {
+		switch what := asking(r); {
+		case what == "create" && creates.Add(1) <= 7:
+			cloudcopy.Lost(w, r)
+		case what == "commit" && commits.Add(1) <= 5:
+			refusal(http.StatusServiceUnavailable, "storage_unavailable", "Retry-After", "40")(w, r)
+		case what == "commit":
+			refusal(http.StatusInsufficientStorage, "insufficient_storage")(w, r)
+		default:
+			library.ServeHTTP(w, r)
+		}
+	})
 	h.Begin()
 	h.Pauses("library-full", "")
 	s.on(nil)
@@ -217,15 +293,25 @@ func TestTheLogOfACopy(t *testing.T) {
 	cloudcopy.Within(t, held.Here, "the commit")
 	press(t, func() error { return h.Job.PauseCopy(t.Context()) })
 	press(t, func() error { return h.Job.PauseCopy(t.Context()) })
+	h.Stop()
+	h.Again()
+	h.Idles()
 	held = s.holds("commit")
 	press(t, func() error { return h.Job.ResumeCopy(t.Context(), h.Here()) })
 	cloudcopy.Within(t, held.Here, "the commit")
 	h.Stop()
 	h.Again()
 	h.Finishes(s.want)
+	h.Stop()
+	h.Again()
+	h.Plan("Music")
+	h.Ready()
+	h.Idles()
 	lines := own()
 	want := []string{
 		"INFO cloud copy: This bridge is copying what the plan says to your library in 1-bit Cloud. It changes and removes nothing at home. component=cloudcopy state=running reason=",
+		"INFO cloud copy: The copy is waiting. Your library in 1-bit Cloud cannot be reached. component=cloudcopy state=waiting reason=unreachable kind=not-reached cause=connection",
+		"INFO cloud copy: This bridge is copying what the plan says",
 		"INFO cloud copy: The copy is waiting. Your library in 1-bit Cloud cannot take files at the moment. component=cloudcopy state=waiting reason=library-cannot-now kind=not-available cause=storage_unavailable",
 		"WARN cloud copy: The copy is paused. Your library in 1-bit Cloud has no room for the next files.",
 		"INFO cloud copy: This bridge is copying what the plan says",
@@ -236,6 +322,11 @@ func TestTheLogOfACopy(t *testing.T) {
 	}
 	if !slices.EqualFunc(lines, want, func(line, want string) bool { return strings.Contains(line, want) }) {
 		t.Errorf("the log has\n%s\nwant\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))
+	}
+	for _, line := range log.All() {
+		if strings.Contains(line, "component=cloudcopy") && !strings.Contains(line, "INFO") && !slices.Contains(lines, line) {
+			t.Errorf("the log also has %s", line)
+		}
 	}
 	if told := log.Carrying(s.token, cloudcopy.RecordedSecret, cloudcopy.RecordedGrant, "t2e351ff6a2"); len(told) != 0 {
 		t.Errorf("the log tells what it must not:\n%s", strings.Join(told, "\n"))

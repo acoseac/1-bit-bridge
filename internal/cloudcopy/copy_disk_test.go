@@ -3,6 +3,7 @@ package cloudcopy_test
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -30,31 +31,24 @@ func calls(t *testing.T) int {
 }
 
 // atCall has h do what once, before the n-th call to a disk from now on, on the goroutine
-// that makes it. refused says that Windows did not let it, as it can while a file is read.
-func atCall(t *testing.T, h *cloudcopy.Home, n int, what func() error) (refused func() bool) {
+// that makes it.
+func atCall(t *testing.T, h *cloudcopy.Home, n int, what func() error) {
 	var calls atomic.Int64
-	var no atomic.Bool
 	h.Touches(func(string) {
-		if calls.Add(1) != int64(n) {
-			return
-		}
-		if err := what(); err != nil && runtime.GOOS == "windows" {
-			no.Store(true)
-		} else if err != nil {
-			t.Error(err)
+		if calls.Add(1) == int64(n) {
+			should(t, what())
 		}
 	})
-	return no.Load
 }
 
-// closed requires that nothing of h's music is open any more, where the system says what is.
-// The collector closes a file that was left open, so one case may miss it, and not all.
-func closed(t *testing.T, h *cloudcopy.Home) {
+// closed requires that nothing below the path at is open any more, where the system says what
+// is. The collector closes a file that was left open, so one case may miss it, and not all.
+func closed(t *testing.T, at string) {
 	t.Helper()
 	open, _ := filepath.Glob("/proc/self/fd/*")
 	for _, fd := range open {
-		if at, err := os.Readlink(fd); err == nil && strings.HasPrefix(at, h.Music) {
-			t.Errorf("%s is left open", strings.TrimPrefix(at, h.Music))
+		if is, err := os.Readlink(fd); err == nil && strings.HasPrefix(is, at) {
+			t.Errorf("%q of %s is left open", strings.TrimPrefix(is, at), filepath.Base(at))
 		}
 	}
 }
@@ -90,8 +84,10 @@ func aside(h *cloudcopy.Home, from, to string) error {
 // same end, with no byte sent twice. Another one that is there before the first look of a
 // copy is not seen to be another, but by its files.
 func TestALibraryFolderThatGoesInTheMiddleOfACopy(t *testing.T) {
-	all := calls(t)
-	for _, kind := range []struct {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not move a folder in which a file is read; one that goes away in the middle of a copy is seen on the other systems alone (B2023)")
+	}
+	kinds := []struct {
 		reason   string
 		first    int
 		do, undo func(h *cloudcopy.Home) error
@@ -105,42 +101,39 @@ func TestALibraryFolderThatGoesInTheMiddleOfACopy(t *testing.T) {
 		}, func(h *cloudcopy.Home) error {
 			return errors.Join(os.Rename(h.At("Music"), h.At("other")), os.Rename(h.At("elsewhere"), h.At("Music")))
 		}},
-	} {
-		for _, n := range some(all) {
-			if n < kind.first {
-				continue
-			}
-			t.Run(fmt.Sprintf("%s before call %d", kind.reason, n+1), func(t *testing.T) {
-				t.Parallel()
-				s := scenes(t)
-				h := s.home
-				for name, body := range s.sent {
-					h.Put("other/"+name, strings.Repeat("x", len(body)))
-				}
-				h.Index("Music/C/4.flac")
-				refused := atCall(t, h, n+1, func() error { return kind.do(h) })
-				s.begins()
-				st := h.Comes(cloudcopy.CopyPaused, cloudcopy.CopyFinished, cloudcopy.CopyStopped)
-				if refused() {
-					t.Skip("Windows does not move a folder with a file that is read")
-				}
-				if st.State == cloudcopy.CopyFinished { // it went after the last look at a file
-					s.ends(nil)
-					return
-				}
-				if st = h.Pauses(kind.reason, "Music"); st.MovedAt == nil {
-					t.Errorf("the copy says %+v", st)
-				}
-				s.judged(st)
-				if err := kind.undo(h); err != nil {
-					t.Fatal(err)
-				}
-				if err := h.Job.ResumeCopy(t.Context(), h.Here()); err != nil {
-					t.Fatal(err)
-				}
-				s.ends(nil)
-			})
+	}
+	for _, i := range some(calls(t) * len(kinds)) {
+		kind, n := kinds[i%len(kinds)], i/len(kinds)
+		if n < kind.first {
+			continue
 		}
+		t.Run(fmt.Sprintf("%s before call %d", kind.reason, n+1), func(t *testing.T) {
+			t.Parallel()
+			s := scenes(t)
+			h := s.home
+			for name, body := range s.sent {
+				h.Put("other/"+name, strings.Repeat("x", len(body)))
+			}
+			h.Index("Music/C/4.flac")
+			atCall(t, h, n+1, func() error { return kind.do(h) })
+			s.begins()
+			st := h.Comes(cloudcopy.CopyPaused, cloudcopy.CopyFinished, cloudcopy.CopyStopped)
+			if st.State == cloudcopy.CopyFinished { // it went after the last look at a file
+				s.ends(nil)
+				return
+			}
+			if st = h.Pauses(kind.reason, "Music"); st.MovedAt == nil {
+				t.Errorf("the copy says %+v", st)
+			}
+			s.judged(st)
+			if err := kind.undo(h); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.Job.ResumeCopy(t.Context(), h.Here()); err != nil {
+				t.Fatal(err)
+			}
+			s.ends(nil)
+		})
 	}
 }
 
@@ -190,28 +183,31 @@ const folderless = "its folder gone"
 // swaps are the ways in which the file song.flac, of 40 bytes in the folder Music/A, is
 // another one from one moment to the next. Its size never shows that. From the first look
 // at it on, some are seen only by which file it is, or by the system's change time.
-var swaps = map[string]func(h *cloudcopy.Home) error{
-	folderless: func(h *cloudcopy.Home) error { return os.Rename(h.At("Music/A"), h.At("elsewhere")) },
-	"written over": func(h *cloudcopy.Home) error {
+var swaps = map[string]struct {
+	moves bool // a file that is read loses its name, or its folder does
+	do    func(h *cloudcopy.Home) error
+}{
+	folderless: {true, func(h *cloudcopy.Home) error { return os.Rename(h.At("Music/A"), h.At("elsewhere")) }},
+	"written over": {false, func(h *cloudcopy.Home) error {
 		return os.WriteFile(h.At("Music/A/song.flac"), []byte(music("another", 40)), 0o644)
-	},
-	"written over, its time put back": func(h *cloudcopy.Home) error {
+	}},
+	"written over, its time put back": {false, func(h *cloudcopy.Home) error {
 		at := h.At("Music/A/song.flac")
 		info, err := os.Stat(at)
 		if err != nil {
 			return err
 		}
 		return errors.Join(os.WriteFile(at, []byte(music("another", 40)), 0o644), os.Chtimes(at, info.ModTime(), info.ModTime()))
-	},
-	"another file of its size and time": func(h *cloudcopy.Home) error {
+	}},
+	"another file of its size and time": {true, func(h *cloudcopy.Home) error {
 		return os.Rename(h.At("Music/twins/song.flac"), h.At("Music/A/song.flac"))
-	},
-	"a link to another file of its size and time": func(h *cloudcopy.Home) error {
+	}},
+	"a link to another file of its size and time": {true, func(h *cloudcopy.Home) error {
 		return errors.Join(os.Remove(h.At("Music/A/song.flac")), os.Symlink(h.At("Music/twins/song.flac"), h.At("Music/A/song.flac")))
-	},
-	"its folder a link to another": func(h *cloudcopy.Home) error {
+	}},
+	"its folder a link to another": {true, func(h *cloudcopy.Home) error {
 		return errors.Join(os.Rename(h.At("Music/A"), h.At("elsewhere")), os.Symlink(h.At("Music/twins"), h.At("Music/A")))
-	},
+	}},
 }
 
 // TestAFileThatChangesInACopyIsNotCalledCopied: it becomes another one before any call to
@@ -221,7 +217,7 @@ var swaps = map[string]func(h *cloudcopy.Home) error{
 // compared as it is then. One that is gone cannot be read, and this bridge says why.
 func TestAFileThatChangesInACopyIsNotCalledCopied(t *testing.T) {
 	const opened = 4 // the look at the library folder, the look at the file, its opening and what this shows
-	song := music("song", 40)
+	song, hows := music("song", 40), slices.Sorted(maps.Keys(swaps))
 	for way, begin := range map[string]func(*cloud, *cloudcopy.Home){
 		"sent":     func(*cloud, *cloudcopy.Home) {},
 		"compared": func(c *cloud, _ *cloudcopy.Home) { c.got("A/song.flac", song) },
@@ -255,55 +251,55 @@ func TestAFileThatChangesInACopyIsNotCalledCopied(t *testing.T) {
 		h.Touches(func(string) { all.Add(1) })
 		h.Begin()
 		h.Finishes(cloudcopy.Fates{cloudcopy.OutcomeCopied: {"Music/A/song.flac"}})
-		for how, swap := range swaps {
-			for _, n := range some(int(all.Load()) - 1) {
-				t.Run(fmt.Sprintf("%s, %s before call %d", way, how, n+1), func(t *testing.T) {
-					t.Parallel()
-					c, h := begins(t)
-					info, err := os.Stat(h.At("Music/A/song.flac"))
-					if err != nil {
-						t.Fatal(err)
+		for _, i := range some((int(all.Load()) - 1) * len(hows)) {
+			how, n := hows[i%len(hows)], i/len(hows)
+			t.Run(fmt.Sprintf("%s, %s before call %d", way, how, n+1), func(t *testing.T) {
+				if runtime.GOOS == "windows" && swaps[how].moves {
+					t.Skip("Windows does not give up the name of a file that is read, or of its folder; that a copy sees another in its place is held on the other systems alone (B2023)")
+				}
+				t.Parallel()
+				c, h := begins(t)
+				info, err := os.Stat(h.At("Music/A/song.flac"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if cloudcopy.ChangeTime(info) == 0 && how == "written over, its time put back" {
+					t.Skip("this system does not say when a file was changed")
+				}
+				probe := filepath.Join(t.TempDir(), "link")
+				if err := os.Symlink(h.Music, probe); err != nil && strings.Contains(how, "link") {
+					t.Skipf("no links here: %v", err)
+				}
+				atCall(t, h, n+1, func() error { return swaps[how].do(h) })
+				h.Begin()
+				want := cloudcopy.OutcomeChanged
+				if how == folderless {
+					want = cloudcopy.OutcomeUnreadable
+				}
+				if n >= opened || how != "written over, its time put back" && how != "another file of its size and time" {
+					_, files := h.Finishes(cloudcopy.Fates{want: {"Music/A/song.flac"}})
+					if says := files["Music/A/song.flac"].Reason; (says != "") != (how == folderless) {
+						t.Errorf("this bridge says of it %q", says)
 					}
-					if cloudcopy.ChangeTime(info) == 0 && how == "written over, its time put back" {
-						t.Skip("this system does not say when a file was changed")
-					}
-					probe := filepath.Join(t.TempDir(), "link")
-					if err := os.Symlink(h.Music, probe); err != nil && strings.Contains(how, "link") {
-						t.Skipf("no links here: %v", err)
-					}
-					refused := atCall(t, h, n+1, func() error { return swap(h) })
-					h.Begin()
-					if h.Comes(cloudcopy.CopyFinished, cloudcopy.CopyPaused); refused() {
-						t.Skip("Windows does not give up the name of a file that is read")
-					}
-					want := cloudcopy.OutcomeChanged
-					if how == folderless {
-						want = cloudcopy.OutcomeUnreadable
-					}
-					if n >= opened || how != "written over, its time put back" && how != "another file of its size and time" {
-						_, files := h.Finishes(cloudcopy.Fates{want: {"Music/A/song.flac"}})
-						if says := files["Music/A/song.flac"].Reason; (says != "") != (how == folderless) {
-							t.Errorf("this bridge says of it %q", says)
-						}
-						closed(t, h)
-						return
-					}
-					fates, _ := h.Fates(h.Comes(cloudcopy.CopyFinished))
-					here, err := os.ReadFile(h.At("Music/A/song.flac"))
-					if err != nil {
-						t.Fatal(err)
-					}
-					if same := c.files()["A/song.flac"] == string(here); len(fates) != 1 || same != (fates[cloudcopy.OutcomeCopied] != nil) {
-						t.Errorf("the copy came to %v, and that the library has the file of here is %v", fates, same)
-					}
-				})
-			}
+					closed(t, h.Music)
+					return
+				}
+				fates, _ := h.Fates(h.Comes(cloudcopy.CopyFinished))
+				here, err := os.ReadFile(h.At("Music/A/song.flac"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if same := c.files()["A/song.flac"] == string(here); len(fates) != 1 || same != (fates[cloudcopy.OutcomeCopied] != nil) {
+					t.Errorf("the copy came to %v, and that the library has the file of here is %v", fates, same)
+				}
+			})
 		}
 	}
 }
 
 // TestAFileThatChangesWhileAnotherIsCompared is not called copied: the last look at each file
-// comes once all of them are read.
+// comes once all of them are read. It is dated when it was found so, and has no word of the
+// library's any more; the other one has that, and its time.
 func TestAFileThatChangesWhileAnotherIsCompared(t *testing.T) {
 	c := newCloud(t)
 	h := c.home()
@@ -314,6 +310,12 @@ func TestAFileThatChangesWhileAnotherIsCompared(t *testing.T) {
 	h.Index("Music/A/1.flac", "Music/A/2.flac")
 	h.Plan("Music")
 	h.Ready()
+	c.changes(func(files []answered) []answered {
+		for i := range files {
+			files[i].Reason = "words of the library's"
+		}
+		return files
+	})
 	// Somebody listens: the copy waits for half a minute before it asks the library about
 	// the two, and for five seconds before it reads each.
 	const second = 35 * time.Second
@@ -325,6 +327,15 @@ func TestAFileThatChangesWhileAnotherIsCompared(t *testing.T) {
 		}
 		waited += d
 	})
+	begun := h.Hands.Now()
 	h.Begin()
-	h.Finishes(cloudcopy.Fates{cloudcopy.OutcomeChanged: {"Music/A/1.flac"}, cloudcopy.OutcomeCopied: {"Music/A/2.flac"}})
+	_, files := h.Finishes(cloudcopy.Fates{cloudcopy.OutcomeChanged: {"Music/A/1.flac"}, cloudcopy.OutcomeCopied: {"Music/A/2.flac"}})
+	for name, want := range map[string]struct {
+		after time.Duration
+		says  string
+	}{"Music/A/1.flac": {40 * time.Second, ""}, "Music/A/2.flac": {30 * time.Second, "words of the library's"}} {
+		if f := files[name]; f.At.Sub(begun) != want.after || f.LibraryReason != want.says || f.Reason != "" {
+			t.Errorf("%s is dated %v after the press, this bridge says %q and the library %q; want %v and %q", name, f.At.Sub(begun), f.Reason, f.LibraryReason, want.after, want.says)
+		}
+	}
 }

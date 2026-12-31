@@ -143,15 +143,14 @@ func TestFoldersThatTheLibraryCannotRead(t *testing.T) {
 	want := cloudcopy.Fates{}
 	for b := range batches {
 		for n := range files {
-			name := fmt.Sprintf("%02d/%d.flac", b, n)
-			h.Songs("Music/" + name)
 			as := cloudcopy.OutcomeSameSize
 			if n == 3 {
 				as = cloudcopy.OutcomeUnknown
 			}
-			want[as] = append(want[as], "Music/"+name)
+			want[as] = append(want[as], fmt.Sprintf("Music/%02d/%d.flac", b, n))
 		}
 	}
+	h.Songs(slices.Concat(want[cloudcopy.OutcomeSameSize], want[cloudcopy.OutcomeUnknown])...)
 	h.Plan("Music")
 	h.Ready()
 	for _, name := range want[cloudcopy.OutcomeSameSize] {
@@ -177,4 +176,45 @@ func TestNoMoreThanTheLibraryTakesAtOnce(t *testing.T) {
 	if got := s.creates(); !slices.EqualFunc(got, [][]string{{"A/1.flac"}, {"A/2.flac"}}, slices.Equal) {
 		t.Errorf("the sessions are %q", got)
 	}
+}
+
+// TestACopyThatWaitedIsAtWorkAgain as soon as it sends something, and says when the library
+// last took some of it.
+func TestACopyThatWaitedIsAtWorkAgain(t *testing.T) {
+	s := pair2(t)
+	h := s.home
+	first, second := cloudcopy.NewHeld(s.real), cloudcopy.NewHeld(s.real)
+	var creates, chunks atomic.Int32
+	s.on(func(w http.ResponseWriter, r *http.Request, library http.Handler) {
+		n := int32(0)
+		if asking(r) == "chunk" {
+			n = chunks.Add(1)
+		}
+		switch {
+		case asking(r) == "create" && creates.Add(1) == 1:
+			refusal(http.StatusServiceUnavailable, "storage_unavailable", "Retry-After", "40")(w, r)
+		case n == 1:
+			first.ServeHTTP(w, r)
+		case n == 2:
+			second.ServeHTTP(w, r)
+		default:
+			library.ServeHTTP(w, r)
+		}
+	})
+	begun := h.Hands.Now()
+	h.Begin()
+	is := func(when string, moved time.Duration) {
+		t.Helper()
+		if st := h.Copy(); st.State != cloudcopy.CopyRunning || st.Reason != "" || st.MovedAt.Sub(begun) != moved {
+			t.Errorf("%s the copy is %s, and moved on after %v; want %v", when, brief(st), st.MovedAt.Sub(begun), moved)
+		}
+	}
+	cloudcopy.Within(t, first.Here, "the first part of the first file")
+	is("while the first part is sent", 0)
+	h.Hands.Move(time.Minute)
+	close(first.Go)
+	cloudcopy.Within(t, second.Here, "the second part")
+	is("while the second part is sent", time.Minute+40*time.Second)
+	close(second.Go)
+	s.ends(nil)
 }

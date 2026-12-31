@@ -2,6 +2,7 @@ package cloudcopy
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -45,5 +46,68 @@ func TestWhatOneBatchTakes(t *testing.T) {
 		if got := strings.Join(names, " "); got != c.want {
 			t.Errorf("%s: of %q a batch takes %q, want %q", c.name, c.files, got, c.want)
 		}
+	}
+}
+
+// TestASongAndItsCorrectionFileComeTogether, also where only one of the two is among the next
+// few files by name, and whichever comes first: where the copy sees to them for the first time
+// and in their later try. What has its outcome is not among them, and no file comes twice.
+func TestASongAndItsCorrectionFileComeTogether(t *testing.T) {
+	s := planDB(t)
+	puts(t, s, 1, 8, file{disk: "0", name: "a.WVC", group: GroupToSend, song: "a.wv"}, file{disk: "1", name: "a.jpg", group: GroupThere},
+		file{disk: "2", name: "a.wv", group: GroupToSend}, file{disk: "3", name: "b.wv", group: GroupToSend}, file{disk: "4", name: "b.wv 1.jpg", group: GroupToSend},
+		file{disk: "5", name: "b.wvc", group: GroupThere, song: "b.wv"}, file{disk: "6", name: "c.wv", group: GroupSameSize},
+		file{disk: "7", name: "c.wvc", group: GroupToSend, song: "c.wv"})
+	puts(t, s, 2, 1, file{disk: "0", name: "a.wv", group: GroupToSend}) // another plan's
+	next := func(n int) string {
+		t.Helper()
+		files, err := s.next(t.Context(), 1, n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, f := range files {
+			names = append(names, f.name)
+		}
+		return strings.Join(names, ", ")
+	}
+	settle := func(outcome Outcome, tries int, names ...string) {
+		t.Helper()
+		for _, name := range names {
+			if _, err := s.db.ExecContext(t.Context(), `UPDATE files SET outcome = ?, tries = ? WHERE plan = 1 AND name = ?`, outcome, tries, name); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	want := func(when string, wants ...string) {
+		t.Helper()
+		for i, want := range wants {
+			if got := next(i + 1); got != want {
+				t.Errorf("%s the next %d are %q, want %q", when, i+1, got, want)
+			}
+		}
+	}
+	want("at first", "a.WVC, a.wv", "a.WVC, a.jpg, a.wv", "a.WVC, a.jpg, a.wv", "a.WVC, a.jpg, a.wv, b.wv, b.wvc", "a.WVC, a.jpg, a.wv, b.wv, b.wv 1.jpg, b.wvc",
+		"a.WVC, a.jpg, a.wv, b.wv, b.wv 1.jpg, b.wvc", "a.WVC, a.jpg, a.wv, b.wv, b.wv 1.jpg, b.wvc, c.wvc")
+	settle(OutcomeUnknown, 1, "a.WVC", "a.jpg", "a.wv", "b.wv", "b.wv 1.jpg")
+	want("once the first have an outcome", "b.wvc", "b.wvc, c.wvc", "b.wvc, c.wvc")
+	settle(OutcomeUnreadable, 1, "b.wvc")
+	settle(OutcomeCopied, 1, "c.wvc", "a.jpg")
+	want("in the later try", "a.WVC, a.wv", "a.WVC, a.wv", "a.WVC, a.wv, b.wv, b.wvc", "a.WVC, a.wv, b.wv, b.wv 1.jpg, b.wvc")
+	settle(OutcomeUnknown, 2, "a.wv", "b.wv", "b.wvc")
+	want("once some have had that", "a.WVC", "a.WVC, b.wv 1.jpg")
+	settle(OutcomeUnknown, 2, "a.WVC", "b.wv 1.jpg")
+	want("at the end", "")
+	ids, err := read(t.Context(), s, scanFile, filesOf+`name IN ('b.wv', 'a.wv')`+inOrder, 1, 9)
+	if err != nil || len(ids) != 2 {
+		t.Fatalf("%d files (%v)", len(ids), err)
+	}
+	batch := []int64{ids[1].id, ids[0].id}
+	files, err := s.these(t.Context(), 1, batch)
+	if err != nil || len(files) != 2 || files[0].name != "b.wv" || files[1].name != "a.wv" {
+		t.Errorf("a batch under way is %+v (%v), want its files in its order", files, err)
+	}
+	if _, err := s.these(t.Context(), 1, slices.Concat(batch, []int64{99})); err == nil {
+		t.Error("a file of the batch under way is not in the database, and that is no error")
 	}
 }

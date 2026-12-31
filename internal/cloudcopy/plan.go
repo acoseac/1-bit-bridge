@@ -124,6 +124,7 @@ type seams struct {
 	yield  time.Duration                  // the longest wait for whoever does, before a folder or a request
 	pause  time.Duration                  // and before a part of a file
 	press  time.Duration                  // how long a press on the copy waits for the disk to have it
+	leave  time.Duration                  // the longest that the last word about a session takes
 	batch  int                            // the most files of one batch
 	bytes  int64                          // and its most bytes, but for one file that is larger
 	limits limits                         // the engine's
@@ -136,7 +137,8 @@ type seams struct {
 func newPlanner(ctx context.Context, j *Job) *planner {
 	p := &planner{j: j, wake: make(chan struct{}, 1), busy: map[string]chan struct{}{}, cancel: func() {}, written: make(chan struct{}),
 		seams: seams{walk: fsutil.WalkConfigured, search: func() {}, touch: func(string) {}, look: 2 * time.Minute, listen: 2 * time.Second,
-			yield: 30 * time.Second, pause: 5 * time.Second, press: 5 * time.Second, batch: 100, bytes: 2 << 30, keep: func(write func() error) error { return write() }}}
+			yield: 30 * time.Second, pause: 5 * time.Second, press: 5 * time.Second, leave: 30 * time.Second, batch: 100, bytes: 2 << 30,
+			keep: func(write func() error) error { return write() }}}
 	if _, ok := j.library(); !ok {
 		p.drop = true
 		return p

@@ -1,7 +1,9 @@
 package cloudcopy
 
 import (
+	"errors"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -73,6 +75,47 @@ func TestTheWordsOfACopy(t *testing.T) {
 			return c.name == o
 		}) {
 			t.Errorf("the library's word %q comes to %q, which has no words", word, o)
+		}
+	}
+}
+
+// TestAStateHasItsOwnReasonAlone: nothing is left of the state before it, neither the folder
+// that one was about nor what the library had answered, nor how much room it lacked. What the
+// system says of an error is for the log alone.
+func TestAStateHasItsOwnReasonAlone(t *testing.T) {
+	began := copyHead{Outcomes: map[Outcome]tally{OutcomeCopied: {1, 7}}}
+	full := began.as(CopyPaused, &stopped{reason: reasonFull, folder: "Attic", kind: KindFull, short: 7, cause: errors.New(wireFull)})
+	away := full.as(CopyPaused, &stopped{reason: reasonSourceAway, folder: "Cellar", cause: errors.New("the system's words")})
+	on := away.as(CopyRunning, nil)
+	for state, c := range map[string]struct{ got, want *copyHead }{
+		"without room":     {full, &copyHead{State: CopyPaused, Reason: reasonFull, Folder: "Attic", Kind: KindFull, Cause: wireFull, Short: 7, trouble: wireFull}},
+		"without a folder": {away, &copyHead{State: CopyPaused, Reason: reasonSourceAway, Folder: "Cellar", trouble: "the system's words"}},
+		"under way":        {on, &copyHead{State: CopyRunning}},
+	} {
+		if c.want.Outcomes = began.Outcomes; !reflect.DeepEqual(c.got, c.want) {
+			t.Errorf("a copy %s is %+v, want %+v", state, c.got, c.want)
+		}
+	}
+}
+
+// TestWhyACopyWaits is what the library answered, or that there was no answer of its. Each is
+// something that passes by itself.
+func TestWhyACopyWaits(t *testing.T) {
+	for _, c := range []struct {
+		kind        Kind
+		cause, want string
+	}{
+		{KindNotReached, "timeout", reasonUnreachable},
+		{KindNotReached, causeNotTheirs, reasonUnreachable},
+		{KindNotReached, causeCertificate, reasonCertificate},
+		{KindNotAvailable, wireNoRoot, reasonLibraryAway},
+		{KindNotAvailable, wireUnreadable, reasonLibraryUnreadable},
+		{KindNotAvailable, wireNoStorage, reasonNotNow},
+		{KindNotAvailable, "an unknown code", reasonNotNow},
+	} {
+		h := (copyHead{}).as(CopyWaiting, waiting(SessionError{Kind: c.kind, Cause: c.cause}))
+		if h.Reason != c.want || h.Kind != c.kind || h.Cause != c.cause || !slices.Contains(passing, h.Reason) {
+			t.Errorf("after %s (%s) a copy waits for %q (%s: %s), want %q", c.kind, c.cause, h.Reason, h.Kind, h.Cause, c.want)
 		}
 	}
 }

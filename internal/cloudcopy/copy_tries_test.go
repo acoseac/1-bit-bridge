@@ -101,32 +101,45 @@ func TestTheOneLaterTry(t *testing.T) {
 			})
 		}
 	}
+	// received has the library receive it, and what becomes of its file there before it is
+	// asked again.
+	received := func(then func(at string) error) func(t *testing.T, s *scene) {
+		return func(t *testing.T, s *scene) {
+			var done atomic.Bool
+			s.late(func(name string) bool { return name == "A/1.flac" && !done.Load() })
+			late := s.wire
+			s.on(func(w http.ResponseWriter, r *http.Request, library http.Handler) {
+				if asking(r) == "check" && s.about("A/1.flac") == 2 && !done.Swap(true) {
+					should(t, then(filepath.Join(s.root, "A", "1.flac")))
+				}
+				late(w, r, library)
+			})
+		}
+	}
+	const ours, theirs = "this bridge's words", "the library's"
 	for _, c := range []struct {
 		name     string
 		do       func(t *testing.T, s *scene)
 		want     cloudcopy.Fates
-		asked    int // how often the library is asked for it
-		sessions int // and in how many it is
+		says     string // who says why it came to that, "" for nobody
+		asked    int    // how often the library is asked for it
+		sessions int    // and in how many it is
 	}{
-		{"it is there again", away("aside.flac"), cloudcopy.Fates{cloudcopy.OutcomeCopied: {one, two}}, 2, 1},
-		{"another is there", away("another.flac"), cloudcopy.Fates{cloudcopy.OutcomeChanged: {one}, cloudcopy.OutcomeCopied: {two}}, 2, 0},
-		{"it is not there", away(""), cloudcopy.Fates{cloudcopy.OutcomeUnreadable: {one}, cloudcopy.OutcomeCopied: {two}}, 2, 0},
-		{"a word nobody knows, once", unheard(1), cloudcopy.Fates{cloudcopy.OutcomeCopied: {one, two}}, 2, 1},
-		{"a word nobody knows", unheard(9), cloudcopy.Fates{cloudcopy.OutcomeUnknown: {one}, cloudcopy.OutcomeCopied: {two}}, 2, 0},
-		{"its session went", gone(false, false), cloudcopy.Fates{cloudcopy.OutcomeCopied: {one, two}}, 2, 2},
-		{"its session went once it was stored", gone(false, true), cloudcopy.Fates{cloudcopy.OutcomeCopied: {one, two}}, 2, 1},
-		{"each session goes", gone(true, false), cloudcopy.Fates{cloudcopy.OutcomeUnknown: {one, two}}, 2, 2},
-		{"it was received, and goes before it is stored", func(t *testing.T, s *scene) {
-			var lost atomic.Bool
-			s.late(func(name string) bool { return name == "A/1.flac" && !lost.Load() })
-			late := s.wire
-			s.on(func(w http.ResponseWriter, r *http.Request, library http.Handler) {
-				if asking(r) == "check" && s.about("A/1.flac") == 2 && !lost.Swap(true) {
-					should(t, os.Remove(filepath.Join(s.root, "A", "1.flac")))
-				}
-				late(w, r, library)
-			})
-		}, cloudcopy.Fates{cloudcopy.OutcomeCopied: {one, two}}, 3, 2},
+		{"it is there again", away("aside.flac"), cloudcopy.Fates{cloudcopy.OutcomeCopied: {one, two}}, "", 2, 1},
+		{"another is there", away("another.flac"), cloudcopy.Fates{cloudcopy.OutcomeChanged: {one}, cloudcopy.OutcomeCopied: {two}}, "", 2, 0},
+		{"it is not there", away(""), cloudcopy.Fates{cloudcopy.OutcomeUnreadable: {one}, cloudcopy.OutcomeCopied: {two}}, ours, 2, 0},
+		{"a word nobody knows, once", unheard(1), cloudcopy.Fates{cloudcopy.OutcomeCopied: {one, two}}, "", 2, 1},
+		{"a word nobody knows", unheard(9), cloudcopy.Fates{cloudcopy.OutcomeUnknown: {one}, cloudcopy.OutcomeCopied: {two}}, "", 2, 0},
+		{"its session went", gone(false, false), cloudcopy.Fates{cloudcopy.OutcomeCopied: {one, two}}, "", 2, 2},
+		{"its session went once it was stored", gone(false, true), cloudcopy.Fates{cloudcopy.OutcomeCopied: {one, two}}, "", 2, 1},
+		{"each session goes", gone(true, false), cloudcopy.Fates{cloudcopy.OutcomeUnknown: {one, two}}, "", 2, 2},
+		{"it was received, and goes before it is stored", received(os.Remove), cloudcopy.Fates{cloudcopy.OutcomeCopied: {one, two}}, "", 3, 2},
+		{"it was received, and another has its place before it is stored", received(func(at string) error { return os.WriteFile(at, []byte("another program's"), 0o644) }),
+			cloudcopy.Fates{cloudcopy.OutcomeOther: {one}, cloudcopy.OutcomeCopied: {two}}, theirs, 2, 1},
+		{"none of it goes through", func(_ *testing.T, s *scene) {
+			fails := refusal(http.StatusInternalServerError, "internal")
+			s.answers("chunk", fails, fails, fails, nil)
+		}, cloudcopy.Fates{cloudcopy.OutcomeFailed: {one}, cloudcopy.OutcomeCopied: {two}}, ours, 1, 1},
 		{"two commits fail", func(_ *testing.T, s *scene) {
 			looks := func(paths []string) error {
 				if len(paths) == 1 && filepath.Base(paths[0]) == "1.flac" {
@@ -135,7 +148,7 @@ func TestTheOneLaterTry(t *testing.T) {
 				return nil
 			}
 			s.looks.Store(&looks)
-		}, cloudcopy.Fates{cloudcopy.OutcomeFailed: {one}, cloudcopy.OutcomeCopied: {two}}, 1, 1},
+		}, cloudcopy.Fates{cloudcopy.OutcomeFailed: {one}, cloudcopy.OutcomeCopied: {two}}, theirs, 1, 1},
 		{"it arrives as other bytes twice", func(_ *testing.T, s *scene) {
 			var chunks atomic.Int32
 			s.on(func(w http.ResponseWriter, r *http.Request, library http.Handler) {
@@ -146,9 +159,9 @@ func TestTheOneLaterTry(t *testing.T) {
 				}
 				library.ServeHTTP(w, r)
 			})
-		}, cloudcopy.Fates{cloudcopy.OutcomeDamaged: {one}, cloudcopy.OutcomeCopied: {two}}, 1, 1},
+		}, cloudcopy.Fates{cloudcopy.OutcomeDamaged: {one}, cloudcopy.OutcomeCopied: {two}}, "", 1, 1},
 		{"it is another one since the plan", func(_ *testing.T, s *scene) { s.home.Put(one, "another song") },
-			cloudcopy.Fates{cloudcopy.OutcomeChanged: {one}, cloudcopy.OutcomeCopied: {two}}, 1, 0},
+			cloudcopy.Fates{cloudcopy.OutcomeChanged: {one}, cloudcopy.OutcomeCopied: {two}}, "", 1, 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -157,8 +170,7 @@ func TestTheOneLaterTry(t *testing.T) {
 			s.home.Begin()
 			_, files := s.home.Finishes(c.want)
 			for name, f := range files {
-				if ours, theirs := c.want[cloudcopy.OutcomeUnreadable] != nil && name == one, c.want[cloudcopy.OutcomeFailed] != nil && name == one; ours != (f.Reason != "") ||
-					theirs != (f.LibraryReason != "") {
+				if (f.Reason != "") != (name == one && c.says == ours) || (f.LibraryReason != "") != (name == one && c.says == theirs) {
 					t.Errorf("of %s this bridge says %q and the library %q", name, f.Reason, f.LibraryReason)
 				}
 			}

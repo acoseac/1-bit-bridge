@@ -79,6 +79,7 @@ func signOut(t *testing.T, h *cloudcopy.Home) {
 		left, err := filepath.Glob(filepath.Join(h.Dir, cloudcopy.PlanFileName+"*"))
 		return err == nil && len(left) == 0
 	})
+	closed(t, filepath.Join(h.Dir, cloudcopy.PlanFileName))
 }
 
 // noPlan requires that h, which is not signed in, says nothing of a plan and
@@ -218,6 +219,7 @@ func TestAnotherFileInThePlansPlace(t *testing.T) {
 			h.Start()
 			h.Rests()
 			h.Stopped("own-files", "")
+			closed(t, filepath.Join(h.Dir, cloudcopy.PlanFileName))
 			h.Plan("Music")
 			h.Stopped("own-files", "")
 			if is := own(); !slices.Equal(is, was) || len(is) == 0 {
@@ -258,5 +260,9 @@ func TestThePlansDatabaseIsItsOwners(t *testing.T) {
 		if mode := info.Mode().Perm(); mode != 0o600 && runtime.GOOS != "windows" {
 			t.Errorf("%s has the mode %o, want 600", name, mode)
 		}
+	}
+	h.Stop() // which closes it, and SQLite puts what it keeps beside it away
+	if left := places(t, h); len(left) != 1 {
+		t.Errorf("after a stop %q are left", left)
 	}
 }

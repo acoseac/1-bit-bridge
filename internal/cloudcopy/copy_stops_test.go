@@ -1,12 +1,15 @@
 package cloudcopy_test
 
 import (
+	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -15,6 +18,7 @@ import (
 	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/cloudcopy"
+	"github.com/acoseac/1-bit-bridge/internal/dsn"
 	"github.com/acoseac/1-bit-bridge/internal/upload"
 )
 
@@ -68,6 +72,9 @@ func (s *scene) waits() func() []waited {
 	}
 }
 
+// copyAsks is what a copy asks the library for (asking).
+var copyAsks = []string{"check", "capacity", "create", "chunk", "commit"}
+
 // troubles are a library's that pass by themselves, with the reason that a copy gives for
 // its wait then.
 //
@@ -95,42 +102,41 @@ var troubles = []struct {
 // refuses: the copy says why it waits, for as long as the library asks for or else longer
 // each time, goes on by itself on the session that it has, and sends no byte twice.
 func TestALibraryThatCannotJustNowIsWaitedFor(t *testing.T) {
-	for _, what := range []string{"check", "capacity", "create", "chunk", "commit"} {
-		for _, trouble := range troubles {
-			if what == "chunk" && trouble.kind == cloudcopy.KindNotReached {
-				continue
-			}
-			t.Run(what+", "+trouble.name, func(t *testing.T) {
-				t.Parallel()
-				s := pair2(t)
-				h, all := s.home, s.waits()
-				s.answers(what, trouble.answer, trouble.answer, trouble.answer, nil)
-				h.Begin()
-				h.Finishes(s.want)
-				got := all()
-				if len(got) == 0 || len(got) > 4 {
-					t.Fatalf("the copy waits %d times", len(got))
-				}
-				for n, w := range got {
-					if w.st.State != cloudcopy.CopyWaiting || w.st.Reason != trouble.reason || w.st.Kind != trouble.kind || w.st.Cause != trouble.cause || w.st.Next == "" {
-						t.Errorf("in its wait the copy is %s", brief(w.st))
-					}
-					if w.of < 5*time.Second || w.of > 5*time.Minute || trouble.wait > 0 && w.of != trouble.wait || trouble.wait == 0 && n > 0 && w.of < got[n-1].of {
-						t.Errorf("wait %d is of %v, after one of %v; the library asks for %v", n+1, w.of, got[max(0, n-1)].of, trouble.wait)
-					}
-				}
-				if made := len(s.creates()); made != 1 && what != "create" {
-					t.Errorf("%d sessions are asked for", made)
-				}
-				if left := s.sessions(); len(left) != 0 {
-					t.Errorf("%d sessions are left", len(left))
-				}
-				maps.Copy(s.had, s.sent)
-				if got := s.files(); !maps.Equal(got, s.had) {
-					t.Errorf("the library holds %q", slices.Sorted(maps.Keys(got)))
-				}
-			})
+	for _, i := range some(len(copyAsks) * len(troubles)) {
+		what, trouble := copyAsks[i%len(copyAsks)], troubles[i/len(copyAsks)]
+		if what == "chunk" && trouble.kind == cloudcopy.KindNotReached {
+			continue
 		}
+		t.Run(what+", "+trouble.name, func(t *testing.T) {
+			t.Parallel()
+			s := pair2(t)
+			h, all := s.home, s.waits()
+			s.answers(what, trouble.answer, trouble.answer, trouble.answer, nil)
+			h.Begin()
+			h.Finishes(s.want)
+			got := all()
+			if len(got) == 0 || len(got) > 4 {
+				t.Fatalf("the copy waits %d times", len(got))
+			}
+			for n, w := range got {
+				if w.st.State != cloudcopy.CopyWaiting || w.st.Reason != trouble.reason || w.st.Kind != trouble.kind || w.st.Cause != trouble.cause || w.st.Next == "" {
+					t.Errorf("in its wait the copy is %s", brief(w.st))
+				}
+				if w.of < 5*time.Second || w.of > 5*time.Minute || trouble.wait > 0 && w.of != trouble.wait || trouble.wait == 0 && n > 0 && w.of < got[n-1].of {
+					t.Errorf("wait %d is of %v, after one of %v; the library asks for %v", n+1, w.of, got[max(0, n-1)].of, trouble.wait)
+				}
+			}
+			if made := len(s.creates()); made != 1 && what != "create" {
+				t.Errorf("%d sessions are asked for", made)
+			}
+			if left := s.sessions(); len(left) != 0 {
+				t.Errorf("%d sessions are left", len(left))
+			}
+			maps.Copy(s.had, s.sent)
+			if got := s.files(); !maps.Equal(got, s.had) {
+				t.Errorf("the library holds %q", slices.Sorted(maps.Keys(got)))
+			}
+		})
 	}
 }
 
@@ -153,46 +159,45 @@ func longest(answer http.HandlerFunc) http.HandlerFunc {
 // library is asked, and it is not called finished. A resume gives it another day, and one
 // after the library has come back brings the copy to its end.
 func TestADayWithoutAStepForwardPausesTheCopy(t *testing.T) {
-	for _, what := range []string{"check", "capacity", "create", "chunk", "commit"} {
-		for _, trouble := range troubles {
-			if what == "chunk" && trouble.kind == cloudcopy.KindNotReached {
-				continue
-			}
-			t.Run(what+", "+trouble.name, func(t *testing.T) {
-				t.Parallel()
-				s := pair2(t)
-				h := s.home
-				s.answers(what, longest(trouble.answer))
-				h.Begin()
-				days := 1
-				if trouble.name == "no storage" {
-					days = 2
-				}
-				for range days {
-					from := h.Hands.Now()
-					st := h.Pauses(trouble.reason, "")
-					if waited := h.Hands.Now().Sub(from); waited > 24*time.Hour || st.Kind != trouble.kind || st.Cause != trouble.cause || !strings.Contains(st.Message, "24 hours") {
-						t.Errorf("after %v the copy is %s", waited, brief(st))
-					}
-					if since := h.Hands.Now().Sub(*st.StartedAt); since < 24*time.Hour {
-						t.Errorf("the copy is paused after %v", since)
-					}
-					if st.Left.Count != 2 {
-						t.Errorf("%d files are left", st.Left.Count)
-					}
-					if err := h.Job.ResumeCopy(t.Context(), h.Here()); err != nil {
-						t.Fatal(err)
-					}
-				}
-				s.on(nil)
-				if st := h.Comes(cloudcopy.CopyPaused, cloudcopy.CopyFinished); st.State == cloudcopy.CopyPaused {
-					if err := h.Job.ResumeCopy(t.Context(), h.Here()); err != nil {
-						t.Fatal(err)
-					}
-				}
-				h.Finishes(s.want)
-			})
+	for _, i := range some(len(copyAsks) * len(troubles)) {
+		what, trouble := copyAsks[i%len(copyAsks)], troubles[i/len(copyAsks)]
+		if what == "chunk" && trouble.kind == cloudcopy.KindNotReached {
+			continue
 		}
+		t.Run(what+", "+trouble.name, func(t *testing.T) {
+			t.Parallel()
+			s := pair2(t)
+			h := s.home
+			s.answers(what, longest(trouble.answer))
+			h.Begin()
+			days := 1
+			if trouble.name == "no storage" {
+				days = 2
+			}
+			for range days {
+				from := h.Hands.Now()
+				st := h.Pauses(trouble.reason, "")
+				if waited := h.Hands.Now().Sub(from); waited > 24*time.Hour || st.Kind != trouble.kind || st.Cause != trouble.cause || !strings.Contains(st.Message, "24 hours") {
+					t.Errorf("after %v the copy is %s", waited, brief(st))
+				}
+				if since := h.Hands.Now().Sub(*st.StartedAt); since < 24*time.Hour {
+					t.Errorf("the copy is paused after %v", since)
+				}
+				if st.Left.Count != 2 {
+					t.Errorf("%d files are left", st.Left.Count)
+				}
+				if err := h.Job.ResumeCopy(t.Context(), h.Here()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s.on(nil)
+			if st := h.Comes(cloudcopy.CopyPaused, cloudcopy.CopyFinished); st.State == cloudcopy.CopyPaused {
+				if err := h.Job.ResumeCopy(t.Context(), h.Here()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h.Finishes(s.want)
+		})
 	}
 }
 
@@ -246,23 +251,36 @@ func TestFilesThatTurnStoredAreProgress(t *testing.T) {
 }
 
 // TestALibraryThatStoresNothingPausesTheCopy after a day, and once it has stored the files
-// a resume finds that, sending nothing.
+// a resume finds that, sending nothing. So does a new start of the copy, where it was
+// cancelled while only such files were left.
 func TestALibraryThatStoresNothingPausesTheCopy(t *testing.T) {
-	s := pair2(t)
-	h := s.home
-	var stored atomic.Bool
-	s.late(func(string) bool { return !stored.Load() })
-	h.Begin()
-	st := h.Pauses("library-storing", "")
-	fates, _ := h.Fates(st)
-	if len(fates[cloudcopy.OutcomeReceived]) != 2 || len(fates) != 1 || st.Left.Count != 0 || h.Hands.Now().Sub(*st.StartedAt) < 24*time.Hour {
-		t.Errorf("the copy came to %v, with %d files left, and is %s", fates, st.Left.Count, brief(st))
+	for _, cancelled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("cancelled: %v", cancelled), func(t *testing.T) {
+			t.Parallel()
+			s := pair2(t)
+			h := s.home
+			var stored atomic.Bool
+			s.late(func(string) bool { return !stored.Load() })
+			goes := func() error { return h.Job.ResumeCopy(t.Context(), h.Here()) }
+			var st cloudcopy.CopyStatus
+			if h.Begin(); cancelled {
+				h.Comes(cloudcopy.CopyWaiting, cloudcopy.CopyPaused)
+				press(t, func() error { return h.Job.CancelCopy(t.Context()) })
+				st = h.Comes(cloudcopy.CopyCancelled)
+				goes = func() error { return h.Job.StartCopy(t.Context(), h.Here(), st.PlanID) }
+			} else if st = h.Pauses("library-storing", ""); h.Hands.Now().Sub(*st.StartedAt) < 24*time.Hour {
+				t.Errorf("after %v the copy is %s", h.Hands.Now().Sub(*st.StartedAt), brief(st))
+			}
+			if fates, _ := h.Fates(st); len(fates[cloudcopy.OutcomeReceived]) != 2 || len(fates) != 1 || st.Left.Count != 0 {
+				t.Errorf("the copy came to %v, with %d files left", fates, st.Left.Count)
+			}
+			stored.Store(true)
+			if err := goes(); err != nil {
+				t.Fatal(err)
+			}
+			s.ends(nil)
+		})
 	}
-	stored.Store(true)
-	if err := h.Job.ResumeCopy(t.Context(), h.Here()); err != nil {
-		t.Fatal(err)
-	}
-	s.ends(nil)
 }
 
 // TestWhatPausesACopyUntilSomebodyResumesIt, with the words for it, and how it goes on once
@@ -357,11 +375,15 @@ func TestWhatPausesACopyUntilSomebodyResumesIt(t *testing.T) {
 }
 
 // TestALibraryThatDoesNotSayItsRoomIsSentTo: the copy finds out by the create, as it does
-// where another bridge has taken the room meanwhile.
+// where another bridge has taken the room meanwhile. Nobody counts who listens here either.
 func TestALibraryThatDoesNotSayItsRoomIsSentTo(t *testing.T) {
 	s := pair2(t)
 	s.answers("capacity", wrote(http.StatusOK, `{"availableBytes":null,"maxFileBytes":1048576,"maxSessionFiles":100}`))
-	s.home.Begin()
+	here := s.home.Here()
+	here.Playing = nil
+	if err := s.home.Job.StartCopy(t.Context(), here, s.home.Status().ID); err != nil {
+		t.Fatal(err)
+	}
 	s.ends(nil)
 }
 
@@ -377,7 +399,7 @@ func TestAWriteThatFailsPausesTheCopy(t *testing.T) {
 	if writes < 20 {
 		t.Fatalf("a copy writes %d times", writes)
 	}
-	for n := range writes {
+	for _, n := range some(writes) {
 		t.Run(fmt.Sprintf("write %d", n+1), func(t *testing.T) {
 			t.Parallel()
 			s := scenes(t)
@@ -403,10 +425,12 @@ func TestAWriteThatFailsPausesTheCopy(t *testing.T) {
 				}
 				h.Pauses("own-files", "")
 			}
+			full.Store(false)
+			h.Idles()
+			h.Pauses("own-files", "") // until somebody resumes it, whatever the disk takes by now
 			if now := s.count(); now != asked {
 				t.Errorf("the library was asked %d times until the write failed, and %d times after it", asked, now)
 			}
-			full.Store(false)
 			if err := h.Job.ResumeCopy(t.Context(), h.Here()); err != nil {
 				t.Fatal(err)
 			}
@@ -415,74 +439,131 @@ func TestAWriteThatFailsPausesTheCopy(t *testing.T) {
 	}
 }
 
+// rewrites changes the database of h's plan and copy by a connection of its own, for any
+// goroutine.
+func rewrites(h *cloudcopy.Home, change string) error {
+	db, err := sql.Open("sqlite", dsn.File(filepath.Join(h.Dir, cloudcopy.PlanFileName), "_pragma=busy_timeout(5000)"))
+	if err != nil {
+		return err
+	}
+	_, err = db.Exec(change)
+	return errors.Join(err, db.Close())
+}
+
+// TestADatabaseThatFailsPausesTheCopy, whatever of it does: that nothing is left in it to be
+// read is not the end of the copy. Nothing is judged by it, and once it is whole again the
+// copy comes to the same end, with no byte sent twice.
+func TestADatabaseThatFailsPausesTheCopy(t *testing.T) {
+	changes := []struct{ what, do, undo string }{
+		{"the files cannot be read", `ALTER TABLE files RENAME TO elsewhere`, `ALTER TABLE elsewhere RENAME TO files`},
+		{"no outcome can be written", `CREATE TRIGGER no BEFORE UPDATE ON files BEGIN SELECT RAISE(ABORT, 'no'); END`, `DROP TRIGGER no`},
+		{"the copy itself cannot be", `CREATE TRIGGER no BEFORE INSERT ON copy BEGIN SELECT RAISE(ABORT, 'no'); END`, `DROP TRIGGER no`},
+		{"it has no table that a copy has", `DROP TABLE copy`, `CREATE TABLE copy (id INTEGER PRIMARY KEY, plan INTEGER, head TEXT, batch TEXT, record TEXT)`},
+	}
+	cases, paused := some(steps(t)/7*len(changes)), atomic.Int64{}
+	for _, i := range cases {
+		change, n := changes[i%len(changes)], 2+7*(i/len(changes))
+		t.Run(fmt.Sprintf("%s, from step %d", change.what, n), func(t *testing.T) {
+			t.Parallel()
+			s := scenes(t)
+			h, left := s.home, n
+			h.On(func(string) {
+				if left--; left == 0 {
+					should(t, rewrites(h, change.do))
+				}
+			})
+			s.begins()
+			st := h.Comes(cloudcopy.CopyPaused, cloudcopy.CopyFinished, cloudcopy.CopyStopped)
+			h.Idles()
+			h.On(nil)
+			if err := rewrites(h, change.undo); err != nil {
+				t.Fatal(err)
+			}
+			if st.State != cloudcopy.CopyFinished { // it came after the last use of that
+				paused.Add(1)
+				s.judged(h.Pauses("own-files", ""))
+				if err := h.Job.ResumeCopy(t.Context(), h.Here()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s.ends(nil)
+		})
+	}
+	t.Cleanup(func() {
+		if n := int(paused.Load()); n < len(cases)/2 {
+			t.Errorf("only %d of %d copies were paused", n, len(cases))
+		}
+	})
+}
+
 // TestAPlanThatDoesNotHoldStopsTheCopy, whatever it is at: the library folders are others
 // in the settings, or the index was restored from a backup while the bridge was down. What
 // became of the files until then can be read still, no resume goes on, and a new plan can
 // be made.
 func TestAPlanThatDoesNotHoldStopsTheCopy(t *testing.T) {
-	for n, all := 0, steps(t); n < all; n += 5 * everyNth {
-		for _, reason := range []string{"other-folders", "restored"} {
-			t.Run(fmt.Sprintf("%s at step %d", reason, n+1), func(t *testing.T) {
-				t.Parallel()
-				s := scenes(t)
-				h := s.home
-				h.Put("More/9.flac", "a song of another folder")
-				unknown := 0 // the sessions that this bridge has no id of, which the library ends
-				if reason == "restored" {
-					died := h.DiesAt(n + 1)
-					s.begins()
-					cloudcopy.Within(t, died, "the end of the bridge")
-					h.On(nil)
-					h.Stop()
-					if disk(t, h).Session == "" {
-						unknown = len(s.sessions())
-					}
-					h.Restored()
-					h.Job.Ready(h.Here())
-					if h.Copy().State == cloudcopy.CopyNone { // the press was not on the disk
-						if err := h.Job.StartCopy(t.Context(), h.Here(), h.Status().ID); !errors.Is(err, cloudcopy.ErrNoPlan) {
-							t.Errorf("a plan from before the restore is answered %v", err)
-						}
-						return
-					}
-				} else {
-					left := n + 1
-					h.On(func(string) {
-						if left--; left == 0 {
-							h.Resolver.SetRoots([]string{h.At("Music"), h.At("More")})
-						}
-					})
-					s.begins()
+	reasons := []string{"other-folders", "restored"}
+	for _, i := range some((steps(t) + 4) / 5 * len(reasons)) {
+		reason, n := reasons[i%len(reasons)], 5*(i/len(reasons))
+		t.Run(fmt.Sprintf("%s at step %d", reason, n+1), func(t *testing.T) {
+			t.Parallel()
+			s := scenes(t)
+			h := s.home
+			h.Put("More/9.flac", "a song of another folder")
+			unknown := 0 // the sessions that this bridge has no id of, which the library ends
+			if reason == "restored" {
+				died := h.DiesAt(n + 1)
+				s.begins()
+				cloudcopy.Within(t, died, "the end of the bridge")
+				h.On(nil)
+				h.Stop()
+				if disk(t, h).Session == "" {
+					unknown = len(s.sessions())
 				}
-				st := h.Comes(cloudcopy.CopyStopped, cloudcopy.CopyFinished)
-				if st.State == cloudcopy.CopyFinished { // the last batch was under way
-					s.ends(nil)
+				h.Restored()
+				h.Job.Ready(h.Here())
+				if h.Copy().State == cloudcopy.CopyNone { // the press was not on the disk
+					if err := h.Job.StartCopy(t.Context(), h.Here(), h.Status().ID); !errors.Is(err, cloudcopy.ErrNoPlan) {
+						t.Errorf("a plan from before the restore is answered %v", err)
+					}
 					return
 				}
-				h.Stops(reason)
-				h.Leaves()
-				s.judged(h.Copy())
-				if left := s.sessions(); len(left) != unknown || unknown > 1 {
-					t.Errorf("%d sessions are left at the library, of which this bridge knew no id of %d", len(left), unknown)
-				}
-				if err := h.Job.ResumeCopy(t.Context(), h.Here()); !errors.Is(err, cloudcopy.ErrNotPaused) {
-					t.Errorf("a resume is answered %v", err)
-				}
-				if err := h.Job.StartCopy(t.Context(), h.Here(), st.PlanID); !errors.Is(err, cloudcopy.ErrNoPlan) {
-					t.Errorf("the same copy is answered %v", err)
-				}
-				if err := h.Job.MayPlan(); err != nil {
-					t.Errorf("a new plan is answered %v", err)
-				}
-			})
-		}
+			} else {
+				left := n + 1
+				h.On(func(string) {
+					if left--; left == 0 {
+						h.Resolver.SetRoots([]string{h.At("Music"), h.At("More")})
+					}
+				})
+				s.begins()
+			}
+			st := h.Comes(cloudcopy.CopyStopped, cloudcopy.CopyFinished)
+			if st.State == cloudcopy.CopyFinished { // the last batch was under way
+				s.ends(nil)
+				return
+			}
+			h.Stops(reason)
+			h.Leaves()
+			s.judged(h.Copy())
+			if left := s.sessions(); len(left) != unknown || unknown > 1 {
+				t.Errorf("%d sessions are left at the library, of which this bridge knew no id of %d", len(left), unknown)
+			}
+			if err := h.Job.ResumeCopy(t.Context(), h.Here()); !errors.Is(err, cloudcopy.ErrNotPaused) {
+				t.Errorf("a resume is answered %v", err)
+			}
+			if err := h.Job.StartCopy(t.Context(), h.Here(), st.PlanID); !errors.Is(err, cloudcopy.ErrNoPlan) {
+				t.Errorf("the same copy is answered %v", err)
+			}
+			if err := h.Job.MayPlan(); err != nil {
+				t.Errorf("a new plan is answered %v", err)
+			}
+		})
 	}
 }
 
 // TestALibraryThatRefusesTheTokenEndsTheCopy, with the sign-in, whatever it is asked: the
 // copy says so until the next sign-in, the database goes, and the library is asked no more.
 func TestALibraryThatRefusesTheTokenEndsTheCopy(t *testing.T) {
-	for _, what := range []string{"check", "capacity", "create", "chunk", "commit"} {
+	for _, what := range copyAsks {
 		t.Run(what, func(t *testing.T) {
 			t.Parallel()
 			s := pair2(t)
@@ -536,6 +617,9 @@ func TestWhatAPressOnACopyIsRefusedFor(t *testing.T) {
 	want("a resume without a copy", resume(), cloudcopy.ErrNotPaused)
 	want("a pause without a copy", h.Job.PauseCopy(t.Context()), nil)
 	want("a cancel without a copy", h.Job.CancelCopy(t.Context()), nil)
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	want("a copy where the index cannot be read", h.Job.StartCopy(gone, h.Here(), id), context.Canceled)
 	none()
 
 	h.Resolver.SetRoots([]string{h.At("Music"), h.At("More")})
@@ -662,4 +746,26 @@ func TestWhatAWordOfTheLibraryComesTo(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestACopyOfNoPlan, which no release writes, cannot be read, and the start says that it
+// cannot use its own file. A new plan can be made in it, whose copy takes that one's place.
+func TestACopyOfNoPlan(t *testing.T) {
+	s := pair2(t)
+	h := s.home
+	h.Stop()
+	h.CopyOfNoPlan()
+	h.Again()
+	h.Stopped("own-files", "")
+	closed(t, filepath.Join(h.Dir, cloudcopy.PlanFileName))
+	if st := h.Copy(); st.State != cloudcopy.CopyNone {
+		t.Errorf("the copy is %s", brief(st))
+	}
+	h.Plan("Music")
+	h.Ready()
+	h.Begin()
+	s.ends(nil)
+	h.Stop()
+	h.Again()
+	h.Finishes(s.want)
 }

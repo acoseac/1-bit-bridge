@@ -249,3 +249,51 @@ func TestAPlanThatIsOverIsTidiedAwayInParts(t *testing.T) {
 		t.Errorf("the next plan is number %d after %d (%v)", h.id, last, err)
 	}
 }
+
+// TestAStepOfTheCopyIsWrittenWhole or not at all: where the outcomes cannot be written the
+// copy's own row stays as it was, and where that cannot, no outcome is.
+func TestAStepOfTheCopyIsWrittenWhole(t *testing.T) {
+	s := planDB(t)
+	plan := &planHead{State: PlanReady}
+	if err := s.begin(t.Context(), plan); err != nil {
+		t.Fatal(err)
+	}
+	puts(t, s, plan.id, 2, file{disk: "1", name: "1", group: GroupToSend}, file{disk: "2", name: "2", group: GroupToSend})
+	files, err := s.next(t.Context(), plan.id, 2)
+	if err != nil || len(files) != 2 {
+		t.Fatalf("%d files (%v)", len(files), err)
+	}
+	for i := range files {
+		files[i].outcome, files[i].tries = OutcomeCopied, 1
+	}
+	is := func(state string, copied int64) {
+		t.Helper()
+		c, err := s.kept(t.Context(), []*planHead{plan})
+		if n := count(t, s, `SELECT COUNT(*) FROM files WHERE outcome <> ''`); err != nil || c == nil || c.State != state || n != copied {
+			t.Errorf("the copy is %+v with %d outcomes (%v), want %s with %d", c, n, err, state, copied)
+		}
+	}
+	if err := s.keep(t.Context(), &copyHead{plan: plan, State: CopyRunning}, nil); err != nil {
+		t.Fatal(err)
+	}
+	is(CopyRunning, 0)
+	for _, no := range []string{
+		`CREATE TRIGGER no BEFORE UPDATE ON files WHEN old.name = '2' BEGIN SELECT RAISE(ABORT, 'no'); END`,
+		`CREATE TRIGGER no BEFORE INSERT ON copy BEGIN SELECT RAISE(ABORT, 'no'); END`,
+	} {
+		if _, err := s.db.ExecContext(t.Context(), no); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.keep(t.Context(), &copyHead{plan: plan, State: CopyFinished}, files); err == nil {
+			t.Errorf("with %s the step is written", no)
+		}
+		is(CopyRunning, 0)
+		if _, err := s.db.ExecContext(t.Context(), `DROP TRIGGER no`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.keep(t.Context(), &copyHead{plan: plan, State: CopyWaiting}, files); err != nil {
+		t.Fatal(err)
+	}
+	is(CopyRunning, 2) // a wait is a run's own
+}

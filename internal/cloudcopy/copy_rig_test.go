@@ -3,6 +3,7 @@ package cloudcopy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -209,6 +210,98 @@ func (h *Home) Leaves() {
 	}
 }
 
+// Idles waits until the goroutine that copies has done what it was last pressed for, and
+// has tidied up after that: it waits for a press then.
+func (h *Home) Idles() {
+	h.t.Helper()
+	for range 2 { // it tidies up after one thing to do and before the next
+		done := make(chan struct{})
+		for by, in := time.Now().Add(giveUp), false; !in; time.Sleep(time.Millisecond) {
+			h.Job.mu.Lock()
+			if p := h.Job.plans; p.order == nil {
+				p.order, in = func(context.Context) { close(done) }, true
+				select {
+				case p.wake <- struct{}{}:
+				default:
+				}
+			}
+			h.Job.mu.Unlock()
+			if time.Now().After(by) {
+				h.t.Fatal("the bridge does not come to what it was pressed for")
+			}
+		}
+		Within(h.t, done, "the end of what the bridge was pressed for")
+	}
+}
+
+// Presses is how many presses on the plan and the copy there have been.
+func (h *Home) Presses() uint64 {
+	h.Job.mu.Lock()
+	defer h.Job.mu.Unlock()
+	return h.Job.plans.press
+}
+
+// Answered says from now on whether whoever presses on the copy next has been answered
+// by what the disk has.
+func (h *Home) Answered() (is func() bool) {
+	h.Job.mu.Lock()
+	defer h.Job.mu.Unlock()
+	written := h.Job.plans.written
+	return func() bool {
+		select {
+		case <-written:
+			return true
+		default:
+			return false
+		}
+	}
+}
+
+// GoesOn is whether the next start of the bridge goes on with a copy that the disk has in
+// state, with files under way or with none.
+func (h *Home) GoesOn(state string, batch bool) bool {
+	h.t.Helper()
+	h.Stop()
+	h.rewrites(func(ctx context.Context, db *planStore, plan *planHead) error {
+		c := &copyHead{plan: plan, State: state, Began: h.Hands.Now(), Moved: h.Hands.Now(), Ended: h.Hands.Now()}
+		if batch {
+			c.batch = []int64{1}
+		}
+		return db.keep(ctx, c, nil)
+	})
+	h.Start()
+	h.Rests()
+	before := h.Presses()
+	h.Job.Ready(h.Here())
+	return h.Presses() != before
+}
+
+// rewrites has do change the database of h, which has stopped, and tells it the last plan
+// there.
+func (h *Home) rewrites(do func(ctx context.Context, db *planStore, plan *planHead) error) {
+	h.t.Helper()
+	ctx := context.Background()
+	db, err := openPlans(ctx, h.Dir, false)
+	if err != nil || db == nil {
+		h.t.Fatalf("the plan's database is not there: %v", err)
+	}
+	heads, err := db.heads(ctx)
+	if err == nil && len(heads) > 0 {
+		err = do(ctx, db, heads[len(heads)-1])
+	}
+	if err = errors.Join(err, db.close()); err != nil || len(heads) == 0 {
+		h.t.Fatalf("the database with %d plans is not rewritten: %v", len(heads), err)
+	}
+}
+
+// CopyOfNoPlan has the database of h, which has stopped, hold a copy whose plan it does not.
+func (h *Home) CopyOfNoPlan() {
+	h.t.Helper()
+	h.rewrites(func(ctx context.Context, db *planStore, plan *planHead) error {
+		return db.keep(ctx, &copyHead{plan: &planHead{id: plan.id + 7}, State: CopyPaused}, nil)
+	})
+}
+
 // Fails has a write of the copy fail where why answers an error, nil for none from now
 // on.
 func (h *Home) Fails(why func() error) {
@@ -226,6 +319,9 @@ func (h *Home) Batches(files int, bytes int64) {
 
 // Pressed bounds how long a press waits for the disk.
 func (h *Home) Pressed(d time.Duration) { h.seam(func(s *seams) { s.press = d }) }
+
+// Last bounds the last word about a session, from the next press on.
+func (h *Home) Last(d time.Duration) { h.seam(func(s *seams) { s.leave = d }) }
 
 // Begin presses for the copy of the plan that is ready.
 func (h *Home) Begin() {
@@ -303,6 +399,7 @@ func (h *Home) Fates(st CopyStatus) (Fates, map[string]CopyFile) {
 	if len(st.Outcomes) != len(copyOutcomes) || st.Left == nil || st.NotPartOfIt == nil || st.Message == "" || st.Choice == nil {
 		h.t.Fatalf("the status of a copy is %+v", st)
 	}
+	h.dated(st)
 	var all tally
 	out, files, said := Fates{}, map[string]CopyFile{}, []any{st}
 	for _, o := range st.Outcomes {
@@ -323,8 +420,8 @@ func (h *Home) Fates(st CopyStatus) (Fates, map[string]CopyFile) {
 				if _, twice := files[name]; twice {
 					h.t.Errorf("%s has two outcomes", name)
 				}
-				if f.At.IsZero() || f.At.After(h.Hands.Now()) || (f.SHA256 != "") != (o.Outcome == OutcomeCopied || o.Outcome == OutcomeReceived) {
-					h.t.Errorf("%s is %s at %v with the digest %q", name, o.Outcome, f.At, f.SHA256)
+				if f.At.IsZero() || f.At.After(*st.MovedAt) || (f.SHA256 != "") != (o.Outcome == OutcomeCopied || o.Outcome == OutcomeReceived) {
+					h.t.Errorf("%s is %s at %v with the digest %q, and the copy last moved on at %v", name, o.Outcome, f.At, f.SHA256, st.MovedAt)
 				}
 				files[name], out[o.Outcome] = f, append(out[o.Outcome], name)
 			}
@@ -356,6 +453,15 @@ func (h *Home) Fates(st CopyStatus) (Fates, map[string]CopyFile) {
 		}
 	}
 	return out, files
+}
+
+// dated requires that the copy moved on after it began, and ended after that.
+func (h *Home) dated(st CopyStatus) {
+	h.t.Helper()
+	if st.StartedAt == nil || st.MovedAt == nil || st.MovedAt.Before(*st.StartedAt) || st.EndedAt != nil && st.EndedAt.Before(*st.MovedAt) ||
+		st.MovedAt.After(h.Hands.Now()) {
+		h.t.Errorf("the copy began at %v, moved on at %v and ended at %v", st.StartedAt, st.MovedAt, st.EndedAt)
+	}
 }
 
 // Files are the names of the first files with this outcome, for a test that wants no more
@@ -410,6 +516,7 @@ func (h *Home) ends(state, reason, folder string) CopyStatus {
 	if st.Next == "" || strings.Contains(st.Message, "%s") || !strings.Contains(st.Message, folder) || (st.EndedAt == nil) != (state == CopyPaused) {
 		h.t.Errorf("a copy that is %s says %+v", state, st)
 	}
+	h.dated(st)
 	return st
 }
 
@@ -423,33 +530,23 @@ func (h *Home) Stops(reason string) CopyStatus { h.t.Helper(); return h.ends(Cop
 func (h *Home) Grows(n, received, left int) {
 	h.t.Helper()
 	h.Stop()
-	ctx, must := context.Background(), func(err error) {
-		h.t.Helper()
-		if err != nil {
-			h.t.Fatal(err)
+	h.rewrites(func(ctx context.Context, db *planStore, plan *planHead) error {
+		if _, err := db.db.ExecContext(ctx, `
+			WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i+1 < ?1)
+			INSERT INTO files (plan, root, disk, name, fold, size, mtime, grp, song, outcome, digest, said, tries)
+			SELECT ?2, 0, ?3 || i, name, lower(name), 7, 0, ?4, '', outcome,
+				CASE outcome WHEN ?5 THEN hex(zeroblob(32)) ELSE '' END, CASE outcome WHEN '' THEN 0 ELSE ?7 END, outcome <> '' FROM (
+					SELECT i, printf('An Artist %05d/%06d - A song with a name.flac', i / 12, i) AS name,
+						CASE WHEN i < ?8 THEN ?5 WHEN i < ?8 + ?9 THEN '' ELSE ?6 END AS outcome FROM n)`,
+			n, plan.id, h.Roots[0]+"/none/", GroupToSend, OutcomeReceived, OutcomeSameSize, h.Hands.Now().UnixNano(), received, left); err != nil {
+			return err
 		}
-	}
-	db, err := openPlans(ctx, h.Dir, false)
-	must(err)
-	defer func() { must(db.close()) }()
-	heads, err := db.heads(ctx)
-	must(err)
-	plan, said := heads[len(heads)-1], h.Hands.Now().UnixNano()
-	_, err = db.db.ExecContext(ctx, `
-		WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i+1 < ?1)
-		INSERT INTO files (plan, root, disk, name, fold, size, mtime, grp, song, outcome, digest, said, tries)
-		SELECT ?2, 0, ?3 || i, name, lower(name), 7, 0, ?4, '', outcome,
-			CASE outcome WHEN ?5 THEN hex(zeroblob(32)) ELSE '' END, CASE outcome WHEN '' THEN 0 ELSE ?7 END, outcome <> '' FROM (
-				SELECT i, printf('An Artist %05d/%06d - A song with a name.flac', i / 12, i) AS name,
-					CASE WHEN i < ?8 THEN ?5 WHEN i < ?8 + ?9 THEN '' ELSE ?6 END AS outcome FROM n)`,
-		n, plan.id, h.Roots[0]+"/none/", GroupToSend, OutcomeReceived, OutcomeSameSize, said, received, left)
-	must(err)
-	of := func(count int) tally { return tally{int64(count), 7 * int64(count)} }
-	before := plan.Groups[GroupToSend]
-	plan.Groups[GroupToSend] = before.and(of(n))
-	must(db.finish(ctx, plan))
-	must(db.keep(ctx, &copyHead{plan: plan, State: CopyPaused, Began: h.Hands.Now(), Moved: h.Hands.Now(),
-		Left:     map[string]tally{GroupToSend: before.and(of(left))},
-		Outcomes: map[Outcome]tally{OutcomeReceived: of(received), OutcomeSameSize: of(n - received - left)}}, nil))
+		of := func(count int) tally { return tally{int64(count), 7 * int64(count)} }
+		before := plan.Groups[GroupToSend]
+		plan.Groups[GroupToSend] = before.and(of(n))
+		return errors.Join(db.finish(ctx, plan), db.keep(ctx, &copyHead{plan: plan, State: CopyPaused, Began: h.Hands.Now(), Moved: h.Hands.Now(),
+			Left:     map[string]tally{GroupToSend: before.and(of(left))},
+			Outcomes: map[Outcome]tally{OutcomeReceived: of(received), OutcomeSameSize: of(n - received - left)}}, nil))
+	})
 	h.Again()
 }

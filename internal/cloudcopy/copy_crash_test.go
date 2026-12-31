@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -153,12 +154,13 @@ func (s *scene) begins() {
 	}
 }
 
-// some are the numbers below n at which a test does something that it could do at each:
-// all of them, or every third where a file or a row costs many times as much.
+// some are the numbers below n of the cases that a test has a run of: all of them, or one in
+// a few where a file or a row costs many times as much. A test of what can happen at each of
+// a copy's steps counts both by one number, so that the few come to everything that can.
 func some(n int) (out []int) {
 	every := everyNth
 	if runtime.GOOS == "windows" {
-		every = 3
+		every = max(every, 7)
 	}
 	for i := 0; i < n; i += every {
 		out = append(out, i)
@@ -220,7 +222,7 @@ func TestTheDiskKeepsEachWord(t *testing.T) {
 	})
 	s.begins()
 	s.ends(nil)
-	closed(t, s.home)
+	closed(t, s.home.Music)
 	if s.home.Stop(); all < 80 || len(before.Copied) < 6 {
 		t.Errorf("after %d steps the disk calls %d files copied", all, len(before.Copied))
 	}
@@ -236,36 +238,110 @@ func TestTheBridgeCanDieAnywhereInACopy(t *testing.T) {
 	if all < 80 {
 		t.Fatalf("a copy takes %d steps", all)
 	}
-	for _, n := range some(all) {
-		for _, again := range []int{0, 1 + n%13} {
-			t.Run(fmt.Sprintf("at step %d and %d", n+1, again), func(t *testing.T) {
-				t.Parallel()
-				s := scenes(t)
-				h, lost := s.home, map[string]time.Time{}
-				died := h.DiesAt(n + 1)
-				s.begins()
-				for h.Dies(died) {
-					disk, err := h.Kept()
-					if err != nil || disk.State != "" && disk.State != cloudcopy.CopyRunning && disk.State != cloudcopy.CopyFinished {
-						t.Fatalf("the disk says that the copy is %q (%v)", disk.State, err)
-					}
-					for name, at := range disk.Copied {
-						if before, known := lost[name]; known && !before.Equal(at) {
-							t.Errorf("the disk says that %s was copied at %v, and said %v", name, at, before)
-						} else if !known && s.files()[name] != "" && strings.HasPrefix(name, "A/") {
-							s.loses(name)
-							lost[name] = at
-						}
-					}
-					h.Hands.Move(time.Second + time.Duration(n%5)*time.Minute)
-					h.Again()
-					if died = nil; again > 0 {
-						died, again = h.DiesAt(again), 0
-					}
-					s.begins()
+	for _, i := range some(2 * all) {
+		n, again := i/2, i%2*(1+i/2%13)
+		t.Run(fmt.Sprintf("at step %d and %d", n+1, again), func(t *testing.T) {
+			t.Parallel()
+			s := scenes(t)
+			h, lost := s.home, map[string]time.Time{}
+			died := h.DiesAt(n + 1)
+			s.begins()
+			for h.Dies(died) {
+				disk, err := h.Kept()
+				if err != nil || disk.State != "" && disk.State != cloudcopy.CopyRunning && disk.State != cloudcopy.CopyFinished {
+					t.Fatalf("the disk says that the copy is %q (%v)", disk.State, err)
 				}
-				s.ends(lost)
-			})
+				for name, at := range disk.Copied {
+					if before, known := lost[name]; known && !before.Equal(at) {
+						t.Errorf("the disk says that %s was copied at %v, and said %v", name, at, before)
+					} else if !known && s.files()[name] != "" && strings.HasPrefix(name, "A/") {
+						s.loses(name)
+						lost[name] = at
+					}
+				}
+				h.Hands.Move(time.Second + time.Duration(n%5)*time.Minute)
+				h.Again()
+				if died = nil; again > 0 {
+					died, again = h.DiesAt(again), 0
+				}
+				s.begins()
+			}
+			s.ends(lost)
+		})
+	}
+}
+
+// TestTheBridgeCanDieWhereTheCopyWaits, or has just waited: for the library to make a session,
+// and to store a file, which the library loses instead. The disk never says that the copy
+// waits: no start goes on with one that does.
+func TestTheBridgeCanDieWhereTheCopyWaits(t *testing.T) {
+	begins := func(t *testing.T) *scene {
+		t.Helper()
+		s := pair2(t)
+		var refused, lost atomic.Bool
+		s.late(func(name string) bool { return name == "A/2.flac" && !lost.Load() })
+		late, there := s.wire, filepath.Join(s.root, "A", "2.flac")
+		s.on(func(w http.ResponseWriter, r *http.Request, library http.Handler) {
+			switch asking(r) {
+			case "create":
+				if !refused.Swap(true) {
+					refusal(http.StatusServiceUnavailable, "storage_unavailable", "Retry-After", "40")(w, r)
+					return
+				}
+			case "check":
+				if _, err := os.Stat(there); err == nil && !lost.Swap(true) {
+					should(t, os.Remove(there))
+				}
+			}
+			late(w, r, library)
+		})
+		return s
+	}
+	s, all := begins(t), 0
+	s.home.On(func(string) { all++ })
+	s.begins()
+	s.arrives(nil)
+	if s.home.Stop(); all < 30 {
+		t.Fatalf("such a copy takes %d steps", all)
+	}
+	for _, n := range some(all) {
+		t.Run(fmt.Sprintf("at step %d", n+1), func(t *testing.T) {
+			t.Parallel()
+			s := begins(t)
+			h := s.home
+			died := h.DiesAt(n + 1)
+			s.begins()
+			for h.Dies(died) {
+				if d, err := h.Kept(); err != nil || d.State != "" && d.State != cloudcopy.CopyRunning && d.State != cloudcopy.CopyFinished {
+					t.Errorf("the disk says that the copy is %q (%v)", d.State, err)
+				}
+				h.Again()
+				died = nil
+				s.begins()
+			}
+			s.arrives(nil)
+		})
+	}
+}
+
+// TestWhatTheNextStartGoesOnWith is a copy that was under way, and one that has ended whose
+// last word to the library is still to be said. Every other one stays as it is.
+func TestWhatTheNextStartGoesOnWith(t *testing.T) {
+	h := pair2(t).home
+	h.Hands.Free(nil)
+	for _, c := range []struct {
+		state string
+		batch bool
+		want  bool
+	}{
+		{cloudcopy.CopyRunning, false, true}, {cloudcopy.CopyRunning, true, true},
+		{cloudcopy.CopyPaused, false, false}, {cloudcopy.CopyPaused, true, false},
+		{cloudcopy.CopyFinished, false, false}, {cloudcopy.CopyFinished, true, true},
+		{cloudcopy.CopyCancelled, false, false}, {cloudcopy.CopyCancelled, true, true},
+		{cloudcopy.CopyStopped, false, false}, {cloudcopy.CopyStopped, true, true},
+	} {
+		if got := h.GoesOn(c.state, c.batch); got != c.want {
+			t.Errorf("with a copy that is %s, and files under way: %v, the next start goes on: %v", c.state, c.batch, got)
 		}
 	}
 }

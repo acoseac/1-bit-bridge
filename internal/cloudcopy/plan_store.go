@@ -385,7 +385,7 @@ func (s *planStore) page(ctx context.Context, plan int64, group, name string, id
 func (s *planStore) after(ctx context.Context, plan int64, group string, id int64, n int) (files []file, ok bool, err error) {
 	name, ok, err := s.name(ctx, id, `SELECT name FROM files WHERE plan = ?1 AND id = ?2 AND (grp = ?3 OR twin = 1 AND ?3 = ?4)`,
 		plan, id, group, GroupMayNotFit)
-	if !ok || err != nil {
+	if !ok {
 		return nil, false, err
 	}
 	files, err = s.page(ctx, plan, group, name, id, n)

@@ -54,7 +54,7 @@ func (s *planStore) next(ctx context.Context, plan int64, n int) ([]file, error)
 			}
 			for _, f := range more {
 				if !had[f.id] {
-					had[f.id], files = true, append(files, f)
+					files = append(files, f)
 				}
 			}
 		}
@@ -87,7 +87,7 @@ func (s *planStore) became(ctx context.Context, plan int64, outcome Outcome, nam
 // become since; ok is false where the plan has no such file.
 func (s *planStore) becameAfter(ctx context.Context, plan int64, outcome Outcome, id int64, n int) (files []file, ok bool, err error) {
 	name, ok, err := s.name(ctx, id, `SELECT name FROM files WHERE plan = ? AND id = ?`, plan, id)
-	if !ok || err != nil {
+	if !ok {
 		return nil, false, err
 	}
 	files, err = s.became(ctx, plan, outcome, name, id, n)

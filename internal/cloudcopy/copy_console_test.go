@@ -57,6 +57,8 @@ func TestTheConsoleCopiesAPlan(t *testing.T) {
 	c.plans(cloudcopy.ChoiceSources, "Music")
 	cloudcopy.Within(t, held.Here, "the question for the room")
 	c.says("copy", `{"plan": "any"}`, http.StatusConflict, "cloud_copy_planning")
+	c.asks(http.MethodGet, "plan/files?group=to-send", "", http.StatusConflict, "cloud_copy_no_plan")
+	c.asks(http.MethodGet, "copy/files?outcome=copied", "", http.StatusConflict, "cloud_copy_no_copy")
 	close(held.Go)
 	h.Ready()
 	start := c.planned(h)

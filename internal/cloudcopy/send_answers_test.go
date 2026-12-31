@@ -529,6 +529,9 @@ func TestAFileThatDoesNotMove(t *testing.T) {
 			if failed := strings.HasPrefix(c.want, "failed"); failed != strings.Contains(results[0].Reason, "three times") {
 				t.Errorf("the reason is %q", results[0].Reason)
 			}
+			if name == "not taken" && h.moved != 2 { // the other file's, and the commit's
+				t.Errorf("the caller was told %d times that something moved", h.moved)
+			}
 		})
 	}
 }
