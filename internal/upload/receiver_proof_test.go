@@ -626,6 +626,24 @@ func TestAClaimCountsAtEveryStart(t *testing.T) {
 	}
 }
 
+// TestAFileAMountShowsLateIsNotCalledStored: after a power cut a mount can show a file only
+// once its cache has brought it to the storage, and so after the start's look at what the
+// claims name. No receipt tells of the file then: that its path is claimed says, for any
+// other session of it, that the document has to prove it.
+func TestAFileAMountShowsLateIsNotCalledStored(t *testing.T) {
+	f := upFile{"Album/01.flac", pattern(1, 3000)}
+	b, older, lands := competing(t, f)
+	b.without = true
+	b.stop(t, lands, "renamed", 1)
+	late := filepath.Join(t.TempDir(), "01.flac")
+	must(t, os.Rename(b.at(f.path), late))
+	wantLines(t, "a check while the mount does not show it", b.check(t, f), []string{"absent " + f.path})
+	must(t, os.Rename(late, b.at(f.path)))
+	wantLines(t, "the older session's commit", b.commit(t, older), []string{"exists " + f.path + ": a file is there already"})
+	wantLines(t, "the commit of the one that landed it", b.commit(t, lands), waitingLines(f))
+	b.wantWaiting(t, f)
+}
+
 // TestAStagingFolderThatCannotBeListedKeepsNoCommit: a session in the library itself needs
 // nothing of the staging folder. Without the setting it ends as ever while that cannot be
 // listed, and only a file that it did not place itself is not called stored then. With the
