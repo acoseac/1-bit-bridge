@@ -2066,9 +2066,10 @@ func (s *Server) apiRootsAdd(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// applyRootAddition asks CheckAddedRoot again and wipes on a single-to-multi
-// flip, both in the save's turn of bridge.yaml's lock and after its
-// comparison of the file, saves the root list and points the scanner at it.
+// applyRootAddition asks CheckAddedRoot and CheckFiledReceiverProof again and
+// wipes on a single-to-multi flip, all in the save's turn of bridge.yaml's lock
+// and after its comparison of the file, saves the root list and points the
+// scanner at it.
 // CommitRootChange calls it while it holds the scanner lock, after the
 // previous scan has stopped writing.
 func (s *Server) applyRootAddition(w http.ResponseWriter, r *http.Request, abs string, newList, current []string, willTransition bool) {
@@ -2165,8 +2166,8 @@ func (s *Server) applyRootAddition(w http.ResponseWriter, r *http.Request, abs s
 		// scan against the RESTORED
 		// (previous) roots so the outage is bounded by one scan-duration
 		// rather than one scan-interval. The answer the user sees is the
-		// real failure (Save's 500, or CheckAddedRoot's 409, which comes
-		// before the wipe); a compensating-scan failure is an
+		// real failure (Save's 500, or the 409 of a check asked again, which
+		// comes before the wipe); a compensating-scan failure is an
 		// additional recovery attempt, so we log (not return) any
 		// error it produces for server-side observability.
 		if wiped {
