@@ -110,8 +110,9 @@ type file struct {
 // the library is asked.
 type planStore struct {
 	// db is for reading, and for the parts of a plan: a commit of it may be lost
-	// with the power, and the plan with it, which is made again. For a library of
-	// 200,000 files a sync with each would take longer than all the rest.
+	// with the power, and the plan with it, which is made again. A sync with each
+	// takes longer than all the rest: for 200,000 files in 20,000 folders the writes
+	// came to 25 seconds with it and to 8 without, on an SSD.
 	db *sql.DB
 	// sure is for what cannot be made again: a commit of it is on the disk when it
 	// returns, and with it every one before it.

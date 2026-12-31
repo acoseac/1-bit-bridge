@@ -449,7 +449,8 @@ libraryName: "My Music Library"
 #   receiver lets another bridge copy music into this one's first library
 #   folder, with a token that can add music and do nothing else (bridge pair
 #   --upload-only). It is off unless set, whether or not the console's own
-#   uploads are on, and no bridge sends music yet. Nothing in the library is
+#   uploads are on. So far a bridge sends music only to a library in 1-bit Cloud
+#   (cloudCopy, below), to no other bridge of yours. Nothing in the library is
 #   replaced. Turn it on with the library's disk mounted, and leave it off where
 #   the library's folder is a mount of remote storage: a file written there may
 #   not have reached that storage yet. Read at start-up and refused by an older
@@ -464,10 +465,12 @@ libraryName: "My Music Library"
 #   enabled on, the console can sign this bridge in there: it asks
 #   https://cloud.1-bit.app for a code, which the owner approves in the 1-bit
 #   app, and then holds a permission that can only add music to that library.
-#   Nothing is copied yet: this version signs in and out, and shows what a copy
-#   would take and whether it fits. It asks the service nothing before somebody
-#   starts a sign-in in the console, and a demo bridge never does. The
-#   permission is kept in cloud-copy.json in dataDir, which no backup holds.
+#   It then shows what a copy of the music there would take and whether that
+#   fits, and copies it when it is asked to. A copy changes and removes no file
+#   here. The console has no page for this yet. The bridge asks the service
+#   nothing before somebody starts a sign-in in the console, and a demo bridge
+#   never does. The permission is kept in cloud-copy.json in dataDir, which no
+#   backup holds.
 #   Sign out before turning this off: off, the bridge asks the service nothing,
 #   and the permission stays in the account.
 #   Off by default. Read at start-up: a change takes a restart. A release from
