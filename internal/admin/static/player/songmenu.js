@@ -24,7 +24,8 @@ let line = null;       // the message line's words and its Dismiss
 let timer = 0;
 let dialog = null;
 let box = null;        // all the dialog shows
-let at = null;         // the opening shown: its button, its song, the page's address, whether a request of it is out
+let at = null;         // the opening shown: its button and where that last was, its song, the page's address, whether a request of it is out
+let held = null;       // what is said once the open menu has closed
 let albumHeart = null; // draws the album page's heart again
 
 /**
@@ -50,9 +51,11 @@ export function mountSongMenu(seed) {
   dialog.addEventListener("close", () => {
     if (dialog.open || !at) return; // opened again before this was told
     const { button } = at;
-    at = null;
+    const waits = held;
+    at = held = null;
     clear(box);
     if (!button.isConnected) toHeading();
+    if (waits) say(waits.text, waits.error);
   });
   window.addEventListener("popstate", leaveSongMenu);
   // A page the browser keeps for Back has no menu open.
@@ -68,11 +71,18 @@ const toHeading = () => document.getElementById("player-title")?.focus({ prevent
 
 // ---- The line ----
 
-/** Say what an action did, in place of what stands there: for six seconds, or an error until it is dismissed. */
+/**
+ * Say what an action did, in place of what stands there: for six seconds, or an
+ * error until it is dismissed. Under an open menu, this action's own or another
+ * song's, the page is inert, and this line with it: then it is said as that
+ * closes, and of several an error before a success, otherwise the latest.
+ */
 export function say(text, error = false) {
   if (!dialog) mountSongMenu();
-  // Under an open menu the page is inert, and this line with it.
-  if (at?.busy) dialog.close();
+  if (dialog.open || held) {
+    if (error || !held?.error) held = { text, error };
+    return;
+  }
   hush();
   line.words.textContent = text;
   line.dismiss.hidden = !error;
@@ -99,9 +109,10 @@ function sayNot(e, unknown) {
 // ---- The menu ----
 
 /**
- * Open the menu beside a button: for a song of a list (`track`; `add` puts it
- * into the queue of the output chosen, `why` says why that output can't play
- * it) or for an album's songs. `paths` are the songs an "Add to playlist…" adds.
+ * Open the menu at a button: for a song of a list (`track`; `add` puts it into
+ * the queue of the output chosen, `why` says why that output can't play it), or
+ * for an album's songs, at its page of playlists. `paths` are the songs a
+ * playlist takes.
  */
 export function openSongMenu(button, song) {
   if (!dialog) mountSongMenu();
@@ -110,7 +121,8 @@ export function openSongMenu(button, song) {
   // that is clicked none.
   button.focus({ preventScroll: true });
   dialog.showModal();
-  drawSong();
+  if (song.track) drawSong();
+  else drawPlaylists();
 }
 
 /** Close the menu once the page it was opened on is left. A redraw of that page leaves it open. */
@@ -118,16 +130,22 @@ export function leaveSongMenu() {
   if (dialog?.open && location.href !== at.url) dialog.close();
 }
 
-// place puts the menu beside its button, inside the window, by the two
-// properties player.css reads; a phone's stylesheet puts it at the bottom.
+// place puts the menu beside a song's button, or under an album's, inside the
+// window, by the three properties player.css reads; a phone's stylesheet puts it
+// at the bottom. A button a redraw took out of the page counts where it last was.
+// Under an album's button the menu is as high as the room there, 240px at the
+// least, and scrolls: many playlists would move it up over Play and Shuffle.
 function place() {
-  if (!dialog.open || !at.button.isConnected) return;
-  const b = at.button.getBoundingClientRect();
+  if (!dialog.open) return;
+  if (at.button.isConnected) at.spot = at.button.getBoundingClientRect();
+  const [b, song, high] = [at.spot, at.song.track, window.innerHeight - 16];
+  dialog.style.setProperty("--menu-h", `${song ? high : Math.min(high, Math.max(240, high + 4 - b.bottom))}px`);
   const m = dialog.getBoundingClientRect();
   const left = b.left - m.width - 4;
-  const x = left >= 8 ? left : Math.min(b.right + 4, window.innerWidth - m.width - 8);
-  dialog.style.setProperty("--menu-x", `${x}px`);
-  dialog.style.setProperty("--menu-y", `${Math.max(8, Math.min(b.top, window.innerHeight - m.height - 8))}px`);
+  const [x, y] = song ? [left >= 8 ? left : b.right + 4, b.top] : [b.left, b.bottom + 4];
+  const inside = (v, size, room) => `${Math.max(8, Math.min(v, room - size - 8))}px`;
+  dialog.style.setProperty("--menu-x", inside(x, m.width, window.innerWidth));
+  dialog.style.setProperty("--menu-y", inside(y, m.height, window.innerHeight));
 }
 
 // draw shows one page of the menu, with the focus on `first`.
@@ -148,7 +166,8 @@ const item = (text, press) => el("button", {
 
 // act makes a request from one of the menu's buttons, which is disabled until
 // the answer: a second press sends nothing. The menu closes once it has come,
-// unless the work answers true: it has more to ask.
+// unless the work answers true: it has more to ask. An opening that is over by
+// then closes nothing: the menu may be open again, for another song.
 async function act(button, work) {
   const mine = at;
   if (mine.busy) return;
@@ -163,28 +182,24 @@ async function act(button, work) {
 function drawSong() {
   const { track, title, artist, add, why } = at.song;
   const output = chosenOutput();
-  const items = [];
-  if (add) {
-    const queue = item(`Add to ${queueName(output)}`, () => {
-      // The output can move under an open menu: its words come first.
-      if (chosenOutput() === output) act(queue, add);
-      else drawSong();
-    });
-    items.push(queue);
-    const reason = why();
-    if (reason) {
-      setDisabled(queue, true);
-      queue.setAttribute("aria-describedby", "song-menu-why");
-      items.push(el("p", { class: "song-menu-note", text: reason, attrs: { id: "song-menu-why" } }));
-    }
+  const queue = item(`Add to ${queueName(output)}`, () => {
+    // The output can move under an open menu: its words come first.
+    if (chosenOutput() === output) act(queue, add);
+    else drawSong();
+  });
+  const items = [queue];
+  const reason = why();
+  if (reason) {
+    setDisabled(queue, true);
+    queue.setAttribute("aria-describedby", "song-menu-why");
+    items.push(el("p", { class: "song-menu-note", text: reason, attrs: { id: "song-menu-why" } }));
   }
-  if (!demo) items.push(item("Add to playlist…", drawPlaylists));
-  if (!demo && track) {
+  if (!demo) {
     const on = isFavorite(songKey(track.path), track.favorite);
     const heart = item(on ? "Remove from favorites" : "Add to favorites", () => act(heart, () => saveFavorite({ track: track.path }, !on)));
-    items.push(heart);
+    items.push(item("Add to playlist…", drawPlaylists), heart);
   }
-  if (track) items.push(el("a", {
+  items.push(el("a", {
     class: "song-menu-item", text: "Download", attrs: { href: downloadURL(track.path), download: "" }, on: { click: () => dialog.close() },
   }));
   draw(items.find((n) => n.tagName !== "P" && !n.disabled), title, artist, ...items);
@@ -195,7 +210,8 @@ const fold = (s) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 async function drawPlaylists() {
   const make = item("New playlist…", drawNew);
   const names = el("div", { class: "song-menu-names" }, el("p", { class: "song-menu-note", text: "Loading…" }));
-  draw(make, "Add to playlist", null, item("Back", drawSong), make, names);
+  // An album's button opens this page: nothing is behind it.
+  draw(make, "Add to playlist", null, at.song.track && item("Back", drawSong), make, names);
   let all;
   try {
     all = (await api.playlistNames()).playlists;
@@ -206,6 +222,7 @@ async function drawPlaylists() {
   // Closed, or on another page of it, meanwhile.
   if (!names.isConnected) return;
   clear(names);
+  if (!all.length) names.remove(); // it begins with the divider
   const rows = el("div");
   const show = (q) => {
     clear(rows);
@@ -239,8 +256,8 @@ function drawNew() {
 
 // addTo puts the opening's songs into a playlist, a new one of that name where
 // it has no id yet, and says what became of them. A name the bridge refuses is
-// said in `refused`, beside the field, while that still stands; then it answers
-// true, and the menu stays.
+// said in `refused`, beside the field, while that opening is still open; then it
+// answers true, and the menu stays. Once it is closed the line says it.
 async function addTo(list, refused) {
   const paths = at.song.paths();
   try {
@@ -248,7 +265,7 @@ async function addTo(list, refused) {
     say(addedWords(r, paths.length > 1));
   } catch (e) {
     const { code, said } = e;
-    if (refused?.isConnected && (code === "playlist_name_taken" || code === "bad_name")) {
+    if (dialog.open && refused?.isConnected && (code === "playlist_name_taken" || code === "bad_name")) {
       clear(refused);
       if (code === "bad_name") refused.append(e.message);
       else {
@@ -294,11 +311,11 @@ async function saveFavorite(what, on) {
 }
 
 /**
- * An album's heart and its "⋯", for its head; a demo bridge has neither. The
- * heart is the album's, whatever edition is shown; the menu adds the songs that
- * `paths` names when it is asked.
+ * An album's heart and its "Add to playlist…", for its head; a demo bridge has
+ * neither. The heart is the album's, whatever edition is shown; a playlist takes
+ * the songs that `paths` names when it is chosen.
  */
-export function albumButtons(a, title, paths) {
+export function albumButtons(a, paths) {
   albumHeart = null;
   if (demo) return [];
   const heart = el("button", { class: "btn btn-heart", attrs: { type: "button", "aria-label": "Favorite", title: "Favorite" } });
@@ -313,7 +330,7 @@ export function albumButtons(a, title, paths) {
     await saveFavorite({ album: a.id }, !isFavorite(a.id, a.favorite));
     setDisabled(heart, false);
   });
-  const more = el("button", { class: "btn", text: "⋯", attrs: { type: "button", "aria-label": `More for ${title}`, "aria-haspopup": "dialog" } });
-  more.addEventListener("click", () => openSongMenu(more, { title, artist: a.albumArtist, paths }));
-  return [heart, more];
+  const add = el("button", { class: "btn", text: "Add to playlist…", attrs: { type: "button", "aria-haspopup": "dialog" } });
+  add.addEventListener("click", () => openSongMenu(add, { paths }));
+  return [heart, add];
 }

@@ -479,15 +479,17 @@ func TestTheDSDChipWrapsUnderItsTitleOnAPhone(t *testing.T) {
 // the title's cell, the duration and the button each named to its column, so
 // none falls onto a second line; the title's column the one that gives way
 // (minmax(0, 1fr)) and its words breaking anywhere, so no row runs a 320px page
-// sideways; the facts and the reason under them; the button a finger's 44px,
-// there and wherever any pointer is coarse, taking no more of the row's 8px
-// above and below it than leaves two rows' buttons 8px apart; and no rule at
-// any width hides the button, the title's cell or the heart in it.
+// sideways; the facts and the reason under them, the format and the file's size
+// on one line of them (the flow is dense, so the size goes back up to the line
+// the format left open, whatever stands between them); the button a finger's
+// 44px, there and wherever any pointer is coarse, taking no more of the row's
+// 8px above and below it than leaves two rows' buttons 8px apart; and no rule
+// at any width hides the button, the title's cell or the heart in it.
 func TestARowsMenuStandsOnItsFirstLineOnAPhone(t *testing.T) {
 	phone := playerCSSBlocks(t, "(max-width: 640px)")
 	for _, w := range [][3]string{
 		{".track", "grid-template-columns", "2.2rem minmax(0, 1fr) auto auto"},
-		{".track", "grid-auto-flow", "row"},
+		{".track", "grid-auto-flow", "row dense"},
 		{".track-num", "grid-area", "1 / 1"},
 		{".track-name", "grid-area", "1 / 2"},
 		{".track-dur", "grid-area", "1 / 3"},
@@ -495,9 +497,9 @@ func TestARowsMenuStandsOnItsFirstLineOnAPhone(t *testing.T) {
 		{".track-title", "overflow-wrap", "anywhere"},
 		{".track-why", "grid-column", "2 / -1"},
 		{".track-src", "grid-column", "2 / -1"},
-		{".track-meta", "grid-column", "2 / -1"},
 		{".track-variants", "grid-column", "2 / -1"},
-		{".track-size", "grid-column", "2 / -1"},
+		{".track-meta", "grid-column", "2"},
+		{".track-size", "grid-column", "3 / -1"},
 	} {
 		if !anyRule(phone, w[0], w[1], w[2]) {
 			t.Errorf("up to 640px %s does not set %s: %s", w[0], w[1], w[2])
@@ -525,6 +527,32 @@ func TestARowsMenuStandsOnItsFirstLineOnAPhone(t *testing.T) {
 				t.Errorf("a rule hides %s: %s { %s }", sel, r.sel, strings.TrimSpace(r.decl))
 			}
 		}
+	}
+}
+
+// TestAFoundSongsRowHoldsItsMenuBesideItsLink (B2040) pins at the source how a
+// row of the search's songs is laid out: the link to the album takes the room the
+// button of the song's menu leaves, its words wrapping inside it, so the button
+// is in sight at every width and no row runs a 320px page sideways; and on a
+// phone, and wherever any pointer is coarse, the row is 52px at least, so two
+// rows' buttons, a finger's 44px each, are 8px apart.
+func TestAFoundSongsRowHoldsItsMenuBesideItsLink(t *testing.T) {
+	css := touchRulesOf(cssCommentRe.ReplaceAllString(readFile(t, "static/player.css"), ""))
+	for _, w := range [][3]string{
+		{".row-song", "display", "flex"},
+		{".row-song", "padding-right", "10px"},
+		{".row-song", "overflow-wrap", "anywhere"},
+		{".row-song > .row", "flex", "1 1 auto"},
+		{".row-song > .row", "min-width", "0"},
+		{".row-song > .row", "flex-wrap", "wrap"},
+		{".row-song .row-meta", "white-space", "normal"},
+	} {
+		if !anyRule(css, w[0], w[1], w[2]) {
+			t.Errorf("%s does not set %s: %s", w[0], w[1], w[2])
+		}
+	}
+	if finger := mediaRulesOf(t, "static/player.css", "(max-width: 640px), (any-pointer: coarse)"); !anyRule(finger, ".row-song", "min-height", "52px") {
+		t.Error("on a phone and under a finger two rows' menu buttons are not 8px apart")
 	}
 }
 

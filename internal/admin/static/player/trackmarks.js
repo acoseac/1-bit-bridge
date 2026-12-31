@@ -159,12 +159,24 @@ export function heartMark() {
 
 /**
  * What a phone and the bridge know a song by (manifest.SongKey): its path
- * without a leading slash, in lower case, however its accents are written.
+ * without a leading slash, in lower case, however its accents are written. Each
+ * letter is lowered by itself, as they do: of a whole string JavaScript lowers a
+ * capital sigma at a word's end to the final one, "ς", which they do not.
  */
-export const songKey = (path) => path.replace(/^\//, "").toLowerCase().normalize("NFC");
+export const songKey = (path) => [...path.replace(/^\//, "")].map((c) => c.toLowerCase()).join("").normalize("NFC");
 
 /** Whether the song or album of that key is a favorite; `was` is what the page's answer said. */
 export const isFavorite = (key, was) => hearts.get(key) ?? !!was;
+
+/**
+ * Keep the hearts of a list that is no track list, the search's songs: cells[i]
+ * holds the title of tracks[i], and its heart.
+ */
+export function bindHearts(list, tracks, cells) {
+  const b = { list, tracks, cells, paths: [], at: -1, state: "", seen: false };
+  bound.push(b);
+  paintHearts(b);
+}
 
 /**
  * The bridge has made the song or album of that key a favorite, or not one any
@@ -185,8 +197,7 @@ function paintHearts(b) {
     const on = t?.path ? hearts.get(songKey(t.path)) : undefined;
     if (on === undefined) return;
     t.favorite = on;
-    rows ||= b.list.querySelectorAll(".track");
-    const cell = rows[i]?.querySelector(".track-name");
+    const cell = b.cells ? b.cells[i] : (rows ||= b.list.querySelectorAll(".track"))[i]?.querySelector(".track-name");
     const mark = cell?.querySelector(".track-heart");
     if (on && !mark) cell?.appendChild(heartMark());
     else if (!on) mark?.remove();

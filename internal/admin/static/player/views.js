@@ -9,7 +9,7 @@ import { duration, totalDuration, qualityLabel, formatChip, plural, playFor, fai
 import { el, clear, link, cover, chip, spinner, emptyState, errorState, chunkAppend, onVisible, indexRail, aboutBlock, detailTabs, crumbs, announce, setDisabled } from "./ui.js";
 import * as audio from "./audio.js";
 import { variantPanel, onVariantChange } from "./variants.js";
-import { bindTrackMarks, heartMark } from "./trackmarks.js";
+import { bindTrackMarks, bindHearts, heartMark } from "./trackmarks.js";
 import { chosenOutput, currentOutput, WORDS } from "./output.js";
 import { openSongMenu, albumButtons, sayQueued, saves } from "./songmenu.js";
 
@@ -849,9 +849,10 @@ export async function renderAlbum(view, ctx) {
   // album's, made once a render (deleteButton), and each paint moves it into
   // its row.
   let del = null;
-  // So are its heart and its "⋯" (B2040), whose menu adds the songs of the
-  // edition shown when it is pressed.
-  const mine = albumButtons(a, albumName, () => shown.rows.map((t) => t.path));
+  // So are its heart and its "Add to playlist…" (B2040), which adds what its
+  // list shows: the edition's songs, or those of the source chosen alone.
+  let listed = [];
+  const mine = albumButtons(a, () => listed.map((t) => t.path));
   const paint = () => {
     const ed = shown;
     live = ed.rows.filter((t) => playFor(t, "browser").playable);
@@ -883,7 +884,7 @@ export async function renderAlbum(view, ctx) {
     clear(partsBox);
     for (const n of [note, over, actions]) if (n) partsBox.appendChild(n);
     clear(tracksBox);
-    tracksBox.appendChild(albumTracksPanel(ed.rows, art, names, ed.discOf));
+    tracksBox.appendChild(albumTracksPanel(ed.rows, art, names, ed.discOf, (rows) => { listed = rows; }));
   };
   const setup = () => {
     shown = (editionShown.key === slot && eds.find((e) => e.folder === editionShown.folder)) || bestFor(eds, output);
@@ -1075,14 +1076,18 @@ function bookletLink(booklet) {
  *
  * Its caller reads the names, once a render (B1023); discOf is each row's disc,
  * and each list it draws holds what its rows send to the bridge's player's bounds.
+ * `showing` is told the rows of each list it draws.
  */
-function albumTracksPanel(tracks, art, names, discOf) {
+function albumTracksPanel(tracks, art, names, discOf, showing) {
   const bound = true;
   const ids = albumSourceIDs(tracks);
   // The split is real whether or not we can name the halves; without names
   // there is nothing useful to label them with, so fall back to the plain list
   // rather than to "Unknown source" twice.
-  if (ids.length < 2 || !names) return trackList(tracks, art, { discOf, bound });
+  if (ids.length < 2 || !names) {
+    showing(tracks);
+    return trackList(tracks, art, { discOf, bound });
+  }
 
   const box = el("div");
   let current = "";
@@ -1095,6 +1100,7 @@ function albumTracksPanel(tracks, art, names, discOf) {
     const shown = current
       ? tracks.filter((t) => (t.sourceId || LOCAL_SOURCE_ID) === current)
       : tracks;
+    showing(shown);
     // The per-track chip earns its cell only in the combined view: inside
     // a filtered one every row has the same answer, which the button
     // above already gives.
@@ -1183,21 +1189,30 @@ function trackList(tracks, albumArt, opts = {}) {
     }
     list.appendChild(trackRow(t, i, tracks, albumArt, rowOpts));
   });
-  // One listener for every row's "⋯": a list can hold tens of thousands (B2040).
-  list.addEventListener("click", (ev) => {
-    const more = ev.target.closest(".track-more");
-    if (!more) return;
-    const t = tracks[[...list.querySelectorAll(".track-more")].indexOf(more)];
-    openSongMenu(more, {
-      track: t, title: t.title || t.path, artist: t.artist, paths: () => [t.path],
-      add: () => addOn({}, [t], albumArt), why: () => noQueue(t),
-    });
-  });
+  songMenus(list, albumArt, (more) => tracks[[...list.querySelectorAll(".track-more")].indexOf(more)]);
   // Every list, not just the album page's: the row that is playing is
   // worth marking wherever a track list is rendered, and binding here is
   // what makes that true without each of the six callers remembering to.
   bindTrackMarks(list, tracks);
   return list;
+}
+
+/** The button of a song's menu (B2040): a character, no icon, and no listener of its own. */
+const moreButton = (t) => el("button", { class: "track-more", text: "⋯",
+  attrs: { type: "button", "aria-label": `More for ${t.title || t.path}`, "aria-haspopup": "dialog" } });
+
+// songMenus opens a list's songs' menus: one listener for every row's "⋯", since
+// a list can hold tens of thousands. songOf is the song a button stands for.
+function songMenus(list, albumArt, songOf) {
+  list.addEventListener("click", (ev) => {
+    const more = ev.target.closest(".track-more");
+    if (!more) return;
+    const t = songOf(more);
+    openSongMenu(more, {
+      track: t, title: t.title || t.path, artist: t.artist, paths: () => [t.path],
+      add: () => addOn({}, [t], albumArt), why: () => noQueue(t),
+    });
+  });
 }
 
 /** Why the output chosen can't take one song into its queue, in the row's own words, or "". */
@@ -1272,9 +1287,7 @@ function trackRow(t, i, all, albumArt, opts = {}) {
   row.appendChild(variantMarks(t));
   row.appendChild(el("span", { class: "track-size", text: bytes(t.sizeBytes) }));
   row.appendChild(el("span", { class: "track-dur", text: duration(t.duration) }));
-  // The song's menu (B2040): a character, no icon, and no listener of its own.
-  row.appendChild(el("button", { class: "track-more", text: "⋯",
-    attrs: { type: "button", "aria-label": `More for ${t.title || t.path}`, "aria-haspopup": "dialog" } }));
+  row.appendChild(moreButton(t));
   return row;
 }
 
@@ -3412,16 +3425,25 @@ export async function renderSearch(view, ctx) {
   if (tracks.length) {
     results.appendChild(el("h3", { class: "section-head", text: "Tracks" }));
     const list = el("div", { class: "rows" });
-    tracks.forEach((t) => {
+    // Each "⋯" and the hit it was made for (B2040): one the catalog has no row
+    // for says nothing of its file, and has none.
+    const songs = new Map();
+    const titles = tracks.map((t) => {
       const label = el("span", { class: "row-title", text: t.title || t.path }, t.favorite ? heartMark() : null);
       const meta = el("span", { class: "row-meta",
         text: [t.artist, t.album].filter(Boolean).join(" \u00b7 ") });
       // A track hit links to its ALBUM: that is where it can be played,
       // and the album view is what gives it context.
-      list.appendChild(t.albumId
+      const row = t.albumId
         ? link(`/album/${t.albumId}`, { class: "row" }, label, meta)
-        : el("div", { class: "row" }, label, meta));
+        : el("div", { class: "row" }, label, meta);
+      const more = t.play && moreButton(t);
+      if (more) songs.set(more, t);
+      list.appendChild(more ? el("div", { class: "row-song" }, row, more) : row);
+      return label;
     });
+    songMenus(list, null, (more) => songs.get(more));
+    bindHearts(list, tracks, titles);
     results.appendChild(list);
   } else if (r.tracksAvailable === false) {
     results.appendChild(el("p", { class: "muted small",

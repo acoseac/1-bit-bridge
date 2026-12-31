@@ -1,6 +1,8 @@
 package admin
 
 import (
+	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -67,9 +69,73 @@ func TestWhatAnAddToAPlaylistSays(t *testing.T) { menuScenario(t, 32) }
 
 // TestAnAlbumsHeartIsItsOwn: the heart in an album's head is the album's, no
 // song's, pressed or not in words too, and keeps the focus through its save;
-// one that fails leaves it as it was. The menu beside it adds the album's
-// songs to a playlist.
-func TestAnAlbumsHeartIsItsOwn(t *testing.T) { menuScenario(t, 9) }
+// one that fails leaves it as it was.
+func TestAnAlbumsHeartIsItsOwn(t *testing.T) { menuScenario(t, 8) }
+
+// TestAnAlbumsButtonOpensItsPlaylistsAtOnce: the button after an album's heart
+// says Add to playlist… and opens the list of playlists in one press, with no
+// Back, since nothing is behind it. On a wide screen the menu stands under the
+// button, not over the ones before it, however many the playlists: it is as high
+// as the room there, 240px at the least, and scrolls. It stays inside the window;
+// and Escape gives the focus back to the button.
+func TestAnAlbumsButtonOpensItsPlaylistsAtOnce(t *testing.T) {
+	css := touchRulesOf(cssCommentRe.ReplaceAllString(readFile(t, "static/player.css"), ""))
+	for prop, value := range map[string]string{"max-height": "var(--menu-h, 100vh)", "overflow-y": "auto"} {
+		if !anyRule(css, ".song-menu-box", prop, value) {
+			t.Errorf(".song-menu-box does not set %s: %s", prop, value)
+		}
+	}
+	menuScenario(t, 11)
+}
+
+// TestASongsKeyIsTheBridgesOnThePageToo: the page marks songs by the key a
+// phone and the bridge know them by. It is held to the table that
+// manifest.TestSongKeyIsWhatAPhoneKnowsASongBy reads.
+func TestASongsKeyIsTheBridgesOnThePageToo(t *testing.T) {
+	table, err := filepath.Abs("../manifest/testdata/song-key-cases.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []any
+	if err := json.Unmarshal([]byte(readFile(t, table)), &cases); err != nil {
+		t.Fatal(err)
+	}
+	if len(cases) < 13 {
+		t.Fatalf("the table has %d cases, want 13 at the least", len(cases))
+	}
+	listScenario(t, len(cases), "", "", "", table)
+}
+
+// TestAHeartIsOnEverySpellingOfItsSong: two rows of one song, in capitals and in
+// small letters, one of its words ending in a sigma: a heart given or taken on
+// either is on both, and never on a song whose letters are others.
+func TestAHeartIsOnEverySpellingOfItsSong(t *testing.T) { menuScenario(t, 4) }
+
+// TestASongTheSearchFindsHasTheSameMenu: a song of a search has the button of a
+// list's row, beside the link to its album and never inside it, and every entry
+// of its menu is for that song, also after one the catalog has no row for, which
+// has no menu and is drawn as before. A heart set there is on its row at once.
+func TestASongTheSearchFindsHasTheSameMenu(t *testing.T) {
+	for _, output := range []string{"ThisBrowser", "TheBridge"} {
+		t.Run(output, func(t *testing.T) { menuScenario(t, 12) })
+	}
+}
+
+// TestAnAnswerClosesOnlyTheMenuItWasPressedIn: a menu left with Escape while its
+// request is out, another song's opened and an entry pressed there: whichever
+// answer comes first, each closes its own menu and no other, and so does one to
+// a press outside any menu.
+func TestAnAnswerClosesOnlyTheMenuItWasPressedIn(t *testing.T) { menuScenario(t, 6) }
+
+// TestWhatComesUnderAnOpenMenuIsSaidAsItCloses: the page under a menu is inert,
+// so what comes meanwhile is said once it closes, for six seconds from then; of
+// several an error before a success, until it is dismissed, else the latest.
+func TestWhatComesUnderAnOpenMenuIsSaidAsItCloses(t *testing.T) { menuScenario(t, 11) }
+
+// TestANameRefusedOnceItsMenuIsClosedIsSaidOnTheLine: the words that stand beside
+// the name's field while its menu is open are said on the line once it is
+// closed, and another song's menu stays as it is.
+func TestANameRefusedOnceItsMenuIsClosedIsSaidOnTheLine(t *testing.T) { menuScenario(t, 6) }
 
 // TestAHeartTakenAwayLeavesItsSongOnTheFavorites: on the Favorites page the
 // song stays where it is, without its heart, so that a second press undoes a
@@ -80,6 +146,11 @@ func TestAHeartTakenAwayLeavesItsSongOnTheFavorites(t *testing.T) { menuScenario
 // one that shows, in the order it shows them; and a heart pressed after a pick
 // and a pick back is on the list on the screen.
 func TestWhatIsAddedIsTheEditionShown(t *testing.T) { menuScenario(t, 3) }
+
+// TestWhatIsAddedIsTheSourceShown: an album whose songs are on two sources adds
+// the ones its list shows, one source's or all; its Play and Add to queue take
+// it whole, whatever the list shows.
+func TestWhatIsAddedIsTheSourceShown(t *testing.T) { menuScenario(t, 5) }
 
 // TestAnAddToAQueueSaysWhatWentIn: a song's, an album's, a playlist's and a
 // mix's add say how many songs went in: this browser's at once, the bridge's
@@ -101,6 +172,27 @@ func TestASongGoesToTheQueueTheMenuNamed(t *testing.T) { menuScenario(t, 3) }
 // window at the least, also once a page of it is taller or the window smaller.
 // (A phone's stylesheet puts it along the bottom edge.)
 func TestTheMenuStandsBesideItsButtonInsideTheWindow(t *testing.T) { menuScenario(t, 6) }
+
+// TestAMenuLeftOpenKeepsItsButtonsPlace: a redraw of the page takes the button of
+// an open menu away; the menu stands where the button was, and a taller page of
+// it, or a smaller window, still moves it inside the window.
+func TestAMenuLeftOpenKeepsItsButtonsPlace(t *testing.T) { menuScenario(t, 3) }
+
+// TestCreateStaysWholeBesideItsField holds at the source that the button of the
+// New playlist form keeps its width and its one line, "Create" breaking in no
+// two, and that the field beside it is what gives way.
+func TestCreateStaysWholeBesideItsField(t *testing.T) {
+	css := touchRulesOf(cssCommentRe.ReplaceAllString(readFile(t, "static/player.css"), ""))
+	for _, w := range [][3]string{
+		{".song-menu-form .btn", "flex", "none"},
+		{".song-menu-form .btn", "white-space", "nowrap"},
+		{".song-menu-form .song-menu-field", "min-width", "0"},
+	} {
+		if !anyRule(css, w[0], w[1], w[2]) {
+			t.Errorf("%s does not set %s: %s", w[0], w[1], w[2])
+		}
+	}
+}
 
 // TestTheMenuAndItsMessageStandStill holds at the source that neither the menu
 // nor the line that says what it did moves as it comes or goes, whatever the
@@ -126,13 +218,14 @@ func TestTheMenuAndItsMessageStandStill(t *testing.T) {
 
 // TestADemoBridgesMenuSavesNothing: a demo bridge keeps no playlist and no
 // favorite of a visitor's, so a song's menu offers its queue and its download
-// alone, and an album's head has neither a heart nor a menu.
+// alone, and an album's head has neither a heart nor a button for playlists.
 func TestADemoBridgesMenuSavesNothing(t *testing.T) { menuScenario(t, 2) }
 
 // TestTheMenusPlaylistsAreFoundByName: more than ten playlists have a field
 // that finds them by a part of their name, whatever its case and its accents;
-// and names that can't be read leave "New playlist…".
-func TestTheMenusPlaylistsAreFoundByName(t *testing.T) { menuScenario(t, 10) }
+// none at all leaves no line over nothing; and names that can't be read leave
+// "New playlist…".
+func TestTheMenusPlaylistsAreFoundByName(t *testing.T) { menuScenario(t, 11) }
 
 // TestTheMessageStandsForSixSecondsAnErrorUntilDismissed: one line, a status
 // that stands before its first words: six seconds for what was done, until it

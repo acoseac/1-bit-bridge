@@ -551,6 +551,15 @@ body.has-player-bar { --az-foot: var(--player-bottom-inset); }
  * slack puts the meta exactly where space-between already had it. */
 .row-title { font-size: 0.92rem; flex: 1 1 auto; min-width: 0; }
 .row-meta { font-size: 0.8rem; color: var(--fg-muted); white-space: nowrap; }
+/* A song the search found (B2040): the link to its album, and its menu's button
+ * beside it, whose margins take the 10px at the row's end. The link gives way
+ * and wraps, so that the button is always there and no row runs the page
+ * sideways. */
+.row-song { display: flex; padding-right: 10px; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.rows:not(table) > .row-song:last-child { border-bottom: 0; }
+.row-song > .row { flex: 1 1 auto; min-width: 0; flex-wrap: wrap; align-content: center; row-gap: 2px; border-bottom: 0; }
+.row-song .row-meta { white-space: normal; }
+@media (max-width: 640px), (any-pointer: coarse) { .row-song { min-height: 52px; } }
 
 /* ---- Detail ---- */
 
@@ -1525,8 +1534,8 @@ body.has-player-bar { --az-foot: var(--player-bottom-inset); }
 /* ---- The songs' menu, and the line that says what it did (B2040) --------
  *
  * One <dialog> for the page (songmenu.js), which the browser draws over all:
- * beside its button on a wide screen, where songmenu.js puts it, inside the
- * window, and along the bottom edge on a phone. The dialog is a place alone
+ * at its button on a wide screen, where and as high as songmenu.js says, inside
+ * the window, and along the bottom edge on a phone. The dialog is a place alone
  * and the box in it all that is drawn, so a press on the dialog itself is one
  * beside the menu. */
 .song-menu {
@@ -1535,7 +1544,7 @@ body.has-player-bar { --az-foot: var(--player-bottom-inset); }
 }
 .song-menu::backdrop { background: none; backdrop-filter: none; }
 .song-menu-box {
-  max-height: calc(100vh - 16px); max-height: calc(100dvh - 16px); overflow-y: auto; overscroll-behavior: contain;
+  max-height: var(--menu-h, 100vh); overflow-y: auto; overscroll-behavior: contain;
   padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius);
   background: var(--bg-panel); box-shadow: var(--elev-2), var(--elev-3); overflow-wrap: anywhere;
 }
@@ -1549,7 +1558,10 @@ body.has-player-bar { --az-foot: var(--player-bottom-inset); }
 .song-menu-item:disabled { opacity: .5; cursor: default; }
 .song-menu-names { margin-top: var(--space-2); padding-top: var(--space-2); border-top: 1px solid var(--border); }
 .song-menu-count { color: var(--fg-muted); font-size: var(--text-sm); }
+/* The name's field gives way, never the word beside it. */
 .song-menu-form { display: flex; gap: var(--space-2); margin: var(--space-2) 0; }
+.song-menu-form .song-menu-field { min-width: 0; }
+.song-menu-form .btn { flex: none; white-space: nowrap; }
 /* An album's heart, inked once the album is a favorite. */
 .btn-heart[aria-pressed="true"] { color: var(--accent); }
 
@@ -1748,8 +1760,9 @@ body:has(#player-view[data-view="now"]) .player-say { top: calc(var(--now-top) +
     /* Back to row flow: this layout WANTS the wrap, and drives it with
      * the `grid-column: 2 / -1` spans below. Leaving the desktop rule's
      * column flow in place would place those items along a single row
-     * instead. */
-    grid-auto-flow: row;
+     * instead. Dense, so that the file's size, which comes after the variant
+     * marks in the row, goes back up beside its format (B2040). */
+    grid-auto-flow: row dense;
     row-gap: 2px;
   }
   /* The first line, each cell named to its place (B2040): left to the flow,
@@ -1760,9 +1773,9 @@ body:has(#player-view[data-view="now"]) .player-say { top: calc(var(--now-top) +
   .track-dur { grid-area: 1 / 3; }
   .track-more { grid-area: 1 / 4; }
   .track-title { overflow-wrap: anywhere; }
-  .track-meta, .track-variants, .track-size, .track-src {
-    grid-column: 2 / -1;
-  }
+  .track-variants, .track-src { grid-column: 2 / -1; }
+  .track-meta { grid-column: 2; }
+  .track-size { grid-column: 3 / -1; }
   .track-meta, .track-size { display: inline; }
   /* A row's reason takes a line of its own under the title, its chip
    * wrapping (B1021): nowrap beside the title, a DSD row's chip squeezed the

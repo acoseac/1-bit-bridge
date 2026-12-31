@@ -7850,14 +7850,14 @@ S.TestTheAlbumsHeadIsItsOwnAndAPickMovesItsDeleteIntoItsRow = async () => {
   const first = row();
   const del = deleteOf(view);
   const mine = first?.children.slice(3) || [];
-  check("Play first, the primary, then Shuffle, Add to queue, the album's heart, its menu's button and its Delete, in one row",
-    JSON.stringify(labels(first)) === JSON.stringify(["Play", "Shuffle", "Add to queue", "♡", "⋯", "Delete…"]) && first?.children[0].classList.contains("btn-primary") && !!del && first.contains(del),
+  check("Play first, the primary, then Shuffle, Add to queue, the album's heart, its Add to playlist… and its Delete, in one row",
+    JSON.stringify(labels(first)) === JSON.stringify(["Play", "Shuffle", "Add to queue", "♡", "Add to playlist…", "Delete…"]) && first?.children[0].classList.contains("btn-primary") && !!del && first.contains(del),
     labels(first));
   e.options[0]?.click();
   const next = row();
   const p = albumParts(view);
-  check("a pick builds the edition's row anew and moves the album's one heart, menu's button and Delete into it",
-    !!next && next !== first && JSON.stringify(labels(next)) === JSON.stringify(["Play", "Shuffle", "Add to queue", "♡", "⋯", "Delete…"]) && deletes(view).length === 1 &&
+  check("a pick builds the edition's row anew and moves the album's one heart, Add to playlist… and Delete into it",
+    !!next && next !== first && JSON.stringify(labels(next)) === JSON.stringify(["Play", "Shuffle", "Add to queue", "♡", "Add to playlist…", "Delete…"]) && deletes(view).length === 1 &&
     deleteOf(view) === del && mine.length === 3 && next.children.slice(3).every((b, i) => b === mine[i]), [labels(next), deletes(view).length]);
   check("the edition's Play, Shuffle and Add to queue and their reason change together, each naming the count line, the line and the row in their box",
     [p.play, p.shuffle, p.add].every((b) => b?.disabled === true && b.getAttribute("aria-describedby") === "album-why") && p.line?.getAttribute("id") === "album-why" &&

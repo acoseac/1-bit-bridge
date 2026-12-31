@@ -695,8 +695,8 @@ func TestAPickRepaintsThePageInPlace(t *testing.T) { barScenario(t, 6) }
 // album head: a class of its own beside the shared .detail, its stat line,
 // editions and controls each a box of its own, its editions one enclosure of
 // separate buttons with the group's word outside it, Play first and primary;
-// a pick builds the edition's row anew with the album's one heart, its menu's
-// button (B2040) and its one Delete moved into it, its Play, Shuffle and Add
+// a pick builds the edition's row anew with the album's one heart, its Add to
+// playlist… (B2040) and its one Delete moved into it, its Play, Shuffle and Add
 // to queue disabled together, each naming the count line beside them; and an
 // album of one edition draws no picker.
 func TestTheAlbumsHeadIsItsOwnAndAPickMovesItsDeleteIntoItsRow(t *testing.T) { barScenario(t, 7) }
