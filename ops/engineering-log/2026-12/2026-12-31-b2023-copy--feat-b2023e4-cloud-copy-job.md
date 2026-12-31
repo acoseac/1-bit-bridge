@@ -49,7 +49,8 @@ be called back from here. And somebody reads "Copied", and deletes the only good
   folders all writes of a plan took 7.2 and 8.0 seconds with `NORMAL`, and 25.4 and 25.6 with `FULL` (two runs, a
   throwaway test, ext4 on an SSD). A disk with a slower sync pays more for each of those 20,000. So the parts of a plan
   keep `NORMAL`, and the copy's writes and a plan's last word have a connection of their own with `FULL`. One write of the
-  copy, for a hundred files, took 1.3 to 2.0 ms there, the longest 19 ms.
+  copy, for a hundred files, took 1.3 to 2.0 ms there, the longest 19 ms. The folder needs no sync of its own: with the
+  first commit of such a connection SQLite syncs it too, as a trace of the system calls showed, also after a restart.
 - **Waits of the copy's own.** What a plan and a copy both ask of a disk and of the library has one owner now (`task`).
   Only what comes after an answer that is none differs: a plan gives up after eight, since somebody looks on, and a copy
   waits for a day.
