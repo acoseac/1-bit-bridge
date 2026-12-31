@@ -30,6 +30,7 @@ Cross-platform Go companion server for the [1-bit](https://apps.apple.com/us/app
 | Auth, pairing, sessions and login tickets, TLS and the pin, what logs and error bodies may say | `auth-tls.md` |
 | The admin console, the web player, uploads and the trash | `admin-console.md` |
 | Direct media delivery (B1004): the `directMedia` and `mirror` settings (environment-only, failing closed), the tenant's state directory and its trust, the marker, the policy and the library hold (`libraryhold.json`) read into one snapshot (`internal/directmedia`, the pinned `Facts`), the signer's Unix-socket transport and its fake (`directmediatest`), serve's start of the reader and the doctors' `direct-media` line; the byte routes' classifier, counters and metrics socket, and the library hold's refusal and cut (PR 3b) | `direct-media.md` |
+| A bridge's sign-in to 1-bit Cloud (B2023): `internal/cloudcopy`, its file with the two secrets, the order of its writes and requests that lets a sign-out be trusted, the client of the account service, the console's three routes and serve's start of it | `cloudcopy.md` |
 | Test discipline, CI, SonarCloud and Docker (loads with every test file) | `build-ci-tests.md` |
 
 ## Build
@@ -86,6 +87,7 @@ Cross-platform Go companion server for the [1-bit](https://apps.apple.com/us/app
 | `internal/tonebounds` | The test tone's bounds (B601), the standard library alone and outside `internal/player`, so the console checks them importing no player package: 1 kHz, -90 to -30 dBFS (`Check`, NaN and the infinities refused), 1 to 30 seconds (`CheckSeconds`) |
 | `internal/mdns` | Bonjour `_onebit-bridge._tcp` advertisement |
 | `internal/directmedia` | Direct media delivery's bridge half (B1004, off by default): the state the control plane writes into a directory of its own (the migration marker, the policy, the library hold), judged for trust on its descriptors, decoded with every member required and published as one immutable snapshot a 2 s watcher refreshes (`Facts`, the library hold's writer rule `Hold.AdmitsAt`); and the signer's transport, HTTP/1.1 on its Unix socket, the peer's UID checked first (`Signer`, `PeerUID`); since PR 3b, the one classifier of the four byte routes (`Classify`), the facts learned from the signer (`Learned`, which PR 3c records), the counters and their root-only metrics socket, and the guard that holds an eligible body to the library hold write by write, its write deadline renewed at each confirming poll (`Guard`). `POST /v1/media-url` is PR 3c's |
+| `internal/cloudcopy` | A bridge's one sign-in to 1-bit Cloud (B2023, `cloudCopy.enabled`, off by default): a grant asked of the account service, the code its owner approves in the app, the upload token fetched and acknowledged, and the permission ended at sign-out; the state and its two secrets in `cloud-copy.json`, on the disk before each next step. Nothing is copied yet |
 | `internal/version` | `ServerVersion` + `ProtocolVersion` constants (source of truth for `PROTOCOL.md`) |
 
 ## iOS companion (coupled repo)

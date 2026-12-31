@@ -13,6 +13,12 @@ restore keeps the ones that stand there, also when the snapshot came from
 another installation. `bridge token list` shows them, and `bridge token revoke`
 takes one away.
 
+It leaves out the bridge's sign-in to 1-bit Cloud (`cloud-copy.json`) for the
+same reason: restored, one that you ended in the meantime would come back. On a
+new machine you sign in again, and a restore keeps the sign-in that stands
+there. Sign out on the old machine before you give it up, since only its file
+can end that permission; otherwise remove the bridge in your account.
+
 ## Verified snapshots
 
 Each snapshot is checked as it is taken. The snapshot records every file's
@@ -344,9 +350,9 @@ and the player's identity and floor (below). The console account is written
 signed out, ending every console session, and `player-dsd.json` without what
 the snapshot's box observed (as the snapshot holds it, where it does not
 decode). A file the snapshot does not hold leaves its target as it is, but
-for the floor (below); `upload-tokens.json` is in no snapshot, so it always
-stays as it is. Restore also writes or removes files no snapshot
-holds, among them: the install marker (next);
+for the floor (below); `upload-tokens.json` and `cloud-copy.json` are in no
+snapshot, so they always stay as they are. Restore also writes or removes
+files no snapshot holds, among them: the install marker (next);
 `player-initialized`, beside a restored floor and to complete a discard seal
 the box left incomplete, whether or not the snapshot holds an identity; and
 `player-queue.json`, removed for a restored identity not the box's (below).

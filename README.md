@@ -176,6 +176,24 @@ The file holds one whole number and nothing else, for example `500000000000` for
 - **Without a number, uploads wait.** While the file is missing or holds anything else, or a library folder cannot be read, the page says "The library can't take more files just now. Try again shortly." and the bridge's log says why.
 - **Going back to an older version** is as for `upload.stagingDir` above.
 
+## Signing in to 1-bit Cloud
+
+A bridge at home can sign in to your account at 1-bit Cloud, so that a later version can copy your music to your library there. **Nothing is copied yet.** This version signs in and out, and its console has no page for that so far, only the requests such a page will make. It is off until you turn it on in `bridge.yaml`, or with the `BRIDGE_CLOUD_COPY_ENABLED` variable (`true`), and restart the bridge:
+
+```yaml
+cloudCopy:
+  enabled: true
+```
+
+- **It asks nobody before you do.** With the switch on, the bridge sends nothing to 1-bit Cloud (`https://cloud.1-bit.app`) until somebody starts a sign-in in its console. A restart goes on with what was started, and starts nothing of its own.
+- **Signing in:** the bridge tells the service its library's name and gets a short code. You approve the code in the 1-bit app, signed in to your account. The bridge then holds a permission that can only add music to that one library.
+- **Signing out ends that permission** in your account. While the service cannot be reached, the permission still exists there: the bridge says so, and tries again until the service confirms that it is over. You can have the bridge forget the sign-in instead. Then remove the bridge in your account yourself.
+- **Sign out before you turn the switch off**, or go back to an older version. The bridge then asks the service nothing, so a permission you leave behind stays in your account.
+- **The permission is kept in `cloud-copy.json`** in the data directory, for the bridge's own user alone. It is the only copy of what can end the permission from here, so don't delete it while the bridge is signed in. No backup holds it: restoring one neither brings an old sign-in back nor changes the one that stands.
+- **On Windows the file is less sure to survive a power cut:** the bridge can make sure there that the file has reached the disk, but not the folder that names it, so an older sign-in can come back. Look at it after a power cut, and sign out again if it is one you had ended.
+- **Not on the home-network address.** The console asks for no password on `adminLANAddress`, so it refuses all of this there. Open it on the bridge's own computer.
+- **Going back to an older version** is otherwise as for `upload.stagingDir` above.
+
 ## Upgrading a bridge whose TLS pair a variable chose
 
 If `BRIDGE_TLS_CERT_PATH` or `BRIDGE_TLS_KEY_PATH` chose the pair your bridge serves now, write both paths into `bridge.yaml` before you upgrade, or the new release refuses to start rather than serve another pair:

@@ -450,6 +450,22 @@ libraryName: "My Music Library"
 #   stagingDir: "/srv/bridge-uploads"
 #   libraryLimitFile: "/srv/bridge/library-limit"
 
+# cloudCopy: for a bridge at home whose owner has a library in 1-bit Cloud. With
+#   enabled on, the console can sign this bridge in there: it asks
+#   https://cloud.1-bit.app for a code, which the owner approves in the 1-bit
+#   app, and then holds a permission that can only add music to that library.
+#   Nothing is copied yet: this version signs in and out, and does no more. It
+#   asks the service nothing before somebody starts a sign-in in the console,
+#   and a demo bridge never does. The permission is kept in cloud-copy.json in
+#   dataDir, which no backup holds. Sign out before turning this off: off, the
+#   bridge asks the service nothing, and the permission stays in the account.
+#   Off by default. Read at start-up: a change takes a restart. A release from
+#   before this key refuses a file that writes it: delete the key before rolling
+#   back to one. BRIDGE_CLOUD_COPY_ENABLED sets it too, and costs no rollback.
+#   README, "Signing in to 1-bit Cloud", has the rest.
+# cloudCopy:
+#   enabled: true
+
 # demo: read-only public demo posture (the bridge.1-bit.app fixture the
 #   iOS app's "Add demo bridge" action points at). When enabled, playlist
 #   backup, favorites and playback-history uploads are DISABLED (their
