@@ -59,6 +59,8 @@ var (
 	errNotProved = errors.New("the storage has not confirmed it yet")
 	// errTooMuch is ErrBacklogFull for one file of a commit that has begun.
 	errTooMuch = errors.New("too much of what came before still waits for the storage to confirm it; commit again later")
+	// errAfterThat stops a commit behind a file that landed and has no receipt.
+	errAfterThat = errors.New("a file before it came into the library, and the bridge's own database took no receipt of it; commit again")
 )
 
 // WaitingReceipts is what the library index knows of the receipts that wait for the
@@ -79,11 +81,11 @@ type proving struct {
 
 	starting *keyedLocks // held while ready brings back what the last start left in a library folder
 
-	waits   sync.Mutex        // held over a question about the backlog and what follows from it, and over the rest here
-	root    string            // the library folder ready has had wait for the document
-	whole   map[string]bool   // the folders it has gone through, and whether all that lay there could be read
-	placing map[string]int64  // the bytes of each file on its way to its place, by its session's and its own id
-	claims  map[string]string // who has claimed a place in the library, by those ids, and by its path
+	waits   sync.Mutex         // held over a question about the backlog and what follows from it, and over the rest here
+	root    string             // the library folder ready has had wait for the document
+	whole   map[string]bool    // the folders it has gone through, and whether all that lay there could be read
+	placing map[string]entered // each file on its way to its place, or there without its receipt, by its session's and its own id
+	claims  map[string]string  // who has claimed a place in the library, by those ids, and by its path
 
 	unasked atomic.Bool // it was said that receipts wait here for a document nobody reads
 
@@ -99,6 +101,12 @@ type proving struct {
 	last   time.Time               // when the last document was listed that counted
 	idle   int                     // how many of them in a row, since begun, stored no file of the list
 	gone   map[listPlace]time.Time // since when a receipt that waits has no file, by its place
+}
+
+// entered is a file's place in the backlog of its library folder.
+type entered struct {
+	root  string
+	bytes int64
 }
 
 // listPart is what a list names of the row of what waits: what comes after from, up to to.
@@ -304,13 +312,16 @@ func (p *proving) claimed(dest, who string) {
 }
 
 // unclaimed forgets the claim of who, or those of a whole session where who is its id
-// and a slash.
+// and a slash, and their places in the backlog with them.
 func (p *proving) unclaimed(who string) {
 	p.waits.Lock()
 	defer p.waits.Unlock()
-	maps.DeleteFunc(p.claims, func(_, by string) bool {
-		return by == who || strings.HasSuffix(who, "/") && strings.HasPrefix(by, who)
-	})
+	maps.DeleteFunc(p.claims, func(_, by string) bool { return isOne(by, who) })
+	maps.DeleteFunc(p.placing, func(by string, _ entered) bool { return isOne(by, who) })
+}
+
+func isOne(by, who string) bool {
+	return by == who || strings.HasSuffix(who, "/") && strings.HasPrefix(by, who)
 }
 
 // claimant is who has claimed a path, empty where nobody has.
@@ -341,15 +352,18 @@ func (m *Manager) doubts(ctx context.Context, root, dest string) bool {
 }
 
 // backlog is how many bytes wait for the storage's word: those of the receipts that do,
-// and of the files on their way there. No total is kept, so nothing that writes a
-// receipt has to count, and nothing is counted twice for good. The caller holds waits.
+// of the files on their way there, and of those that landed without a receipt. No total
+// is kept, so nothing that writes a receipt has to count, and nothing is counted twice
+// for good. The caller holds waits.
 func (m *Manager) backlog(ctx context.Context, root string) (int64, error) {
 	sum, _, err := m.proof.waiting.UnprovenUploads(ctx, root)
 	if err != nil {
 		return 0, fmt.Errorf("%w: %w", errIndex, err)
 	}
-	for _, n := range m.proof.placing {
-		sum = addCapped(sum, n)
+	for _, f := range m.proof.placing {
+		if f.root == root {
+			sum = addCapped(sum, f.bytes)
+		}
 	}
 	return sum, nil
 }
@@ -370,29 +384,46 @@ func (m *Manager) roomInBacklog(ctx context.Context, root string) error {
 }
 
 // enter counts a file of n bytes that is about to be placed, by who, its session's and
-// its own id, until it is let go, or answers errTooMuch at the limit. The question and
-// the entry are one step, so that commits beside each other pass the limit by one file
-// between them.
-func (m *Manager) enter(ctx context.Context, root, who string, n int64) (leave func(), err error) {
+// its own id, until it leaves, or answers errTooMuch at the limit, and with last set
+// errAfterThat before it. The question and the entry are one step, so that commits beside
+// each other pass the limit by one file between them.
+func (m *Manager) enter(ctx context.Context, root, who string, n int64, last bool) error {
 	if !m.proves(root) {
-		return func() {}, nil
+		return nil
 	}
 	p := &m.proof
 	p.waits.Lock()
 	defer p.waits.Unlock()
+	delete(p.placing, who) // which is not there, or it would not be placed
 	sum, err := m.backlog(ctx, root)
 	if err == nil && sum >= p.limit {
 		err = errTooMuch
+	} else if err == nil && last {
+		err = errAfterThat
 	}
-	if err != nil {
-		return nil, err
+	if err == nil {
+		p.placing[who] = entered{root, n}
 	}
-	p.placing[who] = n
-	return func() {
-		p.waits.Lock()
-		defer p.waits.Unlock()
-		delete(p.placing, who)
-	}, nil
+	return err
+}
+
+// entered is whether a file of who's, as in unclaimed, has a place in the backlog.
+func (p *proving) entered(who string) bool {
+	p.waits.Lock()
+	defer p.waits.Unlock()
+	for by := range p.placing {
+		if isOne(by, who) {
+			return true
+		}
+	}
+	return false
+}
+
+// leaves gives up a file's place in the backlog.
+func (p *proving) leaves(who string) {
+	p.waits.Lock()
+	defer p.waits.Unlock()
+	delete(p.placing, who)
 }
 
 // Backlog is how many bytes of what was received wait for the storage's word, and nil
@@ -800,7 +831,8 @@ func (m *Manager) dropGone(ctx context.Context, rec manifest.UploadReceipt) bool
 
 // lookThere is syncThere for a file the proof document alone can have called stored: it
 // answers nil while the receipt's file is at its path, and syncs nothing, since on a
-// mount that says nothing. With read set its bytes are compared.
+// mount that says nothing. With read set its bytes are compared. That it is there no more
+// (errPartChanged) is said only of a library that is there.
 func (m *Manager) lookThere(ctx context.Context, rec manifest.UploadReceipt, read bool) error {
 	if read {
 		f, _, err := fsutil.OpenAsFile(fileOf(rec))
@@ -814,7 +846,7 @@ func (m *Manager) lookThere(ctx context.Context, rec manifest.UploadReceipt, rea
 	}
 	there, err := isThere(rec)
 	if err == nil && !there {
-		err = errPartChanged
+		err = cmp.Or(m.stands(rec.Root, rec.Path), errPartChanged)
 	}
 	return err
 }

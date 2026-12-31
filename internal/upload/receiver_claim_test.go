@@ -1,12 +1,15 @@
 package upload
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -20,6 +23,8 @@ const (
 	emptyThere  = ": an empty file is there, and it is not known to be this upload's"
 	claimedElse = ": another upload has begun to bring a file to this path"
 	goneWaits   = ": the file that came to this path is gone, and the storage has not confirmed it yet"
+	noReceipt   = ": the bridge's own database could not be asked or written; commit again"
+	afterThat   = ": a file before it came into the library, and the bridge's own database took no receipt of it; commit again"
 )
 
 // claims is what the sessions of the bridge have claimed: each record as it is
@@ -513,6 +518,256 @@ func TestTwoCommitsPassTheLimitByOneFileBetweenThem(t *testing.T) {
 	}
 	wantLines(t, "the first commit", lines(c.res.Files), waitingLines(f))
 	b.wantBacklog(t, "after it", 3000)
+}
+
+// failed is the line of each of files that a commit did not bring in, for why.
+func failed(why string, files ...upFile) (out []string) {
+	for _, f := range files {
+		out = append(out, "failed "+f.path+why)
+	}
+	return out
+}
+
+// writesNothing has the database refuse every new receipt until again is called, as one
+// on a full disk does, which can still be read.
+func (b *mountedBridge) writesNothing() (again func()) {
+	why := errors.New("database or disk is full")
+	b.keeps.refuse.Store(&why)
+	return func() { b.keeps.refuse.Store(nil) }
+}
+
+// wantMusic holds the library to files and nothing else.
+func (b *mountedBridge) wantMusic(t *testing.T, when string, files ...upFile) {
+	t.Helper()
+	var want []string
+	for _, f := range files {
+		want = append(want, f.path)
+	}
+	wantLines(t, "the library "+when, b.music(t), want)
+}
+
+// TestAFileWithoutItsReceiptKeepsItsPlaceInTheBacklog: a database that is read and not
+// written leaves a file in the library that no sum of receipts counts. So the file counts
+// by itself for as long, in its own commit, which brings no other one in, and in every
+// other session's. The next commit gives it the receipt once that can be written, at the
+// limit too, since it brings nothing new. In the end all is stored, and nothing was sent
+// twice.
+func TestAFileWithoutItsReceiptKeepsItsPlaceInTheBacklog(t *testing.T) {
+	b := newMountedBridge(t)
+	b.limit = 1000 // so that there is room for one file more
+	b.again()
+	f, g, h, i := upFile{"1.flac", pattern(1, 3000)}, upFile{"2.flac", pattern(2, 3000)}, upFile{"3.flac", pattern(3, 3000)}, upFile{"4.flac", pattern(4, 3000)}
+	first, second := b.send(t, sender, f, g, h), b.send(t, sender, i)
+	tooMuch, full := ": "+errBacklogStop, []string{"error: " + ErrBacklogFull.Error()}
+	b.wantBacklog(t, "at first", 0)
+
+	again := b.writesNothing()
+	for _, when := range []string{"while the database writes nothing", "asked again"} {
+		wantLines(t, "the first commit "+when, b.commit(t, first.ID), append(failed(noReceipt, f), failed(tooMuch, g, h)...))
+		wantLines(t, "the second session's commit "+when, b.commit(t, second.ID), full)
+		if err := b.create(); !errors.Is(err, ErrBacklogFull) {
+			t.Errorf("a new session %s answers %v, want %v", when, err, ErrBacklogFull)
+		}
+		b.wantBacklog(t, when, 3000)
+		b.wantMusic(t, when, f)
+	}
+	again()
+	wantLines(t, "the commit once the database writes again", b.commit(t, first.ID), append(waitingLines(f), failed(tooMuch, g, h)...))
+	b.wantWaiting(t, f)
+	b.wantBacklog(t, "with its receipt", 3000)
+	wantLines(t, "the second session's commit then", b.commit(t, second.ID), full)
+
+	b.confirm(t, f)
+	wantLines(t, "the commit once the first file is stored", b.commit(t, first.ID), append([]string{stored(f), waits(g)}, failed(tooMuch, h)...))
+	b.confirm(t, g)
+	wantLines(t, "the commit once the second one is", b.commit(t, first.ID), []string{stored(f), stored(g), waits(h)})
+	b.confirm(t, h)
+	wantLines(t, "the second session's commit at last", b.commit(t, second.ID), waitingLines(i))
+	b.confirm(t, i)
+	wantLines(t, "a check of all", b.check(t, f, g, h, i), []string{stored(f), stored(g), stored(h), stored(i)})
+	b.wantBacklog(t, "in the end", 0)
+}
+
+// TestACommitGoesNoFurtherThanAFileWithoutItsReceipt: that holds with room for all of it
+// too. A commit brings one such file in at most, and what it did not come to is told so.
+// One before it in the session is no worse off, and the commit that writes the receipts
+// brings all in.
+func TestACommitGoesNoFurtherThanAFileWithoutItsReceipt(t *testing.T) {
+	b := newMountedBridge(t)
+	f, g, h, i := upFile{"1.flac", pattern(1, 3000)}, upFile{"2.flac", pattern(2, 3000)}, upFile{"3.flac", pattern(3, 3000)}, upFile{"4.flac", pattern(4, 3000)}
+	first, second := b.declare(t, sender, f, g, h), b.send(t, sender, i)
+	b.sendRest(t, sender, first.ID, g, h)
+	b.wantBacklog(t, "at first", 0)
+
+	again := b.writesNothing()
+	wantLines(t, "the commit while one file is not whole", b.commit(t, first.ID), slices.Concat(failed(": incomplete", f), failed(noReceipt, g), failed(afterThat, h)))
+	b.sendRest(t, sender, first.ID, f)
+	b.wantMusic(t, "after the first session's commit", g)
+	b.wantBacklog(t, "after it", 3000)
+	wantLines(t, "the commit once it is", b.commit(t, first.ID), slices.Concat(failed(noReceipt, f, g), failed(afterThat, h)))
+	b.wantMusic(t, "after the next one", f, g)
+	wantLines(t, "the second session's commit", b.commit(t, second.ID), failed(noReceipt, i))
+	b.wantMusic(t, "after the second session's", f, g, i)
+	b.wantBacklog(t, "with them all", 9000)
+	again()
+	wantLines(t, "the commit once the database writes again", b.commit(t, first.ID), waitingLines(f, g, h))
+	wantLines(t, "the second session's then", b.commit(t, second.ID), waitingLines(i))
+	b.wantBacklog(t, "with all receipts", 12000)
+}
+
+// asking holds whoever asks the database about the file at path until free is closed.
+type asking struct {
+	*keeper
+	path       string
+	held, free chan struct{}
+	once       sync.Once
+}
+
+func (a *asking) UploadReceipts(ctx context.Context, root string, paths []string) (map[string]manifest.UploadReceipt, error) {
+	if slices.Contains(paths, a.path) {
+		a.once.Do(func() { close(a.held); <-a.free })
+	}
+	return a.keeper.UploadReceipts(ctx, root, paths)
+}
+
+// TestTwoCommitsAtOnceLeaveOneFileWithoutItsReceipt: the second commit was let begin while
+// nothing waited, and comes to its file as the first one has let go of its own, whose
+// receipt was refused. It finds the limit reached all the same.
+func TestTwoCommitsAtOnceLeaveOneFileWithoutItsReceipt(t *testing.T) {
+	b := newMountedBridge(t)
+	b.limit = 1000
+	b.again()
+	f, g := upFile{"1.flac", pattern(1, 3000)}, upFile{"2.flac", pattern(2, 3000)}
+	first, second := b.send(t, sender, f), b.send(t, sender, g)
+	b.wantBacklog(t, "at first", 0)
+	a := &asking{keeper: b.keeps, path: g.path, held: make(chan struct{}), free: make(chan struct{})}
+	b.receipts = a
+	free := sync.OnceFunc(func() { close(a.free) })
+	c := b.commitBeside(t, second.ID, free)
+	comesFirst(t, "coming to the question whether its path is free", a.held, c.ended)
+
+	b.writesNothing()
+	wantLines(t, "the first commit", b.commit(t, first.ID), failed(noReceipt, f))
+	free()
+	waitFor(t, "the end of the second commit", c.ended)
+	if !errors.Is(c.err, ErrBacklogFull) {
+		t.Errorf("the second commit answers %+v, %v, want %v", c.res, c.err, ErrBacklogFull)
+	}
+	b.wantMusic(t, "after both", f)
+}
+
+// TestALibraryThatGoesBehindTheRenameKeepsTheClaim: a mount can go away, or its folder can
+// stop being readable, as soon as a file has landed there. A look then says nothing of the
+// file. So it is no other one's: its session goes on, with the claim that tells of it, and
+// it counts in the backlog until its receipt is written.
+func TestALibraryThatGoesBehindTheRenameKeepsTheClaim(t *testing.T) {
+	f := upFile{"Album/01.flac", pattern(1, 3000)}
+	for what, c := range map[string]struct {
+		goes, comes func(b *mountedBridge) error
+	}{
+		"the mount": {
+			func(b *mountedBridge) error { return os.Rename(b.root, b.root+".away") },
+			func(b *mountedBridge) error { return os.Rename(b.root+".away", b.root) },
+		},
+		"the right to look": {
+			func(b *mountedBridge) error { return os.Chmod(b.at("Album"), 0) },
+			func(b *mountedBridge) error { return os.Chmod(b.at("Album"), 0o755) },
+		},
+	} {
+		for _, step := range []string{"renamed", "folders synced"} {
+			t.Run(what+" behind "+step, func(t *testing.T) {
+				if what != "the mount" && (runtime.GOOS == "windows" || os.Geteuid() == 0) {
+					t.Skip("every folder can be read here")
+				}
+				b := newMountedBridge(t)
+				s := b.send(t, sender, f)
+				b.recv.step = func(name string) {
+					if name == step {
+						must(t, c.goes(b))
+					}
+				}
+				got := b.commit(t, s.ID)
+				b.recv.step = func(string) {}
+				t.Cleanup(func() { _ = c.comes(b) })
+				b.wantBacklog(t, "with the file out of sight", 3000)
+				must(t, c.comes(b))
+				if len(got) != 1 || !strings.HasPrefix(got[0], "failed "+f.path+": ") {
+					t.Errorf("the commit answers %q, want the file failed", got)
+				}
+				if got := b.claims(t); len(got) != 1 {
+					t.Errorf("the claims are %+v, want the file's", got)
+				}
+				wantLines(t, "the next commit", b.commit(t, s.ID), waitingLines(f))
+				b.wantWaiting(t, f)
+				b.wantBacklog(t, "after it", 3000)
+			})
+		}
+	}
+}
+
+// TestWhatHoldsAPlaceInTheBacklogLetsGoOfIt: a file without its receipt gives its place
+// up to the receipt, which a pass writes too, or once a look finds the file gone. While the
+// library is away no look does, and for another library folder it never counted.
+func TestWhatHoldsAPlaceInTheBacklogLetsGoOfIt(t *testing.T) {
+	f, g := upFile{"1.flac", pattern(1, 3000)}, upFile{"2.flac", pattern(2, 3000)}
+	begin := func(t *testing.T) (b *mountedBridge, sid string, again func()) {
+		b = newMountedBridge(t)
+		b.limit = 1000
+		b.again()
+		sid = b.send(t, sender, f, g).ID
+		b.wantBacklog(t, "at first", 0)
+		again = b.writesNothing()
+		wantLines(t, "the commit", b.commit(t, sid), append(failed(noReceipt, f), failed(": "+errBacklogStop, g)...))
+		must(t, b.pass(t))
+		b.wantBacklog(t, "after a pass", 3000)
+		return b, sid, again
+	}
+	t.Run("to its receipt", func(t *testing.T) {
+		b, sid, again := begin(t)
+		again()
+		must(t, b.pass(t))
+		b.wantWaiting(t, f)
+		b.wantBacklog(t, "after a pass that writes", 3000)
+		b.confirm(t, f)
+		b.wantBacklog(t, "once it is stored", 0)
+		wantLines(t, "the next commit", b.commit(t, sid), []string{stored(f), waits(g)})
+	})
+	t.Run("once it is gone", func(t *testing.T) {
+		b, sid, _ := begin(t)
+		must(t, os.Rename(b.root, b.root+".away"))
+		must(t, b.pass(t))
+		b.wantBacklog(t, "with the library away", 3000)
+		must(t, os.Rename(b.root+".away", b.root))
+		must(t, os.Remove(b.at(f.path)))
+		must(t, b.pass(t))
+		b.wantBacklog(t, "with the file gone", 0)
+		wantLines(t, "the next commit", b.commit(t, sid), append(failed(noReceipt, f), failed(": "+errBacklogStop, g)...))
+		must(t, os.Remove(b.at(f.path)))
+		wantLines(t, "the one after the file has gone again", b.commit(t, sid), append(failed(noReceipt, f), failed(": "+errBacklogStop, g)...))
+		b.wantBacklog(t, "with the file placed a third time", 3000)
+	})
+	t.Run("with its session", func(t *testing.T) {
+		b, sid, again := begin(t)
+		if err := b.Receiver(sender).Abandon(sid); !errors.Is(err, errIndex) {
+			t.Errorf("the session's end while the database writes nothing answers %v, want %v", err, errIndex)
+		}
+		b.wantBacklog(t, "with the session still there", 3000)
+		again()
+		must(t, b.Receiver(sender).Abandon(sid))
+		b.wantWaiting(t, f)
+		b.wantBacklog(t, "with the session gone", 3000)
+		b.confirm(t, f)
+		b.wantBacklog(t, "once it is stored", 0)
+	})
+	t.Run("in another folder", func(t *testing.T) {
+		b, _, again := begin(t)
+		folders := []string{t.TempDir(), b.root}
+		b.roots = func() []string { return folders }
+		b.wantBacklog(t, "of the folder that is first now", 0)
+		again()
+		folders = []string{b.root}
+		b.wantBacklog(t, "of the one it lies in", 3000)
+	})
 }
 
 // over is all that RunSweeper asks of a context, at its end.

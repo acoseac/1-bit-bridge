@@ -307,10 +307,42 @@ func (m *Manager) lookAfter(ctx context.Context, doc sessionDoc, sid string, c c
 	} else if err := m.stands(doc.Root, clean); err != nil {
 		return err
 	}
+	m.proof.leaves(sid + "/" + c.FileID) // its receipt counts, or nothing is there to count
 	if last {
 		return m.unclaim(doc, sid, dest, c)
 	}
 	return nil
+}
+
+// mayStand is whether a file that was not received can be in its place all the same: its
+// claim is written down, and a look finds the claim's file, or does not tell. The caller
+// holds the destination's lock.
+func (m *Manager) mayStand(doc sessionDoc, fid, dest string) bool {
+	c, err := claimOf(doc, fid)
+	if c == nil {
+		return err != nil
+	}
+	info, err := os.Lstat(dest)
+	if err != nil && !fsutil.NotThere(err) {
+		return true
+	}
+	return err == nil && c.landed(info) || m.stands(doc.Root, c.Path) != nil
+}
+
+// lookAgain looks after the files of a session that are there without their receipts, or
+// may be, and still count in the backlog (lookAfter). It is the pass's, as regain is:
+// a commit reads such a file (meet).
+func (m *Manager) lookAgain(ctx context.Context, doc sessionDoc, sid string) (err error) {
+	for _, fd := range doc.Files {
+		if m.proof.entered(sid + "/" + fd.ID) {
+			c, why := claimOf(doc, fd.ID)
+			if c != nil {
+				why = m.lookAfter(ctx, doc, sid, *c, false)
+			}
+			err = cmp.Or(err, why)
+		}
+	}
+	return err
 }
 
 // sayEmpty logs where an empty file lies that a stop of this bridge may have left. It

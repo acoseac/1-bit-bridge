@@ -103,9 +103,10 @@ func (m *Manager) settleReceived(ctx context.Context) (first error) {
 }
 
 // regainReceipts writes the receipts again that the database has lost of the
-// sessions that ended before this start (regain). A session whose library is
-// away is asked again the next time. checked holds the folders of the sessions that
-// were gone through, and those of sessions that could not be listed.
+// sessions that ended before this start (regain), and of one that has not ended those
+// it did not take (lookAgain). A session whose library is away is asked again the next
+// time. checked holds the folders of the sessions that were gone through, and those of
+// sessions that could not be listed.
 func (m *Manager) regainReceipts(ctx context.Context, checked map[string]bool) {
 	for _, p := range m.places(m.roots()...) {
 		entries, err := os.ReadDir(p.dir)
@@ -123,11 +124,15 @@ func (m *Manager) regainReceipts(ctx context.Context, checked map[string]bool) {
 			}
 			doc.Root, doc.dir = p.root, dir
 			err := readJSONFile(doc.path(endedName), &list)
-			if errors.Is(err, fs.ErrNotExist) {
-				continue // it has not ended; what its commit writes is there
-			}
 			gone := false
-			if err == nil {
+			if errors.Is(err, fs.ErrNotExist) { // it has not ended
+				if err = nil; m.proof.entered(e.Name() + "/") {
+					if release := m.hold(e.Name(), false); release != nil { // else its commit sees to them
+						err = m.lookAgain(ctx, doc, e.Name())
+						release()
+					}
+				}
+			} else if err == nil {
 				gone = m.dropParts(doc, e.Name()) // which a stop of the bridge can have kept
 				_, _, err = m.regain(ctx, doc, e.Name(), list)
 			}

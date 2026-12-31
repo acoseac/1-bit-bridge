@@ -226,7 +226,7 @@ func NewManager(cfg Config, roots func() []string, opts ...Option) *Manager {
 		limit:     libraryLimit{read: readLimit, walk: fsutil.WalkConfigured, turn: newKeyedLocks()},
 		recv:      newReceiving(),
 		proof: proving{most: mostProofFiles, starting: newKeyedLocks(), whole: map[string]bool{},
-			placing: map[string]int64{}, claims: map[string]string{}},
+			placing: map[string]entered{}, claims: map[string]string{}},
 		now: time.Now,
 		// A new file, never one that is there. Its mode is a staged file's
 		// (openStagedFile), and the one it keeps in the library.

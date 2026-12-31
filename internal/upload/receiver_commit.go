@@ -75,7 +75,9 @@ var (
 // the result says what the library gained, for the scan. Where files wait for the
 // proof document (WithReceiverProof), a commit at the limit on them answers
 // ErrBacklogFull, after all that says whose the session is and whether it has
-// ended. One that comes to the limit on its way answers for what it has placed.
+// ended. One that comes to the limit on its way answers for what it has placed, and
+// so does one that has placed a file the database took no receipt of: it places no
+// other.
 func (r *Receiver) Commit(ctx context.Context, sid string) (*Received, error) {
 	m := r.m
 	// Before the hold, which would tell somebody else that the session is there
@@ -128,23 +130,27 @@ func (m *Manager) receiveAll(ctx context.Context, doc sessionDoc, sid string) (*
 	if err := m.mayCommit(doc); err != nil {
 		return nil, nil, err
 	}
-	if err := m.roomInBacklog(ctx, doc.Root); err != nil {
-		return nil, nil, err
+	// One that has a receipt to write goes on, however much waits: that is no new music.
+	if !m.proof.entered(sid + "/") {
+		if err := m.roomInBacklog(ctx, doc.Root); err != nil {
+			return nil, nil, err
+		}
 	}
 	m.limit.moved(doc.Files)
 	defer m.limit.moved(nil)
 
 	res := &Received{Root: doc.Root}
 	done := make([]endedFile, 0, len(doc.Files))
-	stopped := 0 // by the limit on what waits for the proof document
+	stopped, last := 0, false // by the limit on what waits for the proof document, or after a last file, which landed without its receipt
 	for _, fd := range doc.Files {
-		a, rec := m.receiveOne(ctx, doc, sid, fd)
+		a, rec := m.receiveOne(ctx, doc, sid, fd, last)
+		last = last || m.proof.entered(sid+"/"+fd.ID)
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err // the bridge stops; what landed is found again
 		}
 		switch {
 		case a.Reason == errNotProved.Error(): // as every file does there
-		case a.Reason == errTooMuch.Error():
+		case a.Reason == errTooMuch.Error() || a.Reason == errAfterThat.Error():
 			stopped++
 		case a.State == StateFailed || a.State == StateReceived:
 			logger.Warn("a received file is not stored", "session", sid, "path", a.Path, "state", a.State, "reason", a.Reason)
@@ -160,7 +166,7 @@ func (m *Manager) receiveAll(ctx context.Context, doc sessionDoc, sid string) (*
 	if stopped == len(doc.Files) {
 		return nil, nil, ErrBacklogFull
 	} else if stopped > 0 {
-		logger.Info("a commit has stopped where too much waits for the storage to confirm it", "session", sid, "filesLeft", stopped)
+		logger.Info("a commit has stopped where too much waits for the storage to confirm it, or a file has no receipt yet", "session", sid, "filesLeft", stopped)
 	}
 	slices.Sort(res.ScanDirs)
 	return res, done, nil
@@ -169,7 +175,14 @@ func (m *Manager) receiveAll(ctx context.Context, doc sessionDoc, sid string) (*
 // receiveOne brings one file into the library, or says what is there. A file
 // answered as stored or received comes with its receipt, and one that was brought in
 // and that the disk did not take there with one that names no digest.
-func (m *Manager) receiveOne(ctx context.Context, doc sessionDoc, sid string, fd fileDoc) (FileAnswer, manifest.UploadReceipt) {
+//
+// A file that landed and has no receipt, since the database took none, keeps the place
+// in the backlog that it was placed with (enter), until the receipt stands or a look
+// finds the file gone. Here, in its next commit and in lookAfter it is let go of with the
+// destination's lock held, and only after the receipt is written: at no time does
+// nothing count the file. With last set such a file came before this one in its commit,
+// and no other is placed.
+func (m *Manager) receiveOne(ctx context.Context, doc sessionDoc, sid string, fd fileDoc, last bool) (a FileAnswer, rec manifest.UploadReceipt) {
 	if err := m.finishEmpty(doc, sid, fd); err != nil {
 		return notReceived(fd, err)
 	}
@@ -197,6 +210,12 @@ func (m *Manager) receiveOne(ctx context.Context, doc sessionDoc, sid string, fd
 	}
 	// The lock a commit of the console's and a restore take too.
 	defer m.destLocks.lock(destLockKey(dest))()
+	who := sid + "/" + fd.ID
+	defer func() {
+		if m.proof.entered(who) && (a.State != StateFailed || !m.mayStand(doc, fd.ID, dest)) {
+			m.proof.leaves(who)
+		}
+	}()
 
 	whole := fileRecordedComplete(st.Offset, fd.Size, st.SHA256)
 	mine, err := claimOf(doc, fd.ID)
@@ -215,7 +234,7 @@ func (m *Manager) receiveOne(ctx context.Context, doc sessionDoc, sid string, fd
 	case what == regular && !marked:
 		return m.meet(ctx, doc, sid, fd, st, whole, info, mine)
 	}
-	if why, err := m.taken(ctx, doc.Root, clean, dest, sid+"/"+fd.ID); err != nil {
+	if why, err := m.taken(ctx, doc.Root, clean, dest, who); err != nil {
 		return notReceived(fd, err)
 	} else if why != "" {
 		return wasThere(fd, why)
@@ -234,11 +253,9 @@ func (m *Manager) receiveOne(ctx context.Context, doc sessionDoc, sid string, fd
 	if !marked {
 		mine = nil
 	}
-	leave, err := m.enter(ctx, doc.Root, sid+"/"+fd.ID, fd.Size)
-	if err != nil {
+	if err := m.enter(ctx, doc.Root, who, fd.Size, last); err != nil {
 		return notReceived(fd, err)
 	}
-	defer leave()
 	return m.place(ctx, doc, sid, fd, st, dest, mine)
 }
 
@@ -289,7 +306,9 @@ func (m *Manager) meet(ctx context.Context, doc sessionDoc, sid string, fd fileD
 // and compared. One that the disk does not take is there and no more, and the session
 // holds it no longer, so that it is compared no second time. What can pass, as when no
 // handle is left to open the file with, is a failure, which the next commit goes over.
-// That the bridge may not read a file lasts.
+// That the bridge may not read a file lasts; but one that waits for the proof document is
+// a failure then too, since the session must not end without the receipt of what its claim
+// has brought.
 func (m *Manager) landed(ctx context.Context, doc sessionDoc, sid string, fd fileDoc, st fileState, rec manifest.UploadReceipt, read bool) (FileAnswer, manifest.UploadReceipt) {
 	err := m.syncThere(ctx, &rec, read)
 	switch {
@@ -307,7 +326,7 @@ func (m *Manager) landed(ctx context.Context, doc sessionDoc, sid string, fd fil
 		}
 	case errors.Is(err, errPartChanged) && !read:
 		return wasThere(fd, "another file came to this path")
-	case !errors.Is(err, errPartChanged) && !errors.Is(err, fs.ErrPermission):
+	case !errors.Is(err, errPartChanged) && (!errors.Is(err, fs.ErrPermission) || m.byProof(rec)):
 		return notReceived(fd, err)
 	}
 	return wasThere(fd, regular.String())
@@ -589,7 +608,9 @@ func (m *Manager) writeDown(ctx context.Context, fd fileDoc, rec manifest.Upload
 		rec.StoredAt = m.now().UnixNano()
 	}
 	m.recv.step("folders synced")
-	if !stillFits(rec) {
+	if err := m.lookThere(ctx, rec, false); m.byProof(rec) && err != nil && !errors.Is(err, errPartChanged) {
+		return notReceived(fd, err) // which its claim tells of still
+	} else if err != nil {
 		return wasThere(fd, "another file came to this path")
 	}
 	// Written although the bridge stops: the file has landed.
