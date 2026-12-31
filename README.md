@@ -258,7 +258,7 @@ The bridge lists what waits in `unproven.json` in its data directory. Only the b
 }
 ```
 
-A path begins at the library's folder. The list holds the 5,000 files that have waited longest. If more wait, the others follow later, even if the storage never gets the first ones. While nothing waits, `files` is empty and `oldestReceivedAt` is left out.
+A path begins at the library's folder. The list holds the files that have waited longest, at most 5,000 of them and at most 3 MiB. If more wait, the others follow later, even if the storage never gets the first ones. While nothing waits, `files` is empty and `oldestReceivedAt` is left out.
 
 Your program looks for these files at the storage and writes the proof:
 
@@ -272,22 +272,24 @@ Your program looks for these files at the storage and writes the proof:
 }
 ```
 
-- `listedAt` is when your program asked the storage. A file that the storage got later than that waits for the next proof.
+- `listedAt` is when your program began to ask the storage. A file that the storage got later than that waits for the next proof.
 - `storedAt` is when the storage got the file, by the storage's own clock. It is not the file's modification time.
-- At most 5,000 files and 4 MiB, and no other members. Write the names in plain UTF-8: with `\u` escapes for the letters beyond ASCII a proof can be three times as large.
+- At most 5,000 files and 4 MiB. Each member stands there once, spelled as above, and no other does: anything else is no proof. Write the names in plain UTF-8: with `\u` escapes for the letters beyond ASCII a proof can be three times as large.
 - Write a new file beside the old one and rename it over that, so that the bridge never reads half a proof. The bridge's user has to be able to read it.
 - `receiverProofFile` is its absolute path, outside the library and not a link.
 
-While something waits, the bridge reads the proof once a minute. It takes one that is at most a day old and that was listed since the bridge started. A file is stored if its path and size agree and the storage got it after the bridge had received it.
+The bridge reads the proof once a minute. It takes one that is at most a day old and that was listed more than two minutes after the bridge started, or after another folder came first in `libraryRoots`: one from before that can be about another library. So nothing is confirmed in the first two minutes after a start. A file is stored if its path and size agree and the storage got it after the bridge had received it.
 
-- **If files stay `received`**, look at your program and at its log first: does it run, and does it write new proofs? The bridge's log says why it does not take a proof, once for each reason. Then compare the two clocks.
+- **If files stay `received`**, look at your program and at its log first: does it run, and does it write new proofs? The bridge's log says why it does not take a proof, once for each reason. Then compare the two clocks. A proof whose `listedAt` is more than two minutes ahead of this machine's clock counts for nothing, and neither does any after it whose `listedAt` is not later still. So if your program's clock was far ahead once, put it right and start the bridge again.
 - **What "stored" means here:** the storage held a file of that path and size when your program asked. The proof says nothing about the bytes in it. A file that is removed there later is no longer covered.
 - **How much may wait** is `upload.receiverMaxBacklogBytes`, 20 GiB unless you set it. Beyond that the sending bridge has to wait as well.
 - **A file that you delete while it waits** leaves its place taken for a day. An old copy of it at the storage could otherwise pass for the next upload.
-- **An upload that had begun before you set this** has to begin again.
-- **If you take the setting out again**, the files that wait stay `received` until it is back, and so do files from an upload that began while it was set.
+- **A few names are refused**, because such storage could never confirm them: a path of more than 896 bytes, and names with some signs that a mount writes in place of others. [`PROTOCOL.md`](PROTOCOL.md) lists them under "Music from another bridge".
+- **An upload that had begun before you set this** has to begin again if its parts lie inside the library. One whose parts lie in `upload.stagingDir` goes on.
+- **If you take the setting out again**, the files that wait stay `received` until it is back, and so do files from an upload that began while it was set. Leave `upload.stagingDir` as it is meanwhile: the bridge keeps its notes on these files there, and without them it could call one stored too early.
+- **Never start an older build of `main` on this data again.** One that takes music from another bridge and does not know `receiverProofFile` calls files stored that still wait for the storage. No release up to 0.2.4 takes such music.
 
-Both settings are read at start-up, from `bridge.yaml` or from the variables `BRIDGE_UPLOAD_RECEIVER_PROOF_FILE` and `BRIDGE_UPLOAD_RECEIVER_MAX_BACKLOG_BYTES`, and the console shows neither.
+Both settings are read at start-up, from `bridge.yaml` or from the variables `BRIDGE_UPLOAD_RECEIVER_PROOF_FILE` and `BRIDGE_UPLOAD_RECEIVER_MAX_BACKLOG_BYTES`, and the console shows neither. On a bridge that takes no music from another one, because `upload.receiver` is off or it is a demo, they do nothing and are not checked.
 
 ## Upgrading a bridge whose TLS pair a variable chose
 

@@ -26,9 +26,10 @@ same machine, 2026-12-30):
 | a rename at once after a copy of 2 GB | 0.64 s |
 | a rename long after it | 8 s, since the storage copies the file itself |
 
-So a file is copied beside the library first, read once more and given its time. Then the bridge writes down that it
-claims the path, makes an empty file there, which works only where nothing is, marks that as its own, and renames the
-copy over it. The rules are in `upload-receiver.md`, and what somebody who runs such a mount has to do is in the
+So a file is first copied into the library's own folder for uploads. Its bytes are compared with what was received as
+they are read for that copy; the copy itself is not read back. It is given its time. Then the bridge writes down that
+it claims the path, makes an empty file there, which works only where nothing is, marks that as its own, and renames
+the copy over it. The rules are in `upload-receiver.md`, and what somebody who runs such a mount has to do is in the
 README.
 
 ### What was rejected
@@ -53,7 +54,7 @@ README.
 - **A tolerance between the time a file was received and the time the storage got it.** An older object of the same
   name and size would pass within it. A clock that is behind leaves a file `received`, which its operator sees.
 - **A document that was listed before this start of the bridge.** With the start the library folders can have come in
-  another order, and the document would be about another library.
+  another order, and the document would be about another library. That holds for two minutes more (below).
 - **A path that is free again as soon as its file has gone.** The document shows a path, a size and a time. The older
   object can still be at the storage, and would pass for the next upload. The receipt keeps the path for a day.
 - **A running total of what waits.** Everything that writes a receipt would have to count, and what was counted twice
@@ -130,6 +131,63 @@ Then the finished code was broken in one place at a time, and put back:
 
 Sixteen more breaks, of that session, the setting, the store, the routes, the console and serve's wiring, were each
 caught by the test that was written for it.
+
+### What reading it all once more changed
+
+Seven things, each seen in a test that failed first:
+
+- **A document from before a start, or from before another folder came first, could count after it.** `listedAt` may
+  be two minutes ahead of this clock, and a document can be renamed into place long after its storage was asked. So
+  one counts now only where it was listed more than two minutes after either. One that is further ahead is refused,
+  and its time is kept: neither it nor an earlier one counts once the clock has come there. For that the document is
+  read at every look, also while nothing waits. The price is that nothing is confirmed in the first two minutes after
+  a start.
+- **Claims were looked after with the setting alone, and in the first library folder alone.** But a session can still
+  commit to any configured folder, and after a start without the setting too. Where the receipt of a file had never
+  been written, an older session with the same file read it, synced it and called it `stored`, though the claim said
+  that the document has to prove it. Every start goes through every folder now. Where not all of it can be read, or
+  anything there still waits, a file that is there is `exists` and is not compared.
+- **A file that landed without its receipt was counted nowhere.** With a database that could be read and not written
+  every commit went on past the limit, file after file. Such a file keeps the place in the backlog that it was placed
+  with until its receipt stands or the file is found to be gone, and its commit places no other. With a library that
+  went away right after the rename the claim was lost as well, and both stay now.
+- **`encoding/json` takes a member that stands twice, and one in other letters.** A second `files` list that names
+  paths alone kept the sizes and the times of the first one, and each of 20 such documents had a file called
+  `stored`. `encoding/json/v2`, which Go 1.27 has without an experiment, refuses them. Of 70 spellings of times,
+  sizes and names it reads 64 as the old decoder does. The other six are the offset `+24:00`, an hour of one digit, a
+  comma before the fraction, two lone surrogates and a byte that is no text, and a document has no use for them.
+- **A library folder could be added that kept the next start from coming up.** The proof's path in force was checked,
+  and the save wrote the one of the file, which a variable can hide. The console and `library add` ask for both
+  before anything is written, the console once more as its save has its turn.
+- **Some names can never be confirmed.** A mount writes signs of its own in place of what a key of the storage may not
+  hold: U+2421 for a DEL, say, or U+FF0E for a name that is nothing but a dot. A file that has such a sign itself
+  stands at the storage under another name. And a path of more than 896 bytes has no room in a key, which has 1,024,
+  with 128 kept for what stands before the path. Such files would have waited for ever, and filled the backlog. They
+  are refused now, on such a library alone.
+- **A demo with the receiver on, whose proof file could not be used, did not start**, though a demo receives nothing.
+
+Then this part was broken as well, one place at a time, on copies of the finished code:
+
+| Break | Tests that failed |
+|---|---|
+| no two minutes after a start | `TestADocumentFromBeforeCountsNowhere` and 2 more |
+| no two minutes after another folder came first | `TestADocumentFromBeforeCountsNowhere` |
+| a time that was refused as ahead is forgotten | `TestADocumentOfTheFutureNeverCounts`, `TestTheProofsStateIsSaidOnce` |
+| a start without the setting looks after no claim | `TestAClaimCountsAtEveryStart` and 4 more |
+| only the first folder is gone through | `TestAClaimCountsAtEveryStart`, `TestASessionBegunWithTheSettingCallsNothingStoredByASync` |
+| the place in the backlog is let go of whatever came of the receipt | `TestAFileWithoutItsReceiptKeepsItsPlaceInTheBacklog` and 4 more |
+| a library that goes away behind the rename is not noticed | `TestALibraryThatGoesBehindTheRenameKeepsTheClaim` |
+| members that stand twice are taken, and those in other letters | `TestADocumentThatCanBeReadTwoWaysIsNone`, each time |
+| the console does not ask for the file's own path | `TestTheConsoleAsksForTheProofTheFileNames` |
+| the console does not ask again as it saves | `TestAProofNamedWhileAnAddWaitsRefusesTheAdd` |
+| `library add` does not ask for the file's own path | `TestLibraryAddAsksForTheProofTheFileNames` |
+| one sign is let through as a session begins | `TestNamesTheStorageCanNeverConfirm` |
+| one sign is let through before a file is placed | `TestANameTheStorageCanNeverConfirmIsNotPlaced` |
+| a session tries the rename of a disk in place of a claim | `TestStorageThatKeepsNoClaimIsRefusedAtOnce` |
+
+What stays: with `upload.receiverProofFile` and `upload.stagingDir` both taken out, or the second one changed, the
+claims are out of sight, so the README says to leave the folder as it is. And a build of `main` from between part 2 and
+this one knows nothing of a receipt's proof, and must not be started on the same data again.
 
 ### Left to later changes
 
