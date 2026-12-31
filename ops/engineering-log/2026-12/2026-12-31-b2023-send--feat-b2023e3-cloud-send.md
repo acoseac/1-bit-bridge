@@ -66,8 +66,9 @@ Everything else has a name of its own, and what nobody can know is `unknown`.
 
 The tests run against the real receiver, `internal/upload`'s manager behind the handlers of `internal/api`, over TLS and
 HTTP/2, and the plain cases over HTTP/1.1 too. A proxy in between drops, cuts, holds, repeats and alters what passes.
-After every run, whatever was broken, the same things have to be true: a file called copied is in the library as it is
-at home now, every file is closed, and the token is nowhere but in its header. Where the run was done, its last save says
+After every run, whatever was broken, the same things have to be true: a file called copied is in the library as it was
+at home at the last look (the DELETE that closes the session comes after it, and there the tests change nothing), every
+file is closed, and the token is nowhere but in its header. Where the run was done, its last save says
 what it answered, and no session of its own is left. `TestTheBridgeCanDieAnywhere` ends the bridge at every step of a
 run, starts it again from the record and compares what was sent. `TestManyThingsGoWrongAtOnce` breaks requests, ends the
 bridge and changes the files at home, all at random from fixed seeds, until each batch is done.
