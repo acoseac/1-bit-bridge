@@ -41,6 +41,7 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/advertise"
 	"github.com/acoseac/1-bit-bridge/internal/auth"
 	"github.com/acoseac/1-bit-bridge/internal/backup"
+	"github.com/acoseac/1-bit-bridge/internal/cloudcopy"
 	"github.com/acoseac/1-bit-bridge/internal/config"
 	"github.com/acoseac/1-bit-bridge/internal/directmedia"
 	bridgefs "github.com/acoseac/1-bit-bridge/internal/fs"
@@ -540,6 +541,11 @@ type Deps struct {
 	// over serve's player. Nil leaves every control route refusing
 	// (player_not_wired) and the event stream sending no player frame.
 	PlayerControl PlayerControl
+
+	// CloudCopy is this bridge's sign-in to 1-bit Cloud (backlog B2023,
+	// handlers_cloudcopy.go). Nil, where cloudCopy.enabled is off and on a demo
+	// bridge, its routes answer 404 cloud_copy_disabled.
+	CloudCopy *cloudcopy.Job
 
 	// AnalysisSweep returns the serve-side auto-analysis sweeper's
 	// lifecycle snapshot (running / last sweep timestamps + counts /
@@ -2170,6 +2176,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/output/player/queue/delete", s.apiPlayerControlDelete)
 	mux.HandleFunc("POST /api/output/player/transport", s.apiPlayerControlTransport)
 	mux.HandleFunc("POST /api/output/player/switch-out", s.apiPlayerControlSwitchOut)
+	// The sign-in to 1-bit Cloud (backlog B2023, handlers_cloudcopy.go): none of
+	// the three on the home-network socket, which asks for no password.
+	mux.HandleFunc("GET /api/cloud-copy/status", s.apiCloudCopyStatus)
+	mux.HandleFunc("POST /api/cloud-copy/sign-in", s.apiCloudCopySignIn)
+	mux.HandleFunc("POST /api/cloud-copy/sign-out", s.apiCloudCopySignOut)
 	// Log export. All GET: reads, not mutations, so csrfGuard passes them
 	// through as it does every other read on this listener. The exports are
 	// downloads rather than JSON a cross-origin page could read back.

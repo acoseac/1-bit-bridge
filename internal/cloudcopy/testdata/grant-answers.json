@@ -1,0 +1,255 @@
+[
+  {
+    "name": "ask",
+    "method": "POST",
+    "path": "/v1/upload-grants",
+    "request": "{\"name\":\"Ada's Mac\"}",
+    "status": 201,
+    "headers": {
+      "Cache-Control": "no-store",
+      "Content-Type": "application/json",
+      "X-Content-Type-Options": "nosniff"
+    },
+    "response": "{\"grantId\":\"ug_dd029e94a14a85ea487f671d0a0b0ec8\",\"userCode\":\"N4KB-XYTX\",\"deviceSecret\":\"EXAMPLE-device-secret-not-a-real-one-000000\",\"expiresAt\":\"2000-01-01T00:10:00Z\",\"pollSeconds\":5}\n"
+  },
+  {
+    "name": "redeem, nobody has decided",
+    "method": "POST",
+    "path": "/v1/upload-grants/redeem",
+    "request": "{\"grantId\":\"ug_dd029e94a14a85ea487f671d0a0b0ec8\",\"deviceSecret\":\"EXAMPLE-device-secret-not-a-real-one-000000\"}",
+    "status": 202,
+    "headers": {
+      "Cache-Control": "no-store",
+      "Content-Type": "application/json",
+      "X-Content-Type-Options": "nosniff"
+    },
+    "response": "{}\n"
+  },
+  {
+    "name": "redeem, the library does not run",
+    "method": "POST",
+    "path": "/v1/upload-grants/redeem",
+    "request": "{\"grantId\":\"ug_dd029e94a14a85ea487f671d0a0b0ec8\",\"deviceSecret\":\"EXAMPLE-device-secret-not-a-real-one-000000\"}",
+    "status": 409,
+    "headers": {
+      "Cache-Control": "no-store",
+      "Content-Type": "application/json",
+      "X-Content-Type-Options": "nosniff"
+    },
+    "response": "{\"error\":\"library-not-available\",\"message\":\"the library takes no uploads as it stands\"}\n"
+  },
+  {
+    "name": "redeem, the library is busy",
+    "method": "POST",
+    "path": "/v1/upload-grants/redeem",
+    "request": "{\"grantId\":\"ug_dd029e94a14a85ea487f671d0a0b0ec8\",\"deviceSecret\":\"EXAMPLE-device-secret-not-a-real-one-000000\"}",
+    "status": 503,
+    "headers": {
+      "Cache-Control": "no-store",
+      "Content-Type": "application/json",
+      "Retry-After": "5",
+      "X-Content-Type-Options": "nosniff"
+    },
+    "response": "{\"error\":\"busy\",\"message\":\"the library is busy with something else; try again in a moment\"}\n"
+  },
+  {
+    "name": "redeem, the host has failed",
+    "method": "POST",
+    "path": "/v1/upload-grants/redeem",
+    "request": "{\"grantId\":\"ug_dd029e94a14a85ea487f671d0a0b0ec8\",\"deviceSecret\":\"EXAMPLE-device-secret-not-a-real-one-000000\"}",
+    "status": 500,
+    "headers": {
+      "Cache-Control": "no-store",
+      "Content-Type": "application/json",
+      "X-Content-Type-Options": "nosniff"
+    },
+    "response": "{\"error\":\"provisioning\",\"message\":\"could not connect this bridge to the library; try again shortly\"}\n"
+  },
+  {
+    "name": "ack, no token yet",
+    "method": "POST",
+    "path": "/v1/upload-grants/ack",
+    "request": "{\"grantId\":\"ug_dd029e94a14a85ea487f671d0a0b0ec8\",\"deviceSecret\":\"EXAMPLE-device-secret-not-a-real-one-000000\",\"issue\":3}",
+    "status": 409,
+    "headers": {
+      "Cache-Control": "no-store",
+      "Content-Type": "application/json",
+      "X-Content-Type-Options": "nosniff"
+    },
+    "response": "{\"error\":\"not-ready\",\"message\":\"there is no token to acknowledge yet\"}\n"
+  },
+  {
+    "name": "redeem, approved",
+    "method": "POST",
+    "path": "/v1/upload-grants/redeem",
+    "request": "{\"grantId\":\"ug_dd029e94a14a85ea487f671d0a0b0ec8\",\"deviceSecret\":\"EXAMPLE-device-secret-not-a-real-one-000000\"}",
+    "status": 200,
+    "headers": {
+      "Cache-Control": "no-store",
+      "Content-Type": "application/json",
+      "X-Content-Type-Options": "nosniff"
+    },
+    "response": "{\"libraryURL\":\"https://t2e351ff6a2.cloud.example\",\"libraryName\":\"Ada\",\"uploadToken\":\"raw-upload-token-1\",\"issue\":4}\n"
+  },
+  {
+    "name": "ack, an older issue",
+    "method": "POST",
+    "path": "/v1/upload-grants/ack",
+    "request": "{\"grantId\":\"ug_dd029e94a14a85ea487f671d0a0b0ec8\",\"deviceSecret\":\"EXAMPLE-device-secret-not-a-real-one-000000\",\"issue\":3}",
+    "status": 409,
+    "headers": {
+      "Cache-Control": "no-store",
+      "Content-Type": "application/json",
+      "X-Content-Type-Options": "nosniff"
+    },
+    "response": "{\"error\":\"newer-issue\",\"message\":\"this is not the token that was made last; fetch another one\"}\n"
+  },
+  {
+    "name": "ack",
+    "method": "POST",
+    "path": "/v1/upload-grants/ack",
+    "request": "{\"grantId\":\"ug_dd029e94a14a85ea487f671d0a0b0ec8\",\"deviceSecret\":\"EXAMPLE-device-secret-not-a-real-one-000000\",\"issue\":4}",
+    "status": 204,
+    "headers": {
+      "Cache-Control": "no-store"
+    },
+    "response": ""
+  },
+  {
+    "name": "ack, again",
+    "method": "POST",
+    "path": "/v1/upload-grants/ack",
+    "request": "{\"grantId\":\"ug_dd029e94a14a85ea487f671d0a0b0ec8\",\"deviceSecret\":\"EXAMPLE-device-secret-not-a-real-one-000000\",\"issue\":4}",
+    "status": 204,
+    "headers": {
+      "Cache-Control": "no-store"
+    },
+    "response": ""
+  },
+  {
+    "name": "redeem, active",
+    "method": "POST",
+    "path": "/v1/upload-grants/redeem",
+    "request": "{\"grantId\":\"ug_dd029e94a14a85ea487f671d0a0b0ec8\",\"deviceSecret\":\"EXAMPLE-device-secret-not-a-real-one-000000\"}",
+    "status": 410,
+    "headers": {
+      "Cache-Control": "no-store",
+      "Content-Type": "application/json",
+      "X-Content-Type-Options": "nosniff"
+    },
+    "response": "{\"error\":\"over\",\"message\":\"this permission is over; ask for a new one\"}\n"
+  },
+  {
+    "name": "redeem, at once again",
+    "method": "POST",
+    "path": "/v1/upload-grants/redeem",
+    "request": "{\"grantId\":\"ug_dd029e94a14a85ea487f671d0a0b0ec8\",\"deviceSecret\":\"EXAMPLE-device-secret-not-a-real-one-000000\"}",
+    "status": 429,
+    "headers": {
+      "Cache-Control": "no-store",
+      "Content-Type": "application/json",
+      "X-Content-Type-Options": "nosniff"
+    },
+    "response": "{\"error\":\"rate-limited\",\"message\":\"too many requests; wait a minute and try again\"}\n"
+  },
+  {
+    "name": "revoke",
+    "method": "POST",
+    "path": "/v1/upload-grants/revoke",
+    "request": "{\"grantId\":\"ug_dd029e94a14a85ea487f671d0a0b0ec8\",\"deviceSecret\":\"EXAMPLE-device-secret-not-a-real-one-000000\"}",
+    "status": 204,
+    "headers": {
+      "Cache-Control": "no-store"
+    },
+    "response": ""
+  },
+  {
+    "name": "revoke, again",
+    "method": "POST",
+    "path": "/v1/upload-grants/revoke",
+    "request": "{\"grantId\":\"ug_dd029e94a14a85ea487f671d0a0b0ec8\",\"deviceSecret\":\"EXAMPLE-device-secret-not-a-real-one-000000\"}",
+    "status": 204,
+    "headers": {
+      "Cache-Control": "no-store"
+    },
+    "response": ""
+  },
+  {
+    "name": "ack, over",
+    "method": "POST",
+    "path": "/v1/upload-grants/ack",
+    "request": "{\"grantId\":\"ug_dd029e94a14a85ea487f671d0a0b0ec8\",\"deviceSecret\":\"EXAMPLE-device-secret-not-a-real-one-000000\",\"issue\":4}",
+    "status": 410,
+    "headers": {
+      "Cache-Control": "no-store",
+      "Content-Type": "application/json",
+      "X-Content-Type-Options": "nosniff"
+    },
+    "response": "{\"error\":\"over\",\"message\":\"this permission is over; ask for a new one\"}\n"
+  },
+  {
+    "name": "a grant that nobody knows",
+    "method": "POST",
+    "path": "/v1/upload-grants/revoke",
+    "request": "{\"grantId\":\"ug_dd029e94a14a85ea487f671d0a0b0ec8\",\"deviceSecret\":\"0000000000000000000000000000000000000000000\"}",
+    "status": 410,
+    "headers": {
+      "Cache-Control": "no-store",
+      "Content-Type": "application/json",
+      "X-Content-Type-Options": "nosniff"
+    },
+    "response": "{\"error\":\"over\",\"message\":\"this permission is over; ask for a new one\"}\n"
+  },
+  {
+    "name": "a body that is none",
+    "method": "POST",
+    "path": "/v1/upload-grants",
+    "request": "{\"nam\":\"x\"}",
+    "status": 400,
+    "headers": {
+      "Cache-Control": "no-store",
+      "Content-Type": "application/json",
+      "X-Content-Type-Options": "nosniff"
+    },
+    "response": "{\"error\":\"bad-request\",\"message\":\"the body is not what this route takes\"}\n"
+  },
+  {
+    "name": "ask, too often",
+    "method": "POST",
+    "path": "/v1/upload-grants",
+    "request": "{\"name\":\"x\"}",
+    "status": 429,
+    "headers": {
+      "Cache-Control": "no-store",
+      "Content-Type": "application/json",
+      "X-Content-Type-Options": "nosniff"
+    },
+    "response": "{\"error\":\"rate-limited\",\"message\":\"too many requests; wait a minute and try again\"}\n"
+  },
+  {
+    "name": "ask, too many wait",
+    "method": "POST",
+    "path": "/v1/upload-grants",
+    "request": "{\"name\":\"x\"}",
+    "status": 503,
+    "headers": {
+      "Cache-Control": "no-store",
+      "Content-Type": "application/json",
+      "Retry-After": "60",
+      "X-Content-Type-Options": "nosniff"
+    },
+    "response": "{\"error\":\"busy\",\"message\":\"too many requests wait for a decision; try again in a few minutes\"}\n"
+  },
+  {
+    "name": "ask, the service has it off",
+    "method": "POST",
+    "path": "/v1/upload-grants",
+    "request": "{\"name\":\"x\"}",
+    "status": 404,
+    "headers": {
+      "Content-Type": "text/plain; charset=utf-8",
+      "X-Content-Type-Options": "nosniff"
+    },
+    "response": "404 page not found\n"
+  }
+]

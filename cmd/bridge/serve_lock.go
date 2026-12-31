@@ -249,11 +249,12 @@ func playerStatePreflight(dataDir string, lockHeld bool) error {
 
 // dataDirHold is serve's lock on its data directory (lockServeDataDir),
 // shared by everything that may write there: runServe holds it until it
-// returns, and its player (startServePlayer) for as long as anything the
-// player started still runs. The lock is released when the last holder lets
-// go. A player's engine whose state write outlived its stop bound, an fsync
-// that does not return, keeps it past runServe's return, and so does, for
-// good, one whose Run a panic ended before its shutdown joined those writes
+// returns, and its player (startServePlayer) and its sign-in to 1-bit Cloud
+// (startCloudCopy) for as long as anything either started still runs. The lock
+// is released when the last holder lets go. A player's engine whose state
+// write outlived its stop bound, an fsync that does not return, keeps it past
+// runServe's return, as a write of the sign-in's does, and so does, for good,
+// one whose Run a panic ended before its shutdown joined those writes
 // (bridgePlayer.settle): in production main's os.Exit follows that return,
 // and the kernel releases the lock with the process, so no other serve
 // takes the data directory while a write may still land; a serve started

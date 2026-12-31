@@ -3986,9 +3986,10 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 	// the record's check, which the preparation and the lock can still
 	// overrule (B727's round 2).
 	endServeRefusal(dataDirRecord, cfg.DataDir, heldBefore)
-	// Shared with the player, which lets go of its share once nothing it
-	// started may still write the data dir: an engine's state write that
-	// outlived its stop keeps the lock past this return (dataDirHold).
+	// Shared with the player, and with the sign-in to 1-bit Cloud, each of
+	// which lets go of its share once nothing it started may still write the
+	// data dir: an engine's state write that outlived its stop keeps the lock
+	// past this return (dataDirHold).
 	dataDirLock := newDataDirHold(releaseDataDir)
 	defer dataDirLock.done()
 	// The crash rollback (backlog B660), right after the data dir's lock and
@@ -4287,6 +4288,10 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 	// off.
 	directMediaState, directMediaGuard, stopDirectMedia := startDirectMedia(ctx, cfg, opts.directMedia, lockErr == nil)
 	defer stopDirectMedia()
+	// The sign-in to 1-bit Cloud (backlog B2023), for the console's routes:
+	// its file is read here, and its goroutine joined by the stop.
+	cloudCopy, stopCloudCopy := startCloudCopy(ctx, cfg, lockErr == nil, dataDirLock)
+	defer stopCloudCopy()
 	// bgWriters tracks the background goroutines that WRITE the manifest store
 	// (periodic scanner, enricher, fs watcher, atlas harvester, and the admin
 	// server whose bgScans drain is the SQLite guard). On shutdown they MUST
@@ -6925,6 +6930,7 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		OutputChecklist:       consoleOutputChecklist(checklistSrc),
 		PlayerOutput:          playerConsole,
 		PlayerControl:         playerControl,
+		CloudCopy:             cloudCopy,
 		AnalysisSweep:         analysisSweepClosure(analysisSweepState),
 		TriggerAnalysisSweep:  nudgeTriggerClosure(analysisNudge),
 		AnalysisSchemaVersion: analyze.WaveformSchemaVersion,
