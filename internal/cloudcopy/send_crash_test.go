@@ -1,0 +1,495 @@
+package cloudcopy_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"net/http"
+	"os"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/acoseac/1-bit-bridge/internal/cloudcopy"
+)
+
+// mixed is a batch under dir with a file for each way a create and a commit
+// can take one, and what becomes of them.
+func mixed(a *attic, h *home, dir string) (batch []cloudcopy.BatchFile, want string) {
+	h.t.Helper()
+	names := []string{dir + "/long.flac", dir + "/even.flac", dir + "/empty.txt", dir + "/no.exe", dir + "/there.flac"}
+	for i, size := range []int{2*aChunk + 7, aChunk, 0, 5, 40} {
+		h.write(names[i], music(names[i], size))
+	}
+	a.put(names[4], "another program's")
+	return h.batch(names...), "copied copied copied refused other"
+}
+
+// dying throws at the n-th step a run takes, of whatever kind.
+func dying(n int) func(string) {
+	return func(string) {
+		if n--; n == 0 {
+			panic(died{})
+		}
+	}
+}
+
+// TestTheBridgeCanDieAnywhere ends a run at every step it takes, which are the
+// moments before and after each save, before each request and with that after
+// the one before it, and between any two readings. The next run goes on from
+// what the disk has: with the same outcomes, no byte sent twice, one session
+// made in all and none left.
+func TestTheBridgeCanDieAnywhere(t *testing.T) {
+	a, l, h := pair(t)
+	steps := 0
+	for n := 1; ; n++ {
+		batch, want := mixed(a, h, fmt.Sprintf("%02d", n))
+		h.record, h.at = nil, dying(n)
+		results, err := h.send(context.Background(), batch)
+		if err == nil {
+			steps = n - 1
+			break
+		}
+		if err != errDied {
+			t.Fatalf("step %d: %v, %+v", n, err, results)
+		}
+		h.at = func(string) {}
+		h.becomes(want, batch)
+		if left := a.sessions(); len(left) != 0 {
+			t.Fatalf("a bridge that died at step %d left %d sessions: %s", n, len(left), l.requests())
+		}
+		asked := l.requests()
+		if strings.Count(asked, "create") != 1 {
+			t.Errorf("a bridge that died at step %d made more than one session: %s", n, asked)
+		}
+		for chunk, times := range l.sent() {
+			if times != 1 {
+				t.Errorf("a bridge that died at step %d sent %s %d times: %s", n, chunk, times, asked)
+			}
+		}
+		if got := len(l.sent()); got != 5 {
+			t.Errorf("a bridge that died at step %d sent %d chunks, want 5: %s", n, got, asked)
+		}
+		l.forget()
+	}
+	if steps < 25 {
+		t.Errorf("a run took %d steps, too few to be all of them", steps)
+	}
+}
+
+// TestASaveThatFailsEndsTheRun: nothing is asked of the library that the disk
+// does not know of, at any of the four saves; and the next run finishes.
+func TestASaveThatFailsEndsTheRun(t *testing.T) {
+	a, l, h := pair(t)
+	full := errors.New("the disk is full")
+	for n := 1; n <= 4; n++ {
+		t.Run(fmt.Sprintf("save %d", n), func(t *testing.T) {
+			h.t, l.t, h.record, h.saves = t, t, nil, nil
+			batch, want := mixed(a, h, fmt.Sprintf("%02d", n))
+			asked, left := "", n
+			h.refuses = func(cloudcopy.SessionRecord) error {
+				if left--; left == 0 {
+					asked = l.requests()
+					return full
+				}
+				return nil
+			}
+			why, results := h.stops(cloudcopy.KindNotSaved, batch)
+			if !errors.Is(why, full) || asked != l.requests() {
+				t.Errorf("the run ended with %v; the bridge had asked %q and then asked %q", why, asked, l.requests())
+			}
+			if n == 4 && outcomes(results) != want {
+				t.Errorf("the outcomes are %s, want %s: the commit had been answered", outcomes(results), want)
+			}
+			if n != len(h.saves)+1 {
+				t.Errorf("%d saves went through before the one that failed", len(h.saves))
+			}
+			h.refuses = nil
+			h.becomes(want, batch)
+			for chunk, times := range l.sent() {
+				if times != 1 {
+					t.Errorf("%s was sent %d times: %s", chunk, times, l.requests())
+				}
+			}
+			if left := a.sessions(); len(left) != 0 {
+				t.Errorf("%d sessions are left", len(left))
+			}
+			l.forget()
+		})
+	}
+}
+
+// TestTheRecordSaysWhatTheNextRunNeeds reads the four saves of one run.
+func TestTheRecordSaysWhatTheNextRunNeeds(t *testing.T) {
+	a, l, h := pair(t)
+	batch, want := mixed(a, h, "Album")
+	l.on("chunk", pass, pass, pass, meanwhile(func() { h.write("Album/even.flac", music("another", aChunk)) }))
+	h.becomes(strings.Replace(want, "copied copied", "copied changed", 1), batch)
+	if len(h.saves) != 4 {
+		t.Fatalf("%d saves, want 4", len(h.saves))
+	}
+	for i, s := range h.saves {
+		if s.Library != l.srv.URL || s.SignIn != "sign-in 1" || len(s.Mark) != 128 || len(s.Files) != len(batch) {
+			t.Fatalf("save %d is of %q as %q under a mark of %d digits, with %d files", i+1, s.Library, s.SignIn, len(s.Mark), len(s.Files))
+		}
+		if (s.Session != "") != (i > 0) || s.Commit != (i > 1) {
+			t.Errorf("save %d has the session %q and says %v of a commit", i+1, s.Session, s.Commit)
+		}
+		for n, f := range s.Files {
+			seen := batch[n].Seen
+			if f.Name != batch[n].Name || f.Size != seen.Size() || f.Modified != seen.ModTime().UnixNano() ||
+				(f.Changed != 0) != changeTimes || len(f.Digest) != 64 {
+				t.Errorf("save %d has %+v for %s", i+1, f, batch[n].Name)
+			}
+			if (f.ID != "") != (i > 0 && f.Name != "Album/no.exe") {
+				t.Errorf("save %d has the id %q for %s", i+1, f.ID, f.Name)
+			}
+		}
+		got := make([]string, len(s.Files))
+		for n, f := range s.Files {
+			got[n] = string(f.Outcome)
+		}
+		if want := [][]string{
+			{"", "", "", "", ""}, {"", "", "", "refused", ""}, {"", "changed", "", "refused", ""},
+			{"copied", "changed", "copied", "refused", "other"},
+		}[i]; !slices.Equal(got, want) {
+			t.Errorf("save %d has the outcomes %q, want %q", i+1, got, want)
+		}
+		if i > 0 && s.Files[3].Reason == "" {
+			t.Errorf("save %d has no reason for the refusal, which no later answer repeats", i+1)
+		}
+	}
+}
+
+// TestARecordOfSomethingElseIsNotActedOn: one of another library, another
+// sign-in or other files is no reason to ask anybody anything.
+func TestARecordOfSomethingElseIsNotActedOn(t *testing.T) {
+	a, l, h := pair(t)
+	batch, want := mixed(a, h, "Album")
+	h.at = dying(20)
+	if _, err := h.send(context.Background(), batch); err != errDied {
+		t.Fatal(err)
+	}
+	h.at = func(string) {}
+	l.forget()
+	was := *h.record
+	for name, change := range map[string]func(*cloudcopy.SessionRecord){
+		"another library": func(r *cloudcopy.SessionRecord) { r.Library = "https://library.example" },
+		"another sign-in": func(r *cloudcopy.SessionRecord) { r.SignIn = "sign-in 0" },
+		"another file":    func(r *cloudcopy.SessionRecord) { r.Files = slices.Clone(r.Files); r.Files[1].Name = "Album/odd.flac" },
+		"a file too few":  func(r *cloudcopy.SessionRecord) { r.Files = r.Files[:4] },
+	} {
+		t.Run(name, func(t *testing.T) {
+			h.t, l.t = t, t
+			of := was
+			change(&of)
+			h.record = &of
+			_, results := h.stops(cloudcopy.KindOtherRecord, batch)
+			if outcomes(results) != "unknown unknown unknown unknown unknown" {
+				t.Errorf("the outcomes are %s", outcomes(results))
+			}
+			l.asks("")
+		})
+	}
+	h.t, l.t, h.record = t, t, &was
+	h.becomes(want, batch)
+}
+
+// TestWhatIsCopiedIsReadAgainAfterARestart: the record of an earlier run says
+// what the file was. Only a reading says what it is, whether the commit was
+// under way or every file had its outcome. A file whose name another one has in
+// the library needs none.
+func TestWhatIsCopiedIsReadAgainAfterARestart(t *testing.T) {
+	for name, at := range map[string]func(*home) func(string){
+		"during the commit":     func(*home) func(string) { return nth("saved", 3, func() { panic(died{}) }) },
+		"after every outcome":   func(*home) func(string) { return nth("saved", 4, func() { panic(died{}) }) },
+		"before the first byte": func(*home) func(string) { return nth("saved", 2, func() { panic(died{}) }) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, l, h := pair(t)
+			for _, name := range []string{"same.flac", "changed.flac", "gone.flac"} {
+				h.write(name, music(name, aChunk+1))
+			}
+			// Something that is not copied keeps the session until its DELETE.
+			h.write("damaged.flac", "d")
+			h.write("no.exe", "refused")
+			h.write("there.flac", "another one is there")
+			a.put("there.flac", "another program's")
+			if name != "before the first byte" {
+				l.on("chunk", pass, pass, pass, pass, pass, pass, spoiled, spoiled)
+			}
+			h.at = at(h)
+			names := []string{"same.flac", "changed.flac", "gone.flac", "damaged.flac", "no.exe", "there.flac"}
+			if _, err := h.send(context.Background(), h.batch(names...)); err != errDied {
+				t.Fatal(err)
+			}
+			h.at = func(string) {}
+			// The next start sees the files as they are then: another one of
+			// the same size, and three that are not there. What the library says
+			// of the last two stands.
+			h.write("changed.flac", music("another", aChunk+1))
+			must(t, firstOf(h.root.Remove("gone.flac"), h.root.Remove("no.exe"), h.root.Remove("there.flac")))
+			want := "copied changed unreadable damaged refused other"
+			if name == "before the first byte" {
+				want = "copied changed unreadable copied refused unreadable"
+			}
+			h.becomes(want, h.batch(names...))
+			if left := a.sessions(); len(left) != 0 {
+				t.Errorf("%d sessions are left: %s", len(left), l.requests())
+			}
+		})
+	}
+}
+
+// TestARunThatHasOnlyItsEndLeft starts from a record in which every file has its
+// outcome. It asks for the DELETE alone, again where that went well before, and
+// saves nothing. What the record calls copied is read once more, and nothing else
+// is even looked at.
+func TestARunThatHasOnlyItsEndLeft(t *testing.T) {
+	a, l, h := pair(t)
+	batch, _ := mixed(a, h, "Album")
+	l.on("chunk", pass, pass, pass, spoiled, spoiled)
+	l.on("commit", altered(func(in map[string]any) { files(in)[2]["state"] = "received" }))
+	h.at = nth("saved", 4, func() { panic(died{}) })
+	if _, err := h.send(t.Context(), batch); err != errDied {
+		t.Fatal(err)
+	}
+	h.at = func(string) {}
+	l.forget()
+	for _, want := range []int{1, 0} {
+		if left := len(a.sessions()); left != want {
+			t.Errorf("%d sessions are there, want %d", left, want)
+		}
+		h.becomes("copied damaged received refused other", batch)
+		l.asks("delete")
+	}
+	if len(h.saves) != 4 {
+		t.Errorf("the record was saved %d times, want 4", len(h.saves))
+	}
+}
+
+// TestARecordWithoutADigestProvesNothing: the digest is what ties the library's
+// word to a file at home. Where the caller's disk has lost it, the file is not
+// called copied, on the record's word as little as on an answer that names no
+// digest either.
+func TestARecordWithoutADigestProvesNothing(t *testing.T) {
+	for name, save := range map[string]int{"before the create": 1, "during the commit": 3, "after every outcome": 4} {
+		t.Run(name, func(t *testing.T) {
+			_, l, h := pair(t)
+			h.write("a.flac", "a")
+			h.at = nth("saved", save, func() { panic(died{}) })
+			if _, err := h.send(t.Context(), h.batch("a.flac")); err != errDied {
+				t.Fatal(err)
+			}
+			h.at = func(string) {}
+			h.record.Files[0].Digest = ""
+			l.on("commit", bare)
+			h.becomes("changed", h.batch("a.flac"))
+		})
+	}
+}
+
+// TestAFileThatChangedWhileTheBridgeWasDown: the next start finds another file
+// at home, before there was a session or once every byte was sent. The library
+// does not get the old one, nor the new one on the old one's record.
+func TestAFileThatChangedWhileTheBridgeWasDown(t *testing.T) {
+	for _, c := range []struct {
+		name, step string
+		n          int
+		asks       string
+	}{
+		{"before the create", "saved", 1, "list"},
+		{"before the commit", "save", 3, "status delete"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			a, l, h := pair(t)
+			h.write("a.flac", music("a", aChunk+1))
+			h.at = nth(c.step, c.n, func() { panic(died{}) })
+			if _, err := h.send(t.Context(), h.batch("a.flac")); err != errDied {
+				t.Fatal(err)
+			}
+			h.at = func(string) {}
+			l.forget()
+			h.write("a.flac", music("another", aChunk+1))
+			h.becomes("changed", h.batch("a.flac"))
+			l.asks(c.asks)
+			if there := a.holds("a.flac"); there != "" {
+				t.Errorf("the library has a file of %d bytes", len(there))
+			}
+		})
+	}
+}
+
+// TestAStopWhileItReadsAgain: that reading can be stopped as any other, nothing
+// is called copied for it, and the next run begins it anew.
+func TestAStopWhileItReadsAgain(t *testing.T) {
+	for name, save := range map[string]int{"during the commit": 3, "after every outcome": 4} {
+		t.Run(name, func(t *testing.T) {
+			_, _, h := pair(t)
+			h.write("a.flac", "a")
+			batch := h.batch("a.flac")
+			h.at = nth("saved", save, func() { panic(died{}) })
+			if _, err := h.send(t.Context(), batch); err != errDied {
+				t.Fatal(err)
+			}
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+			h.at = nth("pause", 1, stop)
+			if results, err := h.send(ctx, batch); err != context.Canceled || outcomes(results) != "unknown" {
+				t.Errorf("the stopped run ended with %v and %+v", err, results)
+			}
+			h.at = func(string) {}
+			h.becomes("copied", batch)
+		})
+	}
+}
+
+// TestTheLastLookComesAfterTheLastReading: a restarted run reads one file after
+// the other, for hours where somebody is listening. What was found of the first
+// is old by then, so a file that changes meanwhile is not called copied, whether
+// the run comes to its end or is stopped there. Of one that it has not come to
+// yet it says nothing.
+func TestTheLastLookComesAfterTheLastReading(t *testing.T) {
+	for name, save := range map[string]int{"during the commit": 3, "after every outcome": 4} {
+		for _, stopped := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, stopped %v", name, stopped), func(t *testing.T) {
+				_, _, h := pair(t)
+				for _, name := range []string{"a.flac", "b.flac", "c.flac"} {
+					h.write(name, name)
+				}
+				h.at = nth("saved", save, func() { panic(died{}) })
+				batch := h.batch("a.flac", "b.flac", "c.flac")
+				if _, err := h.send(t.Context(), batch); err != errDied {
+					t.Fatal(err)
+				}
+				ctx, stop := context.WithCancel(t.Context())
+				defer stop()
+				h.at = nth("pause", 2, func() { // b's reading; a's is over
+					h.write("a.flac", "another")
+					if stopped {
+						stop()
+					}
+				})
+				want := "changed copied copied"
+				if stopped {
+					want = "changed unknown unknown"
+				}
+				if results, err := h.send(ctx, batch); err != ctx.Err() || outcomes(results) != want {
+					t.Errorf("the run ended with %v and %+v, want %s", err, results, want)
+				}
+			})
+		}
+	}
+}
+
+// TestManyThingsGoWrongAtOnce breaks requests and ends the bridge at random,
+// again and again, until a run is done, and in every other turn the files at home
+// change meanwhile. Whatever came together: a file that is called copied is
+// (home.holds), and what is left in the library holds no byte of anybody's.
+func TestManyThingsGoWrongAtOnce(t *testing.T) {
+	a, l, h := pair(t)
+	turns := 60
+	if testing.Short() {
+		turns = 10
+	}
+	copied, changed := 0, 0
+	for turn := range turns {
+		by, restless := rand.New(rand.NewPCG(uint64(turn), 2023)), turn%2 == 1
+		batch, _ := mixed(a, h, fmt.Sprintf("%02d", turn))
+		names := make([]string, len(batch))
+		for i, f := range batch {
+			names[i] = f.Name
+		}
+		// change picks one of the files and what is to happen to it. Nothing more
+		// does once its name leads to something else: whoever opens a pipe waits.
+		change := func() func() {
+			c, at := homeChanges[by.IntN(len(homeChanges))], h.path(names[by.IntN(len(names))])
+			if c.replaces && runtime.GOOS == "windows" {
+				c = homeChanges[0]
+			}
+			return func() {
+				if now, err := os.Lstat(at); err == nil && now.Mode().IsRegular() {
+					should(t, c.do(at))
+				}
+			}
+		}
+		tricks := []trick{
+			pass, pass, pass, pass, swallowed, unanswered, halved, twice, spoiled,
+			code(http.StatusServiceUnavailable, "space_unknown"), said(http.StatusBadGateway, "<html>"),
+		}
+		for _, what := range []string{"create", "list", "status", "chunk", "chunk", "commit", "delete"} {
+			for range by.IntN(4) {
+				do := tricks[by.IntN(len(tricks))]
+				if what != "chunk" && what != "create" && len(tricks) > 8 {
+					do = tricks[by.IntN(8)] // no body to spoil
+				}
+				if restless && what != "delete" && by.IntN(6) == 0 { // a DELETE comes after the last look
+					do = meanwhile(change())
+				}
+				l.on(what, do)
+			}
+		}
+		h.record = nil
+		runs, err := 0, error(nil)
+		var results []cloudcopy.Result
+		for ; runs < 60; runs++ {
+			die := func(string) {}
+			if by.IntN(2) == 0 {
+				die = dying(1 + by.IntN(40))
+			}
+			h.at = func(step string) {
+				if restless && step == "pause" && by.IntN(4) == 0 {
+					change()()
+				}
+				die(step)
+			}
+			if results, err = h.send(context.Background(), batch); err == nil {
+				break
+			}
+			if err == errDied {
+				batch = h.batch(names...) // the next start sees them as they are then
+			}
+		}
+		if err != nil {
+			t.Fatalf("turn %d is not done after %d runs: %v, %+v; %s", turn, runs, err, results, l.requests())
+		}
+		for i, r := range results {
+			allowed := []cloudcopy.Outcome{cloudcopy.OutcomeCopied, cloudcopy.OutcomeUnknown, cloudcopy.OutcomeFailed, cloudcopy.OutcomeDamaged}
+			switch i {
+			case 3:
+				allowed = []cloudcopy.Outcome{cloudcopy.OutcomeRefused}
+			case 4:
+				allowed[0] = cloudcopy.OutcomeOther
+			}
+			if restless {
+				allowed = append(allowed, cloudcopy.OutcomeChanged, cloudcopy.OutcomeUnreadable)
+			}
+			if !slices.Contains(allowed, r.Outcome) {
+				t.Errorf("turn %d: %s is %+v; %s", turn, batch[i].Name, r, l.requests())
+			}
+			switch r.Outcome {
+			case cloudcopy.OutcomeCopied:
+				copied++
+			case cloudcopy.OutcomeChanged, cloudcopy.OutcomeUnreadable:
+				changed++
+			}
+		}
+		for _, s := range a.sessions() {
+			for _, f := range s.Files {
+				if f.Offset != 0 {
+					t.Errorf("turn %d left %d bytes of %s in the library; %s", turn, f.Offset, f.Path, l.requests())
+				}
+			}
+		}
+		l.forget()
+		l.mu.Lock()
+		clear(l.plan)
+		l.mu.Unlock()
+	}
+	t.Logf("%d files were copied and %d changed in %d turns", copied, changed, turns)
+	if copied < turns || changed < turns/10 {
+		t.Error("too few to show anything")
+	}
+}
