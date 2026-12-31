@@ -220,6 +220,7 @@ func TestTheDiskKeepsEachWord(t *testing.T) {
 	})
 	s.begins()
 	s.ends(nil)
+	closed(t, s.home)
 	if s.home.Stop(); all < 80 || len(before.Copied) < 6 {
 		t.Errorf("after %d steps the disk calls %d files copied", all, len(before.Copied))
 	}

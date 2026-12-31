@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -170,7 +171,7 @@ func TestACancelInTheLaterTry(t *testing.T) {
 	h.Move(one, "aside.flac")
 	s.on(func(w http.ResponseWriter, r *http.Request, library http.Handler) {
 		if asking(r) == "check" && s.about("A/1.flac") == 2 {
-			h.Move("aside.flac", one)
+			should(t, os.Rename(h.At("aside.flac"), h.At(one)))
 		}
 		library.ServeHTTP(w, r)
 	})

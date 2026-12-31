@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -29,14 +30,33 @@ func calls(t *testing.T) int {
 }
 
 // atCall has h do what once, before the n-th call to a disk from now on, on the goroutine
-// that makes it.
-func atCall(h *cloudcopy.Home, n int, what func()) {
+// that makes it. refused says that Windows did not let it, as it can while a file is read.
+func atCall(t *testing.T, h *cloudcopy.Home, n int, what func() error) (refused func() bool) {
 	var calls atomic.Int64
+	var no atomic.Bool
 	h.Touches(func(string) {
-		if calls.Add(1) == int64(n) {
-			what()
+		if calls.Add(1) != int64(n) {
+			return
+		}
+		if err := what(); err != nil && runtime.GOOS == "windows" {
+			no.Store(true)
+		} else if err != nil {
+			t.Error(err)
 		}
 	})
+	return no.Load
+}
+
+// closed requires that nothing of h's music is open any more, where the system says what is.
+// The collector closes a file that was left open, so one case may miss it, and not all.
+func closed(t *testing.T, h *cloudcopy.Home) {
+	t.Helper()
+	open, _ := filepath.Glob("/proc/self/fd/*")
+	for _, fd := range open {
+		if at, err := os.Readlink(fd); err == nil && strings.HasPrefix(at, h.Music) {
+			t.Errorf("%s is left open", strings.TrimPrefix(at, h.Music))
+		}
+	}
 }
 
 // judged requires that the copy has said nothing of a file but what it says of it when
@@ -98,13 +118,12 @@ func TestALibraryFolderThatGoesInTheMiddleOfACopy(t *testing.T) {
 					h.Put("other/"+name, strings.Repeat("x", len(body)))
 				}
 				h.Index("Music/C/4.flac")
-				atCall(h, n+1, func() {
-					if err := kind.do(h); err != nil {
-						t.Error(err)
-					}
-				})
+				refused := atCall(t, h, n+1, func() error { return kind.do(h) })
 				s.begins()
 				st := h.Comes(cloudcopy.CopyPaused, cloudcopy.CopyFinished, cloudcopy.CopyStopped)
+				if refused() {
+					t.Skip("Windows does not move a folder with a file that is read")
+				}
 				if st.State == cloudcopy.CopyFinished { // it went after the last look at a file
 					s.ends(nil)
 					return
@@ -137,7 +156,7 @@ func TestADiskThatHangsInTheMiddleOfACopy(t *testing.T) {
 			h, in, out := s.home, make(chan struct{}), make(chan struct{})
 			release := sync.OnceFunc(func() { close(out) })
 			t.Cleanup(release)
-			atCall(h, n+1, func() { close(in); <-out })
+			atCall(t, h, n+1, func() error { close(in); <-out; return nil })
 			if n%2 == 0 {
 				h.Look(20 * time.Millisecond)
 			}
@@ -165,10 +184,14 @@ func TestADiskThatHangsInTheMiddleOfACopy(t *testing.T) {
 	}
 }
 
+// folderless is the swap after which there is no file of that name.
+const folderless = "its folder gone"
+
 // swaps are the ways in which the file song.flac, of 40 bytes in the folder Music/A, is
 // another one from one moment to the next. Its size never shows that. From the first look
 // at it on, some are seen only by which file it is, or by the system's change time.
 var swaps = map[string]func(h *cloudcopy.Home) error{
+	folderless: func(h *cloudcopy.Home) error { return os.Rename(h.At("Music/A"), h.At("elsewhere")) },
 	"written over": func(h *cloudcopy.Home) error {
 		return os.WriteFile(h.At("Music/A/song.flac"), []byte(music("another", 40)), 0o644)
 	},
@@ -195,7 +218,7 @@ var swaps = map[string]func(h *cloudcopy.Home) error{
 // its disk but the very last, on each of the three ways to the word copied: sent and
 // stored, there by a receipt and compared, received for a while and stored only then. One
 // that is another before the copy opens it, of the plan's size and time, is copied or
-// compared as it is then.
+// compared as it is then. One that is gone cannot be read, and this bridge says why.
 func TestAFileThatChangesInACopyIsNotCalledCopied(t *testing.T) {
 	const opened = 4 // the look at the library folder, the look at the file, its opening and what this shows
 	song := music("song", 40)
@@ -248,14 +271,21 @@ func TestAFileThatChangesInACopyIsNotCalledCopied(t *testing.T) {
 					if err := os.Symlink(h.Music, probe); err != nil && strings.Contains(how, "link") {
 						t.Skipf("no links here: %v", err)
 					}
-					atCall(h, n+1, func() {
-						if err := swap(h); err != nil {
-							t.Error(err)
-						}
-					})
+					refused := atCall(t, h, n+1, func() error { return swap(h) })
 					h.Begin()
+					if h.Comes(cloudcopy.CopyFinished, cloudcopy.CopyPaused); refused() {
+						t.Skip("Windows does not give up the name of a file that is read")
+					}
+					want := cloudcopy.OutcomeChanged
+					if how == folderless {
+						want = cloudcopy.OutcomeUnreadable
+					}
 					if n >= opened || how != "written over, its time put back" && how != "another file of its size and time" {
-						h.Finishes(cloudcopy.Fates{cloudcopy.OutcomeChanged: {"Music/A/song.flac"}})
+						_, files := h.Finishes(cloudcopy.Fates{want: {"Music/A/song.flac"}})
+						if says := files["Music/A/song.flac"].Reason; (says != "") != (how == folderless) {
+							t.Errorf("this bridge says of it %q", says)
+						}
+						closed(t, h)
 						return
 					}
 					fates, _ := h.Fates(h.Comes(cloudcopy.CopyFinished))
@@ -270,4 +300,31 @@ func TestAFileThatChangesInACopyIsNotCalledCopied(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestAFileThatChangesWhileAnotherIsCompared is not called copied: the last look at each file
+// comes once all of them are read.
+func TestAFileThatChangesWhileAnotherIsCompared(t *testing.T) {
+	c := newCloud(t)
+	h := c.home()
+	for _, name := range []string{"A/1.flac", "A/2.flac"} {
+		c.got(name, "a song")
+		h.Put("Music/"+name, "a song")
+	}
+	h.Index("Music/A/1.flac", "Music/A/2.flac")
+	h.Plan("Music")
+	h.Ready()
+	// Somebody listens: the copy waits for half a minute before it asks the library about
+	// the two, and for five seconds before it reads each.
+	const second = 35 * time.Second
+	waited := time.Duration(0)
+	h.Playing.Store(1)
+	h.Hands.Free(func(d time.Duration) {
+		if waited <= second && waited+d > second {
+			should(t, os.WriteFile(h.At("Music/A/1.flac"), []byte("a tune"), 0o644))
+		}
+		waited += d
+	})
+	h.Begin()
+	h.Finishes(cloudcopy.Fates{cloudcopy.OutcomeChanged: {"Music/A/1.flac"}, cloudcopy.OutcomeCopied: {"Music/A/2.flac"}})
 }

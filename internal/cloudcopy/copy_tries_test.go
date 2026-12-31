@@ -116,6 +116,17 @@ func TestTheOneLaterTry(t *testing.T) {
 		{"its session went", gone(false, false), cloudcopy.Fates{cloudcopy.OutcomeCopied: {one, two}}, 2, 2},
 		{"its session went once it was stored", gone(false, true), cloudcopy.Fates{cloudcopy.OutcomeCopied: {one, two}}, 2, 1},
 		{"each session goes", gone(true, false), cloudcopy.Fates{cloudcopy.OutcomeUnknown: {one, two}}, 2, 2},
+		{"it was received, and goes before it is stored", func(t *testing.T, s *scene) {
+			var lost atomic.Bool
+			s.late(func(name string) bool { return name == "A/1.flac" && !lost.Load() })
+			late := s.wire
+			s.on(func(w http.ResponseWriter, r *http.Request, library http.Handler) {
+				if asking(r) == "check" && s.about("A/1.flac") == 2 && !lost.Swap(true) {
+					should(t, os.Remove(filepath.Join(s.root, "A", "1.flac")))
+				}
+				late(w, r, library)
+			})
+		}, cloudcopy.Fates{cloudcopy.OutcomeCopied: {one, two}}, 3, 2},
 		{"two commits fail", func(_ *testing.T, s *scene) {
 			looks := func(paths []string) error {
 				if len(paths) == 1 && filepath.Base(paths[0]) == "1.flac" {
@@ -144,7 +155,13 @@ func TestTheOneLaterTry(t *testing.T) {
 			s := pair2(t)
 			c.do(t, s)
 			s.home.Begin()
-			s.home.Finishes(c.want)
+			_, files := s.home.Finishes(c.want)
+			for name, f := range files {
+				if ours, theirs := c.want[cloudcopy.OutcomeUnreadable] != nil && name == one, c.want[cloudcopy.OutcomeFailed] != nil && name == one; ours != (f.Reason != "") ||
+					theirs != (f.LibraryReason != "") {
+					t.Errorf("of %s this bridge says %q and the library %q", name, f.Reason, f.LibraryReason)
+				}
+			}
 			sessions := 0
 			for _, names := range s.creates() {
 				if slices.Contains(names, "A/1.flac") {
@@ -221,13 +238,24 @@ func TestALibraryThatBringsInOneFileACommit(t *testing.T) {
 }
 
 // TestACopyGivesWayToWhoeverListens for half a minute before it asks the library something,
-// and for five seconds before each part of a file that it reads or sends; and not at all
-// where nobody listens.
+// and for five seconds before each part of a file that it reads, to send it or to compare
+// it, or sends; and not at all where nobody listens.
 func TestACopyGivesWayToWhoeverListens(t *testing.T) {
 	for _, listens := range []bool{true, false} {
 		t.Run(fmt.Sprint(listens), func(t *testing.T) {
-			s := pair2(t)
-			h := s.home
+			c := newCloud(t)
+			c.got("A/0.flac", "sent by a bridge")
+			h := c.home()
+			s := &scene{cloud: c, home: h, sent: map[string]string{"A/1.flac": music("1", 2*aChunk+7), "A/2.flac": "a short song"},
+				want: cloudcopy.Fates{cloudcopy.OutcomeCopied: {"Music/A/0.flac", "Music/A/1.flac", "Music/A/2.flac"}}, had: c.files()}
+			h.Put("Music/A/0.flac", "sent by a bridge")
+			for name, body := range s.sent {
+				h.Put("Music/"+name, body)
+			}
+			h.Index("Music/A/2.flac")
+			h.Plan("Music")
+			h.Ready()
+			c.was()
 			if listens {
 				h.Playing.Store(1)
 			}
@@ -255,7 +283,7 @@ func TestACopyGivesWayToWhoeverListens(t *testing.T) {
 			mu.Lock()
 			defer mu.Unlock()
 			const long, short = 30 * time.Second, 5 * time.Second
-			want := map[string][]time.Duration{"check": {long}, "capacity": {long}, "create": {2 * short}, "chunk": {short, short, short, short}, "commit": {0}}
+			want := map[string][]time.Duration{"check": {long}, "capacity": {short + long}, "create": {2 * short}, "chunk": {short, short, short, short}, "commit": {0}}
 			if !listens {
 				want = map[string][]time.Duration{"check": {0}, "capacity": {0}, "create": {0}, "chunk": {0, 0, 0, 0}, "commit": {0}}
 			}

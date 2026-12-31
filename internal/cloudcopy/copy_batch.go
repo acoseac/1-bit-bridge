@@ -76,7 +76,7 @@ func pick(files []file, most int, bytes int64) []file {
 			}
 			break
 		}
-		if n == 0 || dir != folder {
+		if dir != folder {
 			folder, start = dir, len(out)
 		}
 		out = append(out, unit...)
@@ -156,7 +156,7 @@ func (c *copying) weigh(ctx context.Context, files []file) (rest []file, err err
 		f.tries++
 		settled = append(settled, f)
 	}
-	if settled, err = c.compare(ctx, settled); err != nil || len(settled) == 0 {
+	if err = c.compare(ctx, settled); err != nil || len(settled) == 0 {
 		return rest, err
 	}
 	return rest, c.done(ctx, settled, false)
@@ -209,24 +209,18 @@ func (c *copying) send(ctx context.Context, files []file) error {
 		next.batch, next.record = ids, &rec
 		return c.become(ctx, &next, nil)
 	}
-	var stale map[int]bool
-	b.Record, stale = anew(c.own.record)
+	b.Record = anew(c.own.record)
 	results, err := Send(r.ctx, b)
 	if err == nil {
-		var out []file
-		for i, f := range files {
-			if stale[i] {
-				continue
-			}
-			got := results[i]
+		for i, got := range results {
+			f := &files[i]
 			f.outcome, f.reason, f.said, f.digest = got.Outcome, got.Reason, got.At.UnixNano(), ""
 			if got.Outcome == OutcomeCopied || got.Outcome == OutcomeReceived {
 				f.digest = got.Digest
 			}
 			f.tries++
-			out = append(out, f)
 		}
-		return c.done(ctx, out, true)
+		return c.done(ctx, files, true)
 	}
 	if r.ctx.Err() != nil {
 		return context.Cause(r.ctx)
@@ -256,26 +250,22 @@ func (c *copying) send(ctx context.Context, files []file) error {
 	return stops
 }
 
-// anew is rec, where an earlier run of a batch stopped, for the next run. What that
-// one found wrong at home may be the word of a disk that was away: the file is judged
-// again where the library's session has it. stale are the others, which no run of this
-// session can judge: they get no outcome with it, and are left for a later batch.
-func anew(rec *SessionRecord) (_ *SessionRecord, stale map[int]bool) {
+// anew is rec, where an earlier run of a batch stopped, for the next run. What that one
+// found wrong at home with a file of its session may have been its own end, by a disk
+// that went away or by a press: the file is judged again. What it found wrong with one
+// that has no id there yet, it found before it ended (session.known).
+func anew(rec *SessionRecord) *SessionRecord {
 	if rec == nil {
-		return nil, nil
+		return nil
 	}
 	next := *rec
-	next.Files, stale = slices.Clone(rec.Files), map[int]bool{}
+	next.Files = slices.Clone(rec.Files)
 	for i := range next.Files {
-		switch f := &next.Files[i]; {
-		case !lost(f.Outcome):
-		case f.ID == "":
-			stale[i] = true
-		default:
+		if f := &next.Files[i]; f.ID != "" && lost(f.Outcome) {
 			f.Outcome, f.Reason, f.At = "", "", time.Time{}
 		}
 	}
-	return &next, stale
+	return &next
 }
 
 // done writes down what became of files and, with over, that their batch is, in one
@@ -302,7 +292,7 @@ func (c *copying) done(ctx context.Context, files []file, over bool) error {
 		next.batch, next.record = nil, nil
 	}
 	if len(files) > 0 {
-		next.Moved, c.since, c.backoff = now.UTC(), time.Time{}, 0
+		c.forward(&next)
 	}
 	if c.own.Outcomes[OutcomeReceived].Count == 0 {
 		c.every, c.due = askFirst, now.Add(askFirst)
@@ -344,7 +334,7 @@ func (c *copying) follow(ctx context.Context) error {
 			if err := c.homes(ctx, part); err != nil {
 				return err
 			}
-			if part, err = c.compare(ctx, part); err != nil {
+			if err := c.compare(ctx, part); err != nil {
 				return err
 			}
 			if err := c.done(ctx, part, false); err != nil {
@@ -357,14 +347,14 @@ func (c *copying) follow(ctx context.Context) error {
 
 // compare gives each of files the outcome that the library's word for it comes to.
 // What the library has by a receipt is read here whole, and held to its digest there,
-// by the tests that Send goes by: the last look at each comes when all are read.
-func (c *copying) compare(ctx context.Context, files []file) ([]file, error) {
+// by the tests that Send goes by: the last look at each comes when all are read. Where
+// it answers an error, nothing that it found counts.
+func (c *copying) compare(ctx context.Context, files []file) error {
 	r := c.reading(ctx)
 	defer r.halt(nil)
 	if c.part == nil {
 		c.part = make([]byte, digestPart)
 	}
-	files = slices.Clone(files)
 	read := make([]*source, len(files))
 	for i := range files {
 		f := &files[i]
@@ -383,8 +373,6 @@ func (c *copying) compare(ctx context.Context, files []file) ([]file, error) {
 			err = errChanged
 		}
 		switch {
-		case r.ctx.Err() != nil:
-			return nil, context.Cause(r.ctx)
 		case err != nil:
 			f.lose(err, c.now())
 		case is != f.word.SHA256:
@@ -400,10 +388,7 @@ func (c *copying) compare(ctx context.Context, files []file) ([]file, error) {
 			}
 		}
 	}
-	if r.ctx.Err() != nil {
-		return nil, context.Cause(r.ctx)
-	}
-	return files, nil
+	return context.Cause(r.ctx)
 }
 
 // reading is one go at files of the music, for the engine or for a comparison. A disk
@@ -462,7 +447,7 @@ func (r *reading) file(f file) BatchFile {
 		if err != nil {
 			return nil, err
 		}
-		return &opened{file: open, r: r, root: f.root}, nil
+		return &opened{open, r, f.root}, nil
 	}}
 }
 
@@ -498,36 +483,28 @@ func see(root string, f file) (fs.FileInfo, error) {
 }
 
 // opened is a file of the music as the engine reads it: each call to the disk goes
-// through touch, into a buffer that nothing else has.
+// through touch. One that does not come back ends the reading, and this go at the copy
+// with it: what it still writes, it writes into a buffer that nothing reads any more.
 type opened struct {
 	file *os.File
 	r    *reading
 	root int
-	lost bool // a call may still be at it
 }
 
 func (o *opened) ReadAt(p []byte, at int64) (int, error) {
-	into := o.r.spare
-	if len(into) < len(p) {
-		into = make([]byte, max(len(p), maxChunk))
+	if len(o.r.spare) < len(p) {
+		o.r.spare = make([]byte, max(len(p), maxChunk))
 	}
-	o.r.spare = nil // what comes late is written there
-	n, err := disk(o.r, o.root, func() (int, error) { return o.file.ReadAt(into[:len(p)], at) })
-	if o.lost = o.lost || o.r.ctx.Err() != nil; !o.lost {
-		o.r.spare = into
-	}
+	into := o.r.spare[:len(p)]
+	n, err := disk(o.r, o.root, func() (int, error) { return o.file.ReadAt(into, at) })
 	return copy(p, into[:n]), err
 }
 
-func (o *opened) Stat() (fs.FileInfo, error) {
-	info, err := disk(o.r, o.root, o.file.Stat)
-	o.lost = o.lost || o.r.ctx.Err() != nil
-	return info, err
-}
+func (o *opened) Stat() (fs.FileInfo, error) { return disk(o.r, o.root, o.file.Stat) }
 
-// Close waits for no call that is still at the file: some systems do.
+// Close waits for no call that may still be at the file: some systems do.
 func (o *opened) Close() error {
-	if o.lost {
+	if o.r.ctx.Err() != nil {
 		go o.file.Close()
 		return nil
 	}

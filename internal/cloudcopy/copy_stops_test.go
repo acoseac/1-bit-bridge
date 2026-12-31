@@ -279,6 +279,18 @@ func TestWhatPausesACopyUntilSomebodyResumesIt(t *testing.T) {
 	}{
 		{"no room for the next batch", "library-full", cloudcopy.KindFull, "", 2*aChunk + 7 + 12 - 1000, func(s *scene) { s.free.Store(1000) }, func(s *scene) { s.free.Store(1 << 40) }, false},
 		{"no room at the create", "library-full", cloudcopy.KindFull, "insufficient_storage", 0, func(s *scene) { s.answers("create", refusal(http.StatusInsufficientStorage, "insufficient_storage")) }, nil, false},
+		{"no room at the create, and no word of how much", "library-full", cloudcopy.KindFull, "insufficient_storage", 0, func(s *scene) {
+			s.on(func(w http.ResponseWriter, r *http.Request, library http.Handler) {
+				switch what := asking(r); {
+				case what == "create":
+					refusal(http.StatusInsufficientStorage, "insufficient_storage")(w, r)
+				case what == "capacity" && len(s.creates()) > 0:
+					refusal(http.StatusServiceUnavailable, "space_unknown")(w, r)
+				default:
+					library.ServeHTTP(w, r)
+				}
+			})
+		}, nil, false},
 		{"no room for a chunk", "library-full", cloudcopy.KindFull, "insufficient_storage", 0, func(s *scene) {
 			s.answers("chunk", nil, refusal(http.StatusInsufficientStorage, "insufficient_storage"))
 		}, nil, true},
@@ -286,6 +298,17 @@ func TestWhatPausesACopyUntilSomebodyResumesIt(t *testing.T) {
 		{"no copies, by the check", "library-takes-none", "", "", 0, func(s *scene) { s.answers("check", refusal(http.StatusNotFound, "not_found")) }, nil, false},
 		{"no copies, by the create", "library-takes-none", cloudcopy.KindNotSupported, "no_replace_unsupported", 0, func(s *scene) { s.answers("create", refusal(http.StatusConflict, "no_replace_unsupported")) }, nil, false},
 		{"no copies, by the commit", "library-takes-none", cloudcopy.KindNotSupported, "storage_not_durable", 0, func(s *scene) { s.answers("commit", refusal(http.StatusConflict, "storage_not_durable")) }, nil, false},
+		{"no copies, once it has received the files", "library-takes-none", "", "", 0, func(s *scene) {
+			s.late(func(string) bool { return true })
+			late := s.wire
+			s.on(func(w http.ResponseWriter, r *http.Request, library http.Handler) {
+				if asking(r) == "check" && len(s.checks()) > 1 {
+					refusal(http.StatusNotFound, "not_found")(w, r)
+					return
+				}
+				late(w, r, library)
+			})
+		}, nil, false},
 		{"no answer to the check", "library-bad-answer", "", "", 0, func(s *scene) { s.answers("check", nonsense) }, nil, false},
 		{"an answer for other files", "library-bad-answer", "", "", 0, func(s *scene) { s.answers("check", wrote(http.StatusOK, `{"files":[]}`)) }, nil, false},
 		{"no word of a session's files", "library-bad-answer", "", "", 0, func(s *scene) {
@@ -300,8 +323,12 @@ func TestWhatPausesACopyUntilSomebodyResumesIt(t *testing.T) {
 			s := pair2(t)
 			h := s.home
 			row.do(s)
+			waited := passing(h)
 			h.Begin()
 			st := h.Pauses(row.reason, "")
+			if waited() > time.Minute { // the first look at what it has received
+				t.Errorf("the copy is paused after %v", waited())
+			}
 			if st.Kind != row.kind || st.Cause != row.cause && row.kind != "" || st.ShortBytes != row.short || row.short > 0 && !strings.Contains(st.Message, fmt.Sprint(row.short)) {
 				t.Errorf("the copy is %s; want %s: %s and %d bytes short", brief(st), row.kind, row.cause, row.short)
 			}

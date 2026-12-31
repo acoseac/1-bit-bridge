@@ -463,11 +463,13 @@ func waiting(e SessionError) *stopped {
 
 // moved is a step forward: the library took more, or stored more.
 func (c *copying) moved() {
-	c.since, c.backoff = time.Time{}, 0
 	h := c.own.as(CopyRunning, nil)
-	h.Moved = c.now().UTC()
+	c.forward(h)
 	c.be(h)
 }
+
+// forward notes a step forward in h: the next wait is a first one.
+func (c *copying) forward(h *copyHead) { h.Moved, c.since, c.backoff = c.now().UTC(), time.Time{}, 0 }
 
 // pace comes before each part of a file that is read or sent. The copy is at work
 // then, and gives way for a moment to whoever listens.
