@@ -5359,8 +5359,9 @@ variables) and `TestTheConsoleTakesAFolderBesideTheOutputFolders`.
   file that names it. `KeepFiledSwitches` puts the leaf back as the file
   writes it, a relative folder as a relative one, where the writer left it as
   loaded. This leaf, since B2004 `upload.libraryLimitFile` and since B2023
-  `upload.receiver` and `cloudCopy.enabled`, which such a release refuses in
-  the file just as it does this one: the other variables such a writer saves
+  `upload.receiver`, `upload.receiverProofFile`,
+  `upload.receiverMaxBacklogBytes` and `cloudCopy.enabled`, which such a
+  release refuses in the file just as it does this one: the other variables such a writer saves
   are an older matter. The folder `upload.stagingDir` names in the file is then
   the one the next start may use, so `library add` asks for it as well,
   resolved beside the file as the load does it, under the lock and before the
@@ -5530,8 +5531,10 @@ variables) and `TestTheConsoleTakesAFolderBesideTheOutputFolders`.
   mount included, and the byte routes then serve what is under it — on a
   shared host, every world-readable file on the box. It refuses a folder that
   is or holds a set output folder (B1865), one that nests with another root
-  through a link (B796) and one that overlaps the uploads' folder (B1946);
-  none of these keeps a root to one part of the host.
+  through a link (B796), one that overlaps the uploads' folder (B1946) and
+  one that holds the proof document received music waits for
+  (`upload.receiverProofFile`, B2023); none of these keeps a root to one part
+  of the host.
   An unrecognised control name is a no-op PLUS a startup warning,
   never a config error: refusing would make a binary rolled BACK during an
   incident fail to start for every tenant at once. The warning names such
