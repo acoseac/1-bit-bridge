@@ -293,13 +293,16 @@ func (m *Manager) meet(ctx context.Context, doc sessionDoc, sid string, fd fileD
 	if mine != nil && mine.landed(info) {
 		return m.landed(ctx, doc, sid, fd, st, mine.receipt(doc.Root, sid), true)
 	}
+	if known && isOf(rec, info) {
+		return wasThere(fd, regular.String())
+	}
 	byProof := m.proofKind(doc.Root, doc.Proof) == manifest.ProofDocument ||
 		m.doubts(ctx, doc.Root, filepath.Join(doc.Root, filepath.FromSlash(fd.RelPath)))
-	if byProof && info.Size() == 0 && !(known && isOf(rec, info)) {
+	if byProof && info.Size() == 0 {
 		sayEmpty(sid, fd.RelPath)
 		return wasThere(fd, reasonEmpty)
 	}
-	if known && isOf(rec, info) || !whole || info.Size() != fd.Size || byProof {
+	if !whole || info.Size() != fd.Size || byProof {
 		return wasThere(fd, regular.String())
 	}
 	return m.landed(ctx, doc, sid, fd, st, m.receiptFor(doc, sid, fd, st), true)

@@ -187,6 +187,35 @@ func (b *mountedBridge) wantEmptySaid(t *testing.T, log *loggingtest.Recorder, f
 	}
 }
 
+// TestAClaimThatCannotBeReadHidesNoOther: one damaged record is no fault of the others of
+// its session. Their files have their receipts again after a start, and their paths are
+// known as claimed.
+func TestAClaimThatCannotBeReadHidesNoOther(t *testing.T) {
+	b := newMountedBridge(t)
+	files := []upFile{{"Album/01.flac", pattern(1, 3000)}, {"Album/02.flac", pattern(2, 3000)}, {"Album/03.flac", pattern(3, 3000)}}
+	s := b.send(t, sender, files...)
+	b.stop(t, s.ID, "folders synced", 3)
+	b.newIndex(t)
+	b.again()
+	claims := b.claims(t)
+	names, err := filepath.Glob(filepath.Join(b.places(b.root)[0].dir, s.ID, "*"+claimSuffix))
+	must(t, err)
+	if len(claims) != 3 || len(names) != 3 {
+		t.Fatalf("the claims are %+v in %q, want three", claims, names)
+	}
+	must(t, os.WriteFile(names[0], []byte("{"), 0o600))
+	for _, f := range files {
+		want := waitingLines(f)
+		if f.path == claims[0].Path {
+			want = []string{"present " + f.path}
+		}
+		wantLines(t, "a check", b.check(t, f), want)
+		if by := b.proof.claimant(b.at(f.path)); (by == "") != (f.path == claims[0].Path) {
+			t.Errorf("the path of %s is claimed by %q", f.path, by)
+		}
+	}
+}
+
 // TestALibraryThatIsAwayKeepsItsClaims: with the library away nobody can say what a
 // claim has left there, so the session stays, and its empty file goes once the library
 // is back.

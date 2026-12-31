@@ -691,6 +691,21 @@ func TestAFileInOtherLettersIsNotCalledStored(t *testing.T) {
 	}
 }
 
+// TestAKnownFileAsksNothingOfWhatWaits: a file the database knows as another session's is
+// there and no more, whatever else waits. On a disk that never syncs a folder everything
+// does, and a commit would go through all of it for each file.
+func TestAKnownFileAsksNothingOfWhatWaits(t *testing.T) {
+	b, f := newReceivingBridge(t, false), upFile{"Album/01.flac", pattern(1, 3000)}
+	s := b.send(t, sender, f)
+	wantLines(t, "the first commit", b.commit(t, b.send(t, sender, f).ID), []string{stored(f)})
+	index := &faulty{keeper: b.keeps, read: errors.New("database is locked")}
+	b.receipts = index
+	wantLines(t, "the commit", b.commit(t, s.ID), []string{"exists " + f.path + ": a file is there already"})
+	if n := index.asked.Load(); n != 0 {
+		t.Errorf("the database was asked %d times what waits, want none", n)
+	}
+}
+
 // TestWhatCannotBeReadAtAStartLeavesADoubt: a claim or a finished list that cannot be read
 // may be about any file, and one whose file cannot be looked at tells nothing of it now. So
 // the bridge reads no file any more that it has no receipt of: it is there, and a sync

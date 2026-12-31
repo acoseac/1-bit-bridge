@@ -257,7 +257,8 @@ func claimOf(doc sessionDoc, fid string) (*claim, error) {
 	return &c, nil
 }
 
-// claimsOf is every claim of a session that has not ended.
+// claimsOf is every claim of a session that has not ended, and what kept one from being
+// read, which is no fault of the others.
 func claimsOf(doc sessionDoc) (out []claim, err error) {
 	if _, err := os.Lstat(doc.path(endedName)); err == nil {
 		return nil, nil
@@ -267,11 +268,12 @@ func claimsOf(doc sessionDoc) (out []claim, err error) {
 		return nil, nil
 	}
 	for _, e := range entries {
-		if fid, ok := strings.CutSuffix(e.Name(), claimSuffix); ok && err == nil {
-			var c *claim
-			if c, err = claimOf(doc, fid); c != nil {
+		if fid, ok := strings.CutSuffix(e.Name(), claimSuffix); ok {
+			c, why := claimOf(doc, fid)
+			if c != nil {
 				out = append(out, *c)
 			}
+			err = cmp.Or(err, why)
 		}
 	}
 	return out, err
