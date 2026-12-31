@@ -108,18 +108,18 @@ Then the finished code was broken in one place at a time, and put back:
 
 | Break | Tests that failed |
 |---|---|
-| a sync makes a file `stored` | 20, `TestAFileOnAMountIsStoredByTheProofAlone` among them |
-| the claim is made without `O_EXCL` | 22, since no session is made there any more |
+| a sync makes a file `stored` | 25, `TestAFileOnAMountIsStoredByTheProofAlone` among them |
+| the claim is made without `O_EXCL` | 27, since no session is made there any more |
 | a commit goes on where its claim found something | `TestWhatHappensAsAFileIsPlaced` |
 | the claim is written down once it is made | `TestAClaimIsWrittenDownBeforeAnythingIsMade` and 4 more |
 | a file of another size passes | `TestOnlyAProofThatFitsMakesAFileStored` and 1 more |
 | a file older than its receipt passes | `TestOnlyAProofThatFitsMakesAFileStored`, `TestAPathThatWaitsIsNotTakenTwice` |
 | a list of any age counts | `TestOnlyAProofThatFitsMakesAFileStored`, `TestTheProofsStateIsSaidOnce` |
-| an empty file needs no mark | `TestAClaimAStopLeftIsLookedAfter`, `TestSomebodyElsesFileStaysAtAClaimedPath` |
+| an empty file needs no mark | `TestAClaimAStopLeftIsLookedAfter`, `TestSomebodyElsesFileStaysAtAClaimedPath` and 1 more |
 | a start brings back no landed claim | `TestWhatAStartBringsBackCounts`, `TestAPathThatWaitsIsNotTakenTwice` |
 | a start brings back no finished list | `TestWhatAStartBringsBackCounts` |
 | a start leaves the receipts of before the setting | `TestAReceiptThatWaitedForASyncWaitsForTheProof` and 1 more |
-| the receipt is not asked how it is proved | `TestAReceiptKeepsHowItIsProved` and 2 more |
+| the receipt is not asked how it is proved | `TestAReceiptKeepsHowItIsProved` and 3 more |
 | a landed file is received anew | `TestAReceiptTakesItsTimeFromTheClaim` |
 | a session forgets how its files are proved | `TestASessionBegunWithTheSettingCallsNothingStoredByASync` |
 | what has gone goes by its path | `TestAFileMissedOnceLeavesTheNextOneItsDay` |
