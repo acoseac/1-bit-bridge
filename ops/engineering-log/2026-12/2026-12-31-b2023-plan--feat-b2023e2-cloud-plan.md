@@ -70,10 +70,13 @@ a 429 in the middle, a state of a later release, an answer for other files, a re
 disk that hangs come from a seam in the place of the walk. Every plan that becomes ready is read page by page, and its
 counts, its sums, its order, and that no file is in two groups are held to what the status says.
 
-20,000 files took 1.2 seconds here, with 1.1 MiB more in the memory at the most. The state was read 1,094 times
-meanwhile, and the longest reading took 0.3 ms. The database alone, with 200,000 files (a throwaway test): adding them in
-parts of 200 took 3.1 seconds, the conflicts of names 1.4, which is the longest statement there is, the sums 0.2, and a
-page in the middle 0.2 ms.
+In one run of `TestALargeLibrary` here, a plan of 20,000 files took 1.0 seconds. The state was read 921 times meanwhile,
+and the longest reading took 0.17 ms. The largest `HeapAlloc` after a collection at a request to the library was 1,092
+KiB above the one before the plan. That is what was in use at those moments, and not a peak: nothing was measured between
+two requests.
+
+The database alone, with 200,000 files (a throwaway test): adding them in parts of 200 took 3.1 seconds, the conflicts
+of names 1.4, which is the longest statement there is, the sums 0.2, and a page in the middle 0.2 ms.
 
 `TestTheAddressOfALibrary` was red before the change in 27 rows. Each break below was made alone, on a copy built in
 through `go test -overlay`, and its test failed:
@@ -92,6 +95,8 @@ through `go test -overlay`, and its test failed:
 - What a listing leaves out is noticed by the songs that the index has there. In a library folder that was never scanned,
   and for a picture or a PDF, there is nothing to hold it against.
 - Files with lyrics go along with a whole library folder, and not with albums, playlists and mixes. The answer says so.
+- Whether every song of an album plays from another server (`Routed`), so that no folder here counts as the album's, is
+  read from the console's cached catalog, which a change of the routes alone does not renew.
 - The library's answers are as old as the plan. The part that sends has to ask again, and to compare the grant before
   every request.
 - That a plan was cancelled is not kept over a restart: the bridge then shows the one before it, or none.
