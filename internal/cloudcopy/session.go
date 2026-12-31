@@ -417,8 +417,10 @@ func (s *session) pair(got []wireFile) (at []int, left map[string]int, err error
 	return at, left, nil
 }
 
-// known has this run read file i whole, once. After a restart the record's
-// digest says what the file was, and only this one what it is.
+// known has this run read file i whole, once. The record of an earlier run says
+// what the file was, and only this reading what it is: a file with another
+// digest than the record's has changed, and so has every file whose digest the
+// record has lost, since nothing ties it any more to what was sent.
 func (s *session) known(ctx context.Context, i int) error {
 	f := &s.rec.Files[i]
 	if s.files[i].read {
@@ -430,7 +432,7 @@ func (s *session) known(ctx context.Context, i int) error {
 		return ctx.Err()
 	case err != nil:
 		s.lose(i, err)
-	case f.Digest != "" && f.Digest != digest:
+	case s.batch.Record != nil && f.Digest != digest:
 		s.lose(i, errChanged)
 	default:
 		s.files[i].read = true
@@ -587,17 +589,18 @@ func (s *session) judge(ctx context.Context, got []wireFile) (ended bool, err er
 		case as == OutcomeFailed:
 			file.failed = one.Reason
 			continue
-		case as == OutcomeOther || one.SHA256 != f.Digest:
-			as = OutcomeOther
-		default:
-			// These bytes are there. Are they still this file's?
+		case as != OutcomeOther:
+			// Bytes are there. They have to be those this run has read, whatever
+			// a record says of an earlier one, and still this file's.
 			if err := s.known(ctx, i); err != nil {
 				return false, err
 			}
 			if f.Outcome != "" {
 				continue
 			}
-			if err := file.look(); err != nil {
+			if one.SHA256 != f.Digest {
+				as = OutcomeOther
+			} else if err := file.look(); err != nil {
 				s.lose(i, err)
 				continue
 			}

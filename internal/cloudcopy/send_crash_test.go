@@ -197,7 +197,8 @@ func TestARecordOfSomethingElseIsNotActedOn(t *testing.T) {
 
 // TestWhatIsCopiedIsReadAgainAfterARestart: the record of an earlier run says
 // what the file was. Only a reading says what it is, whether the commit was
-// under way or every file had its outcome.
+// under way or every file had its outcome. A file whose name another one has in
+// the library needs none.
 func TestWhatIsCopiedIsReadAgainAfterARestart(t *testing.T) {
 	for name, at := range map[string]func(*home) func(string){
 		"during the commit":     func(*home) func(string) { return nth("saved", 3, func() { panic(died{}) }) },
@@ -212,23 +213,25 @@ func TestWhatIsCopiedIsReadAgainAfterARestart(t *testing.T) {
 			// Something that is not copied keeps the session until its DELETE.
 			h.write("damaged.flac", "d")
 			h.write("no.exe", "refused")
+			h.write("there.flac", "another one is there")
+			a.put("there.flac", "another program's")
 			if name != "before the first byte" {
 				l.on("chunk", pass, pass, pass, pass, pass, pass, spoiled, spoiled)
 			}
 			h.at = at(h)
-			names := []string{"same.flac", "changed.flac", "gone.flac", "damaged.flac", "no.exe"}
+			names := []string{"same.flac", "changed.flac", "gone.flac", "damaged.flac", "no.exe", "there.flac"}
 			if _, err := h.send(context.Background(), h.batch(names...)); err != errDied {
 				t.Fatal(err)
 			}
 			h.at = func(string) {}
 			// The next start sees the files as they are then: another one of
-			// the same size, and two that are not there. What the library said
-			// of the last one stands.
+			// the same size, and three that are not there. What the library says
+			// of the last two stands.
 			h.write("changed.flac", music("another", aChunk+1))
-			must(t, firstOf(h.root.Remove("gone.flac"), h.root.Remove("no.exe")))
-			want := "copied changed unreadable damaged refused"
+			must(t, firstOf(h.root.Remove("gone.flac"), h.root.Remove("no.exe"), h.root.Remove("there.flac")))
+			want := "copied changed unreadable damaged refused other"
 			if name == "before the first byte" {
-				want = "copied changed unreadable copied refused"
+				want = "copied changed unreadable copied refused unreadable"
 			}
 			h.becomes(want, h.batch(names...))
 			if left := a.sessions(); len(left) != 0 {
@@ -238,23 +241,55 @@ func TestWhatIsCopiedIsReadAgainAfterARestart(t *testing.T) {
 	}
 }
 
-// TestAFileThatChangedWhileTheBridgeWasDown: every byte was sent and no commit
-// asked for. The next start finds another file at home, and the library does not
-// get the old one.
-func TestAFileThatChangedWhileTheBridgeWasDown(t *testing.T) {
-	a, l, h := pair(t)
-	h.write("a.flac", music("a", aChunk+1))
-	h.at = nth("save", 3, func() { panic(died{}) })
-	if _, err := h.send(t.Context(), h.batch("a.flac")); err != errDied {
-		t.Fatal(err)
+// TestARecordWithoutADigestProvesNothing: the digest is what ties the library's
+// word to a file at home. Where the caller's disk has lost it, the file is not
+// called copied, on the record's word as little as on an answer that names no
+// digest either.
+func TestARecordWithoutADigestProvesNothing(t *testing.T) {
+	for name, save := range map[string]int{"before the create": 1, "during the commit": 3, "after every outcome": 4} {
+		t.Run(name, func(t *testing.T) {
+			_, l, h := pair(t)
+			h.write("a.flac", "a")
+			h.at = nth("saved", save, func() { panic(died{}) })
+			if _, err := h.send(t.Context(), h.batch("a.flac")); err != errDied {
+				t.Fatal(err)
+			}
+			h.at = func(string) {}
+			h.record.Files[0].Digest = ""
+			l.on("commit", bare)
+			h.becomes("changed", h.batch("a.flac"))
+		})
 	}
-	h.at = func(string) {}
-	l.forget()
-	h.write("a.flac", music("another", aChunk+1))
-	h.becomes("changed", h.batch("a.flac"))
-	l.asks("status delete")
-	if there := a.holds("a.flac"); there != "" {
-		t.Errorf("the library has the old file, of %d bytes", len(there))
+}
+
+// TestAFileThatChangedWhileTheBridgeWasDown: the next start finds another file
+// at home, before there was a session or once every byte was sent. The library
+// does not get the old one, nor the new one on the old one's record.
+func TestAFileThatChangedWhileTheBridgeWasDown(t *testing.T) {
+	for _, c := range []struct {
+		name, step string
+		n          int
+		asks       string
+	}{
+		{"before the create", "saved", 1, "list"},
+		{"before the commit", "save", 3, "status delete"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			a, l, h := pair(t)
+			h.write("a.flac", music("a", aChunk+1))
+			h.at = nth(c.step, c.n, func() { panic(died{}) })
+			if _, err := h.send(t.Context(), h.batch("a.flac")); err != errDied {
+				t.Fatal(err)
+			}
+			h.at = func(string) {}
+			l.forget()
+			h.write("a.flac", music("another", aChunk+1))
+			h.becomes("changed", h.batch("a.flac"))
+			l.asks(c.asks)
+			if there := a.holds("a.flac"); there != "" {
+				t.Errorf("the library has a file of %d bytes", len(there))
+			}
+		})
 	}
 }
 

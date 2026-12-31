@@ -28,7 +28,8 @@ Everything else has a name of its own, and what nobody can know is `unknown`.
   before it is asked for the first time, the outcomes before the session is deleted. The bridge can stop anywhere
   between them.
 - **After a restart every file is read again** before it is sent on or called copied. The times in the record prove
-  nothing about what happened while the bridge was off.
+  nothing about what happened while the bridge was off. A file with another digest than the record's is `changed`, and
+  so is one whose digest the record has lost. The first draft called that one copied, on the record's word alone.
 - **A second commit's answer replaces what the first one said of a file.** The library can have lost it since.
 
 ### What was rejected
@@ -70,11 +71,13 @@ Each break below was made alone, on a copy built in through `go test -overlay`, 
 
 | Break | Test |
 |---|---|
-| `stored` is copied, whatever its digest | `TestTwoDigestsThatChangedPlaces` and `TestEveryOutcome` |
+| `stored` is copied, whatever its digest | `TestTwoDigestsThatChangedPlaces`, `TestStoredWithoutADigestIsNotCopied` and `TestEveryOutcome` |
 | no look at the file after the commit | `TestAFileThatChangesAtHomeIsNotCopied` |
 | the files sent again after a lost commit | `TestACommitIsAskedForUntilItAnswers`, `TestACommitThatTakesLong` and five more |
 | a session with another mark taken up | `TestTwoSendersWithOneToken` |
 | copied after a restart without reading again | `TestWhatIsCopiedIsReadAgainAfterARestart` and two more |
+| a record that has lost a digest believed | `TestARecordWithoutADigestProvesNothing` |
+| a changed file sent anew on the old one's record | `TestAFileThatChangedWhileTheBridgeWasDown` |
 | the sign-in not compared | `TestNothingGoesOutUnderAnotherSignIn` |
 | a bare 401 read as signed out | `TestAnAnswerOfSomethingInBetween` |
 | the bridge's own offset, not the library's | `TestAnAnswerThatDoesNotCome` and, for a chunk's answer, `TestAFileThatDoesNotMove` |
@@ -91,9 +94,10 @@ Each break below was made alone, on a copy built in through `go test -overlay`, 
 
 Then a small program broke `session.go`, `library.go` and `digest.go` in 492 places, one at a time: a condition always
 true or never, a bound moved by one, a statement left out. That found what nobody had tested, among it the https address,
-the late read of the buffer, the bound of each kind of answer, a list that breaks off and a file nobody closes. Thirteen
-are left that no test notices: errors that the ended context repeats, branches nothing reaches, a second guard beside
-the first, answers `PROTOCOL.md` rules out, and a reason of exactly 200 characters.
+the late read of the buffer, the bound of each kind of answer, a list that breaks off, a file nobody closes and a file
+that changed before there was a session. Twelve are left that no test notices: errors that the ended context repeats,
+branches nothing reaches, a second guard beside the first, answers `PROTOCOL.md` rules out, and a reason of exactly 200
+characters.
 
 ### Left open
 

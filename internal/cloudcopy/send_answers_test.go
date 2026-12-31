@@ -389,6 +389,18 @@ func TestTwoDigestsThatChangedPlaces(t *testing.T) {
 	h.becomes("other other", h.batch("a.flac", "b.flac"))
 }
 
+// bare is an answer whose first file has lost its digest.
+var bare = altered(func(in map[string]any) { delete(files(in)[0], "sha256") })
+
+// TestStoredWithoutADigestIsNotCopied: "stored" speaks of the bytes whose digest
+// it names, so one that names none speaks of no file.
+func TestStoredWithoutADigestIsNotCopied(t *testing.T) {
+	_, l, h := pair(t)
+	h.write("a.flac", "a")
+	l.on("commit", bare)
+	h.becomes("other", h.batch("a.flac"))
+}
+
 // TestTheOrderOfAnAnswerIsItsOwn: the files are found by their paths, wherever
 // they stand in it.
 func TestTheOrderOfAnAnswerIsItsOwn(t *testing.T) {
