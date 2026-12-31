@@ -179,6 +179,9 @@ func (s *Server) copyChoice(w http.ResponseWriter, r *http.Request, kind string,
 			a, found := cat.AlbumByID(id)
 			c.Names = append(c.Names, cloudcopy.SongName(a.AlbumArtist, a.Title, a.FolderPath))
 			c.Songs = append(c.Songs, a.TrackPaths...)
+			if a.Routed { // a folder here of the same path holds none of its songs
+				return found, nil
+			}
 			for _, p := range a.TrackPaths {
 				folder := libraryFolderOf(p)
 				if in[folder] == id {

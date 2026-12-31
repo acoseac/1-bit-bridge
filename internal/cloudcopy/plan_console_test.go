@@ -230,6 +230,50 @@ func TestAPlanOfAnAlbum(t *testing.T) {
 	}
 }
 
+// TestAPlanOfAnAlbumFromElsewhere names the album's songs, and nothing here: no
+// folder is the album's own though it has the same path, neither that of a disc
+// nor the one above it. One song on this bridge's own disks makes them its folders.
+func TestAPlanOfAnAlbumFromElsewhere(t *testing.T) {
+	beside := []string{"Music/Set/CD1/disc.jpg", "Music/Set/CD1/notes.pdf", "Music/Set/booklet.pdf", "Music/Set/cover.jpg"}
+	for _, album := range []struct {
+		name        string
+		here, there []string // its songs
+		holds       cloudcopy.Files
+		asked       []string
+	}{
+		{"every song", nil, []string{"01", "02"},
+			cloudcopy.Files{cloudcopy.GroupElsewhere: {"The Band – 01", "The Band – 02"}}, []string{"capacity", "capacity"}},
+		{"one of two songs", []string{"01"}, []string{"02"},
+			cloudcopy.Files{cloudcopy.GroupElsewhere: {"The Band – 02"}, cloudcopy.GroupToSend: append([]string{"Music/Set/CD1/01.flac"}, beside...)},
+			[]string{"capacity", "check", "capacity"}},
+	} {
+		t.Run(album.name, func(t *testing.T) {
+			library := newCloud(t)
+			h := library.home()
+			for _, name := range beside {
+				h.Put(name, picture)
+			}
+			for _, song := range slices.Concat(album.here, album.there) {
+				row := h.Row("Music/Set/CD1/" + song + ".flac")
+				row.Album = "Set"
+				h.Add(row)
+				if slices.Contains(album.here, song) {
+					h.Put("Music/Set/CD1/"+song+".flac", "a song")
+				} else if err := h.Store.UpsertUPnPRouting(t.Context(), &manifest.UPnPRouting{SourcePath: row.Path, ServerUDN: "uuid:tv", ObjectID: song,
+					ResURL: "http://192.0.2.1/" + song}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			c := consoleOf(t, h)
+			c.plans(cloudcopy.ChoiceAlbums, c.idOf("albums", "Set"))
+			h.Holds(album.holds)
+			if was := library.was(); !slices.Equal(was, album.asked) {
+				t.Errorf("the library is asked %v, want %v", was, album.asked)
+			}
+		})
+	}
+}
+
 // TestAPlanOfAPlaylist takes each song once, with its folder's cover. What it
 // cannot take is named, each entry of it: one that plays from another device, one
 // that the library here hides as a duplicate, and one that is gone.
