@@ -1644,12 +1644,33 @@
   (`.track-name`) beside the button that plays the song, and is no part of that
   button or of its name. Up to 640px the number, the title, the duration and the
   button are named to their places on the first line: left to the grid's flow,
-  what comes after the facts in the row falls under them.
+  what comes after the facts in the row falls under them. The format and the
+  file's size share a line there, by the grid's dense flow, since the variant
+  marks stand between the two in the row.
+  **A song the search found** has the same button. It stands beside the link to
+  the song's album (`.row-song`) and never inside it, where a press of it would
+  open the album too. The search's answer says of such a song all that a list's
+  row says (`searchedTracks`), through the lists' own `hydrateTracks` and joined
+  by the exact path: `hydrateTracks` leaves out a song the library serves no row
+  of, such as a duplicate it has set aside. That song keeps its place and what the
+  index says of it, and has no button. So there can be fewer buttons than hits,
+  and the page keeps with each one the hit it was made for: by its place among
+  them the last button would save another song.
   **The dialog** is the browser's own, so it has no place in player.css's z-index
   ledger, and it holds the focus, closes on Escape and gives the focus back. It
   stands beside what a view draws again, so a redraw of its page (a variant
   job's, an output's switch) leaves it open, and a change of the address closes
-  it. While a request of it is out a press of any of its items does nothing.
+  it. A button that such a redraw took out of the page counts where it last was
+  (`at.spot`), so a taller page of the menu, or a smaller window, still moves the
+  menu inside the window. While a request of it is out a press of any of its items
+  does nothing.
+  **An album's "Add to playlist…"** stands after its heart and opens the menu at
+  its page of playlists, with no "Back", since nothing is behind it. It adds the
+  songs the page shows, which the panel tells the page at each list it draws
+  (`showing`): with one of the album's sources chosen, that source's alone, where
+  Play, Shuffle and Add to queue take the edition whole. On a wide screen the menu
+  opens under the button, as high as the room there and 240px at the least, and
+  scrolls: with many playlists it had moved up over Play and Shuffle.
   **The message** is one live region (`.player-say`), made as the player boots,
   since such a region says only what is written into it once it stands. It is
   not the bar's `.np-notice`, which does not go away by itself and hides the
@@ -1657,37 +1678,68 @@
   record (`env.added`), with the number it counts, and only where nothing was
   left out: what was left out, refused or broken off keeps the bar's own words,
   and the menu closes over none of them. Under an open dialog the page is inert,
-  this line with it, so what a request of the menu has to say closes it first.
+  this line with it, so what is said meanwhile waits and is said as that dialog
+  closes: of several an error before a success, otherwise the latest. An answer
+  closes the opening it was pressed in and no other, since the menu can be open
+  again by then, for another song. A name the bridge refuses is said beside its
+  field while that opening stands, and on the line once it is closed.
   **The marks** (`heartMarks`) are read again only after a change of the
   favorites, and stand on every row of the player's answers. A page that cannot
   read them leaves them out. What a save changed the page marks itself, from the bridge's answer:
   `paintHearts` goes by the mark a row has and not by its track's flag, which two
   lists can share, an edition's drawn again among them, so that the second would
-  stay without its heart.
+  stay without its heart. The page finds a song's rows by `songKey`, its twin of
+  `manifest.SongKey`, which lowers each letter by itself: of a whole string
+  JavaScript writes a capital sigma at a word's end as the final "ς", where Go
+  and the app write "σ". One table is asked of both
+  (`internal/manifest/testdata/song-key-cases.json`).
   **A song that plays from another bridge or a media server** is taken like any
   other, since `GET /v1/manifest` gives it to phones under the same path.
+  **A song whose path has a backslash in it**, which Linux and macOS allow, is not
+  saved: a phone's PUT writes each one as a slash, so after a phone's next save the
+  entry would name another song or none. Among others it is left out and counted
+  apart (`backslash`), since the words for a song that is gone are untrue of it,
+  and alone it is refused, 400 `backslash_in_name`, with what to do. Taking a heart
+  off such a path works as for any other.
   **On a demo bridge** the three saves are refused before their bodies are read,
   and the page shows neither playlists nor hearts to press.
   **Don't send a playlist's list back, or a heart as "the other one"; give a row
   a tenth cell, a listener or an icon for the menu, or hide its button at any
-  width; put the dialog in what a view draws again, or leave it open on another
-  address; say a success for a request that failed or was not answered, or in the
-  bar's own notice; mark a song but by `Hearts()`, or fail a page whose favorites
-  cannot be read; or let a demo bridge save.**
+  width; put a search hit's button inside its link, or take its song from the
+  button's place; put the dialog in what a view draws again, leave it open on
+  another address, or let an answer close a menu opened since; say a success for
+  a request that failed or was not answered, or in the bar's own notice; mark a
+  song but by `Hearts()`, or fail a page whose favorites cannot be read; or let a
+  demo bridge save.**
   `TestASongsMenuOffersWhatTheOutputPlays`,
   `TestALongListHasOneMenuAndOneListener`,
   `TestAHeartIsGivenAndTakenFromASongsMenu`,
   `TestANewPlaylistIsNamedAndATakenNameOffered`,
   `TestTheMenuClosesWithItsPage`,
   `TestASavesAnswerFindsThePageAsItIsThen`,
+  `TestAnAnswerClosesOnlyTheMenuItWasPressedIn`,
+  `TestWhatComesUnderAnOpenMenuIsSaidAsItCloses`,
+  `TestANameRefusedOnceItsMenuIsClosedIsSaidOnTheLine`,
+  `TestTheMenuStandsBesideItsButtonInsideTheWindow`,
+  `TestAMenuLeftOpenKeepsItsButtonsPlace`,
+  `TestASongTheSearchFindsHasTheSameMenu`,
+  `TestAFoundSongsRowHoldsItsMenuBesideItsLink`,
   `TestWhatAnAddToAPlaylistSays`, `TestAnAlbumsHeartIsItsOwn`,
-  `TestWhatIsAddedIsTheEditionShown`,
+  `TestAnAlbumsButtonOpensItsPlaylistsAtOnce`,
+  `TestWhatIsAddedIsTheEditionShown`, `TestWhatIsAddedIsTheSourceShown`,
+  `TestASongsKeyIsTheBridgesOnThePageToo`,
+  `TestAHeartIsOnEverySpellingOfItsSong`,
   `TestAnAddToAQueueSaysWhatWentIn`,
   `TestTheMessageStandsForSixSecondsAnErrorUntilDismissed`,
   `TestADemoBridgesMenuSavesNothing` and
   `TestARowsMenuStandsOnItsFirstLineOnAPhone` pin the page;
-  `TestEachPlaylistSaveRefusalHasItsWord`, `TestEachFavoriteRefusalHasItsWord`,
+  `TestEachPlaylistSaveRefusalHasItsWord`,
+  `TestASongAPhoneWouldRenameIsNotSaved`,
+  `TestAHeartOnASongAPhoneWouldRenameComesOff`,
+  `TestEachFavoriteRefusalHasItsWord`,
   `TestADemoBridgeSavesNothing`, `TestARoutedSongGoesWhereAPhoneFindsIt`,
+  `TestASongTheSearchFoundIsARowLikeAnyOther`,
+  `TestASearchWhoseRowsCannotBeReadKeepsItsHits`,
   `TestAHeartShowsOnEveryListOfThePlayer`,
   `TestTheMarksReadStandUntilTheFavoritesChange` and
   `TestFavoritesThatCannotBeReadMarkNothing` the routes and the marks.

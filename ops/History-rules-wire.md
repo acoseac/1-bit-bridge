@@ -169,8 +169,10 @@
   documents. A list that a page sent back would lose, on every device, what the
   page could not show, such as an entry of another source or a song this library
   does not have, and what a phone changed since the page was drawn. So the
-  console says what to add or to change, and the store works on what it holds,
-  under `Store.mu` and in one transaction.
+  console says what to add or to change, and the store works on what it holds.
+  `Store.mu` is what keeps a save whole: no other writer comes between its read
+  and its write. The two playlist saves also read inside the transaction that
+  writes, and `SetFavorite` reads before its own begins.
   **An add** writes new rows alone, after the highest stored position: a phone's
   positions may have gaps, and they are part of the table's key. A song is in
   the playlist already where an entry without an origin has its `SongKey`, what
@@ -191,6 +193,10 @@
   that changes the document sends the whole of it back. The body is counted at
   the most a phone's encoder writes for it, a slash as two bytes. What does not
   fit is refused whole. Taking a favorite away never is.
+  **A song whose path has a backslash in it**, which Linux and macOS allow, is not
+  saved: a PUT of either document writes each one as a slash, so after a phone's
+  next save the entry would name another song or none. The store does not look
+  for one. The console does, before it hands the store a song (`librarySongs`).
   **A favorite goes by a phone's key, not by the table's.** The tables key an
   entry by its exact strings, so a live entry and a removal mark of one song can
   stand side by side in two spellings, and a phone reads a key that is both as
@@ -201,6 +207,13 @@
   in place of one that has that very key. An album goes by the catalog's id for
   it in the same way. An entry with an origin is another source's and is never
   touched.
+  **Before it reads, `SetFavorite` deletes the removal marks that are past their
+  time**, as a phone's save does and by the same rules
+  (`collectFavoriteTombstonesLocked`). A mark counts toward what a phone can send
+  as a live entry does, so where no phone saves for months the favorites would
+  have stayed full. This clean-up is a write beside the save's own: it commits by
+  itself, with a revision and a notice of its own, also where the heart is then
+  refused or was so already.
   **It is never a legacy save**, which would hold back the clean-up of removal
   marks for 90 days. And the console is no device that syncs:
   `noteFavoriteDeviceTx` notes none of its writes (`ConsoleDeviceToken`), which
@@ -209,10 +222,11 @@
   **Don't write a playlist back from what a page shows, take an entry of another
   origin for this bridge's song, bring a deleted playlist back, make a second
   live playlist of one name (its ends trimmed, its capitals compared in Go),
-  write past what a phone's PUT may hold, save a heart as a legacy save, leave a
-  removal mark in another spelling beside a new heart or a live entry in another
-  spelling past its removal, read a song that is live and marked as removed as a
-  favorite, or note the console as a device that syncs.**
+  write past what a phone's PUT may hold, save a song whose path has a backslash,
+  save a heart as a legacy save, leave a removal mark in another spelling beside a
+  new heart or a live entry in another spelling past its removal, read a song that
+  is live and marked as removed as a favorite, or note the console as a device
+  that syncs.**
   `TestAnAddKeepsEveryStoredEntry`, `TestAnAddOfNothingNewWritesNothing`,
   `TestAnAddsStampIsAlwaysLaterThanTheStoredOne`,
   `TestAnAddBetweenAPhonesReadAndItsPutIsNotLost`,
@@ -225,7 +239,10 @@
   `TestAPhonesNextSaveMeetsTheConsolesHeart`,
   `TestTheConsoleIsNoDeviceThatSyncs`,
   `TestTheFavoritesStayWhatAPhoneCanSendBack`,
+  `TestAHeartCleansUpTheOldRemovalMarks`,
+  `TestAHeartLeavesTheMarksAPhoneMayStillNeed`,
   `TestAPhoneCanSendBackAPlaylistTheConsoleFilled`,
   `TestAPhoneCanSendBackFavoritesTheConsoleFilled`,
+  `TestWhatTheConsoleSavedIsTheSameAfterAPhonesPut`,
   `TestAPhonesPutOverAnOldReadMeetsTheConsolesSong` and
   `TestTheConsoleIsNamedWhereItWroteLast` pin it.

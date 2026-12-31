@@ -108,14 +108,14 @@ Before (or any time after) running `bridge init`, `bridge doctor` prints a punch
 
 ## Playlists and favorites in the web player
 
-The console's web player plays your library in the browser, or on the bridge's own player where there is one. Every song on the page of an album, a playlist or a mix, and on the Favorites page, has a **⋯** button at the end of its row, which opens the song's menu:
+The console's web player plays your library in the browser, or on the bridge's own player where there is one. Every song on the page of an album, a playlist or a mix, and on the Favorites page, has a **⋯** button at the end of its row, and so do the songs that a search finds. The button opens the song's menu:
 
 - **Add to this browser's queue**, or **Add to the bridge's queue**, whichever output is chosen in the player bar. If that output can't play the song, the menu says why.
 - **Add to playlist…** puts the song at the end of one of your playlists or into a new one. A song that is in the playlist already is not added again. The menu makes no second playlist of a name, because the app tells playlists apart by their names. It offers to add to the one that has the name instead.
 - **Add to favorites**, or **Remove from favorites**. A favorite has a heart after its title.
 - **Download**, the song's file as it is.
 
-An album's page has a heart for the album beside **Add to queue**, and a **⋯** that puts the songs it shows into a playlist. A line above the player bar says what each of these did.
+An album's page has a heart for the album beside **Add to queue**, and an **Add to playlist…** button. That button adds the songs the page shows. If the album comes from two sources and you have chosen one of them, it adds the songs of that source alone. A line above the player bar says what each of these did.
 
 These are the playlists and favorites of the 1-bit app. A change made here reaches a phone the next time the app syncs with the bridge, and everything else in them stays as it is. To take songs out of a playlist or to change their order, use the app. A demo bridge offers neither playlists nor favorites here.
 

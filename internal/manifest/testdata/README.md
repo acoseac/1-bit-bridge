@@ -18,7 +18,8 @@ LF, because a CRLF checkout would change every row's bytes.
 
 `song-key-cases.json` says what a phone knows a song by, path by path: the
 key of `SongKey` here (`TestSongKeyIsWhatAPhoneKnowsASongBy`) and of the web
-player's `songKey`, so the two cannot drift apart. The keys are written by
+player's `songKey` (`TestASongsKeyIsTheBridgesOnThePageToo`, in
+`internal/admin`), so the two cannot drift apart. The keys are written by
 hand, with every letter outside ASCII as an escape, so that how an accent is
 written can be read.
 
