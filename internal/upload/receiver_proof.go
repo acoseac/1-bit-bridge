@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -474,9 +475,10 @@ var (
 
 // readProof reads the proof document, whole or not at all. It is somebody else's file,
 // replaced as they like: no link is followed at its name, nothing but a regular file is
-// read, and never more than a document can hold. One of the future does not count once
-// this clock has come to its time either, nor does any that is not later than it. The
-// caller holds pass.
+// read, and never more than a document can hold. It has one reading or none: a member that
+// stands twice or in other letters is refused, both of which encoding/json takes, and so is
+// a name that is no text. One of the future does not count once this clock has come to its
+// time either, nor does any that is not later than it. The caller holds pass.
 func (m *Manager) readProof() (proofDocument, error) {
 	var out proofDocument
 	f, err := fsutil.OpenLockFileNoFollow(filepath.Dir(m.proof.file), filepath.Base(m.proof.file), "", 0, false)
@@ -499,9 +501,7 @@ func (m *Manager) readProof() (proofDocument, error) {
 			StoredAt *time.Time `json:"storedAt"`
 		} `json:"files"`
 	}
-	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.DisallowUnknownFields()
-	if dec.Decode(&doc) != nil || dec.Decode(&struct{}{}) != io.EOF ||
+	if jsonv2.Unmarshal(b, &doc, jsonv2.RejectUnknownMembers(true)) != nil ||
 		doc.SchemaVersion != 1 || doc.ListedAt == nil || doc.Files == nil || len(*doc.Files) > mostProofFiles {
 		return out, errProofForm
 	}

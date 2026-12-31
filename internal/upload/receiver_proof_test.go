@@ -330,6 +330,47 @@ func TestOnlyAProofThatFitsMakesAFileStored(t *testing.T) {
 	wantLines(t, "a check after the right proof", b.check(t, f), []string{stored(f)})
 }
 
+// TestADocumentThatCanBeReadTwoWaysIsNone: a member that stands twice, or in other
+// letters than its own, is one thing to one reader and another to the next, and a second
+// list can leave an entry the size and the time of the one that was there before. Such a
+// document is none, whatever else it says. The same one without that counts.
+func TestADocumentThatCanBeReadTwoWaysIsNone(t *testing.T) {
+	f := upFile{"Album/01.flac", pattern(1, 3000)}
+	const (
+		right = `{"schemaVersion":1,"listedAt":"TIME","files":[{"path":"Album/01.flac","size":3000,"storedAt":"TIME"}]}`
+		early = `"2026-01-01T00:00:00Z"`
+	)
+	docs := map[string]string{
+		"a second list by path alone": strings.TrimSuffix(strings.Replace(right, "01.flac", "02.flac", 1), "}") + `,"files":[{"path":"Album/01.flac"}]}`,
+		"a byte that is no text":      strings.Replace(right, "}]", `},{"path":"`+"\xff"+`.flac","size":1,"storedAt":"TIME"}]`, 1),
+	}
+	for name, other := range map[string]string{
+		"schemaVersion": "2", "listedAt": early, "files": "[]", "path": `"Album/02.flac"`, "size": "1", "storedAt": early,
+	} {
+		letters := strings.ToUpper(name[:1]) + name[1:]
+		docs[name+" twice"] = strings.Replace(right, `"`+name+`":`, `"`+name+`":`+other+`,"`+name+`":`, 1)
+		docs[letters] = strings.Replace(right, `"`+name+`":`, `"`+letters+`":`, 1)
+		docs[letters+" beside it"] = strings.Replace(right, `"`+name+`":`, `"`+letters+`":`+other+`,"`+name+`":`, 1)
+	}
+	for what, doc := range docs {
+		t.Run(what, func(t *testing.T) {
+			b := newMountedBridge(t)
+			b.land(t, f)
+			b.later(time.Second)
+			now := func(doc string) []byte {
+				return []byte(strings.ReplaceAll(doc, "TIME", b.now().Format(time.RFC3339Nano)))
+			}
+			b.put(t, now(doc))
+			if _, err := b.readProof(); !errors.Is(err, errProofForm) {
+				t.Errorf("the document %q is answered %v, want %v", doc, err, errProofForm)
+			}
+			wantLines(t, "a check after it", b.check(t, f), waitingLines(f))
+			b.put(t, now(right))
+			wantLines(t, "a check after the one it should be", b.check(t, f), []string{stored(f)})
+		})
+	}
+}
+
 // TestADocumentFromBeforeCountsNowhere: a document can be listed before the bridge turns
 // to another library folder, or before it starts, and come into its place after that,
 // and the clock it was listed by can be ahead by as much as is let pass. It stores
