@@ -1730,8 +1730,8 @@
   other files a second time, and its trash entry kept the client's spelling,
   so the restore did it again; an upload or a delete through a link to a
   directory scanned through the link (`Linked/Album/*` beside
-  `Real/Album/*`). The upload commit (`spellScanDirs`, on the planned dirs,
-  then planned again: two spellings of one folder are one scan) and the
+  `Real/Album/*`). The upload commit (`upload.SpellScanDirs`, on the planned
+  dirs, then planned again: two spellings of one folder are one scan) and the
   trash (`spellRel`: before the move for a delete, after it for a restore)
   map the path first; the B53 rescanner is handed a row's path and needs
   nothing. **Matched by identity, never by a fold of the name**: the entry

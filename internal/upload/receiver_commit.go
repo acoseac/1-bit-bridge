@@ -1,0 +1,644 @@
+package upload
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/acoseac/1-bit-bridge/internal/atomicwrite"
+	"github.com/acoseac/1-bit-bridge/internal/fsutil"
+	"github.com/acoseac/1-bit-bridge/internal/manifest"
+)
+
+// endedName is the finished list of a receiver's session, in the session's own
+// folder. A session that has one has ended: it is in no list, takes no chunk and
+// holds no staged bytes. Only its commit, asked again, still finds it.
+const endedName = "ended.json"
+
+// endedLife is how long a sender that lost the answer can ask for it again.
+const endedLife = 7 * 24 * time.Hour
+
+// endedList is what endedName holds, the files in the session's order.
+type endedList struct {
+	EndedAt time.Time   `json:"endedAt"`
+	Files   []endedFile `json:"files"`
+}
+
+// endedFile is one file of a session that ended. One with no digest was in the
+// library before, or the disk did not take it there (StateExists), and has no
+// receipt.
+type endedFile struct {
+	Path       string `json:"path"`
+	Size       int64  `json:"size"`
+	SHA256     string `json:"sha256,omitempty"`
+	ModTimeNS  int64  `json:"mtimeNs,omitempty"`
+	ReceivedAt int64  `json:"receivedAt,omitempty"`
+}
+
+// Received is what a receiver's commit answers.
+type Received struct {
+	Root     string
+	Files    []FileAnswer // every file of the session, in its order
+	ScanDirs []string     // library-relative folders that hold one of them now
+}
+
+// Why a file is not in the library, or not known to be, beside what the console's
+// commit says.
+var (
+	errBlocked     = errors.New(blocked.String())
+	errNotSynced   = errors.New("the disk did not take its bytes, so it has to be sent again")
+	errCopyLost    = errors.New("the library's disk did not keep the copy that was made of it; commit again")
+	errCannotPlace = errors.New("the library's storage cannot place a file without the risk of replacing one")
+	errIndex       = errors.New("the bridge's own database could not be asked or written")
+	errNoReceipt   = fmt.Errorf("%w; commit again", errIndex)
+)
+
+// Commit brings the files of a session of this owner into the library, and
+// answers for every one of them, failed ones too. The session ends once none has
+// failed, with its finished list in its folder; until then its next commit tries
+// the failed ones again. A commit asked again on an ended session answers from
+// that list, each file as it is now.
+//
+// ctx is the bridge's own and no request's: a commit goes on when its sender
+// goes away. Asked beside one that runs it answers ErrCommitRunning, where the
+// console's waits: a sender that lost its answer asks again. Beside ErrNotEnded
+// the result says what the library gained, for the scan.
+func (r *Receiver) Commit(ctx context.Context, sid string) (*Received, error) {
+	m := r.m
+	// Before the hold, which would tell somebody else that the session is there
+	// and busy.
+	if err := m.anothers(sid, r.owner); err != nil {
+		return nil, err
+	}
+	release := m.hold(sid, false)
+	if release == nil {
+		return nil, ErrCommitRunning
+	}
+	defer release()
+	doc, err := m.findOwned(sid, r.owner)
+	if err != nil {
+		return nil, err
+	}
+	if err := doc.going(); errors.Is(err, ErrNotFound) {
+		return m.receivedAgain(ctx, doc, sid)
+	} else if err != nil {
+		return nil, err
+	}
+	res, done, err := m.receiveAll(ctx, doc, sid)
+	if err != nil || len(done) < len(doc.Files) {
+		return res, err
+	}
+	return res, m.end(doc, sid, done)
+}
+
+// receiveAll is a commit's part in the library: the answers, and for the finished list
+// each file that has not failed.
+//
+// With a limit on the library it has the turn of every commit, the console's too, while
+// a chunk may take as long as its bytes keep coming. So a chunk of the session is waited
+// for before the turn, in it one that came since is not (receiveOne), and the end of the
+// session, which waits for one as well (dropParts), comes after it.
+func (m *Manager) receiveAll(ctx context.Context, doc sessionDoc, sid string) (*Received, []endedFile, error) {
+	if m.limit.file != "" {
+		for _, fd := range doc.Files {
+			m.locks.lock(sid + "/" + fd.ID)()
+		}
+		defer m.limit.turn.lock("")()
+	}
+	if err := m.mayCommit(doc); err != nil {
+		return nil, nil, err
+	}
+	m.limit.moved(doc.Files)
+	defer m.limit.moved(nil)
+
+	res := &Received{Root: doc.Root}
+	done := make([]endedFile, 0, len(doc.Files))
+	for _, fd := range doc.Files {
+		a, rec := m.receiveOne(ctx, doc, sid, fd)
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err // the bridge stops; what landed is found again
+		}
+		if a.State == StateFailed || a.State == StateReceived {
+			logger.Warn("a received file is not stored", "session", sid, "path", a.Path, "state", a.State, "reason", a.Reason)
+		}
+		if a.State != StateFailed {
+			done = append(done, endedFile{Path: a.Path, Size: a.Size, SHA256: a.SHA256, ModTimeNS: rec.ModTimeNS, ReceivedAt: rec.ReceivedAt})
+		}
+		if dir := path.Dir(a.Path); rec.Path != "" && !slices.Contains(res.ScanDirs, dir) {
+			res.ScanDirs = append(res.ScanDirs, dir)
+		}
+		res.Files = append(res.Files, a)
+	}
+	slices.Sort(res.ScanDirs)
+	return res, done, nil
+}
+
+// receiveOne brings one file into the library, or says what is there. A file
+// answered as stored or received comes with its receipt, and one that was brought in
+// and that the disk did not take there with one that names no digest.
+func (m *Manager) receiveOne(ctx context.Context, doc sessionDoc, sid string, fd fileDoc) (FileAnswer, manifest.UploadReceipt) {
+	if err := m.finishEmpty(doc, sid, fd); err != nil {
+		return notReceived(fd, err)
+	}
+	// The lock a chunk of this file takes, which with a limit is not waited for.
+	release := m.locks.take(sid+"/"+fd.ID, m.limit.file == "")
+	if release == nil {
+		return notReceived(fd, errIncomplete)
+	}
+	defer release()
+	st, err := doc.readState(fd.ID)
+	if err != nil {
+		return notReceived(fd, err)
+	}
+	// Validated again, as in commitOne: the manifest has been on the disk.
+	clean, err := ValidateRelPath(fd.RelPath)
+	dest := filepath.Join(doc.Root, filepath.FromSlash(clean))
+	if err == nil {
+		err = AssertRootContains(doc.Root, dest)
+	}
+	if err == nil {
+		err = m.refuseDataDir(doc.Root, dest)
+	}
+	if err != nil {
+		return notReceived(fd, err)
+	}
+	// The lock a commit of the console's and a restore take too.
+	defer m.destLocks.lock(destLockKey(dest))()
+
+	whole := fileRecordedComplete(st.Offset, fd.Size, st.SHA256)
+	info, what, err := look(doc.Root, clean, map[string]bool{})
+	switch {
+	case err != nil:
+		return notReceived(fd, err)
+	case what == blocked:
+		return notReceived(fd, errBlocked)
+	case what == other:
+		return wasThere(fd, what.String())
+	case what == regular:
+		return m.meet(ctx, doc, sid, fd, st, whole, info)
+	case !whole:
+		return notReceived(fd, errIncomplete)
+	}
+	return m.place(ctx, doc, sid, fd, st, dest)
+}
+
+func notReceived(fd fileDoc, why error) (FileAnswer, manifest.UploadReceipt) {
+	return FileAnswer{Path: fd.RelPath, Size: fd.Size, State: StateFailed, Reason: pathless(why)}, manifest.UploadReceipt{}
+}
+
+func wasThere(fd fileDoc, why string) (FileAnswer, manifest.UploadReceipt) {
+	return FileAnswer{Path: fd.RelPath, Size: fd.Size, State: StateExists, Reason: why}, manifest.UploadReceipt{}
+}
+
+// meet answers for a file that is at the path already. It stays as it is, and is
+// said to be there, with two exceptions. One this session brought in before has
+// its receipt. And where the database knows nothing of the file, while the session
+// has a whole file of that size, the file is read and compared once: that finds one
+// that landed as the bridge stopped, before its receipt was written.
+func (m *Manager) meet(ctx context.Context, doc sessionDoc, sid string, fd fileDoc, st fileState, whole bool, info fs.FileInfo) (FileAnswer, manifest.UploadReceipt) {
+	receipts, err := m.receipts.UploadReceipts(ctx, doc.Root, []string{fd.RelPath})
+	if err != nil {
+		logger.Error("the receipts cannot be read", "session", sid, "path", fd.RelPath, "err", err)
+		return notReceived(fd, errNoReceipt)
+	}
+	rec, known := receipts[fd.RelPath]
+	if known && rec.Session == sid && fits(rec, info) {
+		return m.byReceipt(ctx, rec, nil), rec
+	}
+	if known && isOf(rec, info) || !whole || info.Size() != fd.Size {
+		return wasThere(fd, regular.String())
+	}
+	return m.landed(ctx, doc, sid, fd, st, m.receiptFor(doc, sid, fd, st), true)
+}
+
+// landed answers for a file that is in its place, once it is synced there: one that
+// this commit has just renamed, or, with read set, one that was met there and is read
+// and compared. One that the disk does not take is there and no more, and the session
+// holds it no longer, so that it is compared no second time. What can pass, as when no
+// handle is left to open the file with, is a failure, which the next commit goes over.
+// That the bridge may not read a file lasts.
+func (m *Manager) landed(ctx context.Context, doc sessionDoc, sid string, fd fileDoc, st fileState, rec manifest.UploadReceipt, read bool) (FileAnswer, manifest.UploadReceipt) {
+	err := m.syncThere(ctx, &rec, read)
+	switch {
+	case err == nil:
+		m.recv.step("synced in place")
+		return m.writeDown(ctx, fd, rec)
+	case errors.Is(err, errNotSynced):
+		if kept := m.startOver(doc, fd, st, fileOf(rec), err); !errors.Is(kept, err) {
+			logger.Error("that a file starts over could not be written down", "session", sid, "path", fd.RelPath, "err", pathless(kept))
+		}
+		if !read {
+			a, _ := wasThere(fd, "it is in its place now, but the disk did not take its bytes")
+			rec.SHA256 = ""
+			return a, rec
+		}
+	case errors.Is(err, errPartChanged) && !read:
+		return wasThere(fd, "another file came to this path")
+	case !errors.Is(err, errPartChanged) && !errors.Is(err, fs.ErrPermission):
+		return notReceived(fd, err)
+	}
+	return wasThere(fd, regular.String())
+}
+
+// receiptFor begins the receipt of a file, whose size and time are still to be
+// asked of the file itself.
+func (m *Manager) receiptFor(doc sessionDoc, sid string, fd fileDoc, st fileState) manifest.UploadReceipt {
+	return manifest.UploadReceipt{Root: doc.Root, Path: fd.RelPath, SHA256: st.SHA256, Size: st.Offset,
+		Owner: doc.Owner, Session: sid, ReceivedAt: m.now().UnixNano()}
+}
+
+// syncThere syncs the file that is at a receipt's path, and answers nil only for the
+// bytes the receipt names. With read set the file is read for that, and gives the
+// receipt its time; else it has to have the time of the one that was renamed there.
+// It is looked at through the handle that syncs it and by its path, before and after:
+// one that another program wrote to, or put there meanwhile (errPartChanged), is not
+// the one that was read or renamed.
+//
+// A file that was synced before its rename is synced here again. Its entry in the
+// folder is a new one, and storage can write that with no size and no place of the
+// bytes, and add both only as the file itself is written next, as FAT does under
+// Linux: no sync of the folder brings them. This is no second try, since the sync
+// before has succeeded.
+//
+// A file whose sync has failed is not tried again while it is the same file: after
+// a restart too its bytes may be read from memory alone. The database keeps that,
+// as a receipt without a digest, which is none. Its synchronous(NORMAL) is enough
+// for it: a power cut that takes the row takes that memory too, and what is read
+// then is what the disk holds. Where it refuses the row, this process remembers the
+// file (lost), and the session has it no more (startOver).
+func (m *Manager) syncThere(ctx context.Context, rec *manifest.UploadReceipt, read bool) error {
+	name := fileOf(*rec)
+	f, err := m.recv.open(name)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	open, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if read {
+		rec.ModTimeNS = open.ModTime().UnixNano()
+	}
+	same := func() error {
+		info, err := os.Lstat(name)
+		if err == nil && (!info.Mode().IsRegular() || !os.SameFile(info, open) || !fits(*rec, info)) {
+			err = errPartChanged
+		}
+		return err
+	}
+	if err := same(); err != nil {
+		return err
+	}
+	this := lostFile{destLockKey(name), rec.ModTimeNS}
+	if _, lost := m.recv.lost.Load(this); lost {
+		err = errNotSynced
+	} else {
+		_, err = m.readAndSync(ctx, f, *rec, read)
+	}
+	if errors.Is(err, errNotSynced) {
+		m.recv.lost.Store(this, true)
+		none := *rec
+		none.SHA256 = ""
+		if err := m.receipts.PutUploadReceipt(context.WithoutCancel(ctx), none); err != nil {
+			logger.Error("that a file could not be synced could not be written down", "session", rec.Session, "path", rec.Path, "err", err)
+		}
+	}
+	if err == nil {
+		err = same()
+	}
+	return err
+}
+
+// openToSync opens a file that is read and synced: for writing too, which
+// Windows asks of a handle that syncs, and for reading alone where the bridge may
+// do no more.
+func openToSync(name string) (*os.File, error) {
+	f, err := os.OpenFile(name, os.O_RDWR, 0)
+	if errors.Is(err, fs.ErrPermission) {
+		f, _, err = fsutil.OpenAsFile(name)
+	}
+	return f, err
+}
+
+// readAndSync reads f, where read is set, and syncs it, and answers what the open
+// file says of itself then. Other bytes than the receipt's are errPartChanged, and
+// so is a file that was written to meanwhile. A sync that fails is errNotSynced,
+// and f is not to be synced again: that can succeed over bytes the first has lost.
+func (m *Manager) readAndSync(ctx context.Context, f *os.File, rec manifest.UploadReceipt, read bool) (fs.FileInfo, error) {
+	before, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if before.Size() != rec.Size {
+		return nil, errPartChanged
+	}
+	if read {
+		h := sha256.New()
+		if _, err := io.CopyBuffer(h, readerUntil{ctx, f}, make([]byte, 1<<20)); err != nil {
+			return nil, err
+		}
+		if hex.EncodeToString(h.Sum(nil)) != rec.SHA256 {
+			return nil, errPartChanged
+		}
+	}
+	if err := m.recv.syncFile(f); err != nil {
+		logger.Error("a received file could not be synced", "session", rec.Session, "path", rec.Path, "err", fsutil.ErrorWithoutPath(err))
+		return nil, errNotSynced
+	}
+	after, err := f.Stat()
+	if err == nil && (after.Size() != before.Size() || !after.ModTime().Equal(before.ModTime())) {
+		err = errPartChanged
+	}
+	return after, err
+}
+
+// readerUntil is r until ctx ends, so that a bridge that stops does not wait for
+// gigabytes.
+type readerUntil struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (r readerUntil) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.r.Read(p)
+}
+
+// place brings a whole staged file to a path where nothing is, by a rename that
+// replaces nothing. The bytes are read once more for it: where the session lies
+// in the library here, and elsewhere as they are copied into the library
+// (copyIn). The size and the time of its receipt are the staged file's, which a
+// rename keeps, and never the destination's, where another program can have put
+// a file of its own by then.
+func (m *Manager) place(ctx context.Context, doc sessionDoc, sid string, fd fileDoc, st fileState, dest string) (FileAnswer, manifest.UploadReceipt) {
+	part := doc.path(fd.ID + PartSuffix)
+	from, rec := part, m.receiptFor(doc, sid, fd, st)
+	_, gone, err := doc.stagedFile(fd.ID)
+	if gone {
+		err = errPartGone
+	} else if _, lost := m.recv.lost.Load(lostFile{at: part}); lost && err == nil {
+		err = errNotSynced
+	}
+	if err == nil && doc.staged() {
+		from = filepath.Join(doc.Root, StagingDirName, "."+newID()+".tmp")
+		if err = m.copyIn(ctx, doc, part, from, dest, st); err == nil {
+			defer func() { _ = os.Remove(from) }() // of a copy that landed, nothing is left there
+			m.recv.step("copied")
+		}
+	}
+	if err == nil {
+		var info fs.FileInfo
+		if info, err = m.lastLook(ctx, from, rec, from == part); err == nil {
+			rec.ModTimeNS = info.ModTime().UnixNano()
+		} else if from != part && (errors.Is(err, errPartChanged) || errors.Is(err, errNotSynced)) {
+			err = errCopyLost // which is no fault of the part's
+		}
+	}
+	// The part is of no more use. One whose sync failed is remembered until that is
+	// written down, which can fail too.
+	if why := err; errors.Is(why, errPartGone) || errors.Is(why, errPartChanged) || errors.Is(why, errNotSynced) {
+		if errors.Is(why, errNotSynced) {
+			m.recv.lost.Store(lostFile{at: part}, true)
+		}
+		if err = m.startOver(doc, fd, st, dest, why); errors.Is(err, why) {
+			m.recv.lost.Delete(lostFile{at: part})
+		}
+	}
+	// Reading takes long enough for the library to go away.
+	if err == nil {
+		err = m.stillThere(doc, dest)
+	}
+	if err == nil {
+		err = makeFolders(doc.Root, fd.RelPath)
+	}
+	if err != nil {
+		return notReceived(fd, err)
+	}
+	m.recv.step("folders made")
+	rec.ReceivedAt = m.now().UnixNano()
+	switch err := m.recv.rename(from, dest); {
+	case errors.Is(err, fs.ErrExist):
+		return wasThere(fd, "a file came to this path meanwhile")
+	case errors.Is(err, fsutil.ErrNoReplaceUnsupported):
+		return notReceived(fd, errCannotPlace)
+	case err != nil:
+		return notReceived(fd, err)
+	}
+	m.recv.step("renamed")
+	a, rec := m.landed(ctx, doc, sid, fd, st, rec, false)
+	if from != part && a.SHA256 != "" {
+		_ = os.Remove(part)
+		m.recv.step("part removed")
+	}
+	return a, rec
+}
+
+// lastLook is readAndSync for the staged file at name, which is closed again: a
+// file that is open cannot be renamed on Windows.
+func (m *Manager) lastLook(ctx context.Context, name string, rec manifest.UploadReceipt, read bool) (fs.FileInfo, error) {
+	f, err := m.recv.open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	return m.readAndSync(ctx, f, rec, read)
+}
+
+// makeFolders makes the folders of rel that are not there yet, one below the
+// other, and never the root. A link in the place of one is not followed.
+func makeFolders(root, rel string) error {
+	at, rest := root, rel
+	for {
+		name, more, deeper := strings.Cut(rest, "/")
+		if !deeper {
+			return nil
+		}
+		at, rest = filepath.Join(at, name), more
+		err := os.Mkdir(at, 0o755)
+		if errors.Is(err, fs.ErrExist) {
+			var info fs.FileInfo
+			if info, err = os.Lstat(at); err == nil && !info.IsDir() {
+				err = errBlocked
+			}
+		}
+		if err != nil {
+			return err
+		}
+	}
+}
+
+// writeDown writes the receipt of a file that is in its place and synced: as
+// stored where all its folders can be synced too, and else as received. A file
+// that is no longer the one that was placed gets none, and one the database
+// refuses stays where it is: the next commit reads it (meet).
+func (m *Manager) writeDown(ctx context.Context, fd fileDoc, rec manifest.UploadReceipt) (FileAnswer, manifest.UploadReceipt) {
+	a := FileAnswer{Path: rec.Path, Size: rec.Size, State: StateStored, SHA256: rec.SHA256}
+	if err := m.syncUp(rec, nil); err != nil {
+		a.State, a.Reason = StateReceived, notStored(err)
+	} else {
+		rec.StoredAt = m.now().UnixNano()
+	}
+	m.recv.step("folders synced")
+	if !stillFits(rec) {
+		return wasThere(fd, "another file came to this path")
+	}
+	// Written although the bridge stops: the file has landed.
+	if err := m.receipts.PutUploadReceipt(context.WithoutCancel(ctx), rec); err != nil {
+		logger.Error("a received file's receipt could not be written", "session", rec.Session, "path", rec.Path, "err", err)
+		return notReceived(fd, errNoReceipt)
+	}
+	m.recv.step("receipt written")
+	return a, rec
+}
+
+// end writes the finished list, to last a power cut, and the session has ended.
+// Where it cannot be written the session has not, and its commit is asked again.
+// On a platform that syncs no folder the file alone is synced.
+func (m *Manager) end(doc sessionDoc, sid string, files []endedFile) error {
+	name := doc.path(endedName)
+	b, err := json.Marshal(endedList{EndedAt: m.now().UTC(), Files: files})
+	if err == nil {
+		err = m.recv.durable(m.top(doc), name, b, ".ended-")
+	}
+	if errors.Is(err, atomicwrite.ErrNoDirectoryBarrier) {
+		err = atomicwrite.WriteBytesInExisting(name, b, ".ended-")
+	}
+	if err != nil {
+		_ = os.Remove(name) // one that landed and was not synced is no list
+		logger.Error("the finished list of a received session could not be written", "session", sid, "err", err)
+		return ErrNotEnded
+	}
+	m.recv.step("list written")
+	m.dropParts(doc, sid)
+	return nil
+}
+
+// top is the folder a session's own folder is synced up to: the library's, or
+// the one uploads are staged in.
+func (m *Manager) top(doc sessionDoc) string {
+	if doc.staged() {
+		return m.stagingDir
+	}
+	return doc.Root
+}
+
+// going is nil for a session that has not ended, and ErrNotFound for one that
+// has. The console's sessions leave nothing behind as they end.
+func (d sessionDoc) going() error {
+	if d.Owner == "" {
+		return nil
+	}
+	_, err := os.Lstat(d.path(endedName))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	} else if err == nil {
+		return ErrNotFound
+	}
+	return err
+}
+
+// dropParts removes what an ended session still has staged. It takes each file's
+// lock, so that a chunk that came late has written what goes here, or finds the
+// session ended.
+func (m *Manager) dropParts(doc sessionDoc, sid string) {
+	for _, fd := range doc.Files {
+		unlock := m.locks.lock(sid + "/" + fd.ID)
+		_ = os.Remove(doc.path(fd.ID + PartSuffix))
+		_ = os.Remove(doc.path(fd.ID + ".meta"))
+		unlock()
+	}
+	m.locks.forgetPrefix(sid + "/")
+}
+
+// receivedAgain answers for a session that has ended, from its finished list:
+// each file as it is now. What another session brought to a path since is answered
+// for only where it is the same bytes.
+func (m *Manager) receivedAgain(ctx context.Context, doc sessionDoc, sid string) (*Received, error) {
+	var list endedList
+	if err := readJSONFile(doc.path(endedName), &list); err != nil {
+		return nil, err
+	}
+	if m.now().Sub(list.EndedAt) > endedLife {
+		return nil, ErrNotFound
+	}
+	receipts, paths, err := m.regain(ctx, doc, sid, list)
+	if err != nil {
+		return nil, err
+	}
+	res := &Received{Root: doc.Root}
+	folders, synced := map[string]bool{}, map[string]error{}
+	for _, f := range list.Files {
+		fd := fileDoc{RelPath: f.Path, Size: f.Size}
+		info, what, err := look(doc.Root, f.Path, folders)
+		rec, known := receipts[f.Path]
+		var a FileAnswer
+		switch {
+		case err != nil:
+			return nil, unreadable(doc.Root, f.Path, err)
+		case what == nothing:
+			a, _ = notReceived(fd, errors.New("it is no longer in the library"))
+		case what == regular && known && rec.SHA256 == f.SHA256 && fits(rec, info):
+			a = m.byReceipt(ctx, rec, synced)
+		default:
+			a, _ = wasThere(fd, what.String())
+		}
+		res.Files = append(res.Files, a)
+	}
+	return res, m.stands(doc.Root, paths...)
+}
+
+// regain writes the receipts again that an ended session's list names and the
+// database has not, and answers those of all its files, by their paths. The last
+// rows can go with a power cut, which the list outlasts. It asks for the library
+// first, and only a file that still has the list's size and time gets its
+// receipt back, as received: its folders are synced again before it is stored. What
+// the database has of the file as it is now stays, a failed sync too (syncThere).
+func (m *Manager) regain(ctx context.Context, doc sessionDoc, sid string, list endedList) (map[string]manifest.UploadReceipt, []string, error) {
+	paths := make([]string, len(list.Files))
+	for i, f := range list.Files {
+		paths[i] = f.Path
+	}
+	if err := m.stands(doc.Root, paths...); err != nil {
+		return nil, nil, err
+	}
+	receipts, err := m.receipts.UploadReceipts(ctx, doc.Root, paths)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, f := range list.Files {
+		rec := manifest.UploadReceipt{Root: doc.Root, Path: f.Path, Size: f.Size, ModTimeNS: f.ModTimeNS,
+			SHA256: f.SHA256, Owner: doc.Owner, Session: sid, ReceivedAt: f.ReceivedAt}
+		if have, ok := receipts[f.Path]; ok && stillOf(have) || !stillFits(rec) {
+			continue
+		}
+		// Asked again under the lock a commit places a file under, which writes
+		// a receipt of its own.
+		unlock := m.destLocks.lock(destLockKey(fileOf(rec)))
+		now, err := m.receipts.UploadReceipts(ctx, doc.Root, []string{f.Path})
+		if have, ok := now[f.Path]; ok && stillOf(have) {
+			rec = have
+		} else if err == nil && stillFits(rec) {
+			err = m.receipts.PutUploadReceipt(ctx, rec)
+		}
+		unlock()
+		if err != nil {
+			return nil, nil, err
+		}
+		receipts[f.Path] = rec
+	}
+	return receipts, paths, nil
+}

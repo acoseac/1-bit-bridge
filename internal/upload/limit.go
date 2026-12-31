@@ -12,6 +12,8 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/sync/singleflight"
+
 	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 )
 
@@ -45,6 +47,10 @@ type libraryLimit struct {
 	// its last file: two uploads that each fit cannot both land where they
 	// don't fit together.
 	turn *keyedLocks
+
+	// asked is the count under way for who asks how much room there is
+	// (Receiver.Capacity). Nothing is refused by it, so it may answer who asks later.
+	asked singleflight.Group
 
 	mu    sync.Mutex // guards the rest
 	count int64      // what the roots held, and what commits have begun to add since

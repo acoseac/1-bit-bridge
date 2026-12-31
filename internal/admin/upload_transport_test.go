@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/acoseac/1-bit-bridge/internal/uploadhttp"
 )
 
 // TestUploadOctetStreamAllowlistContents pins the allowlist exactly.
@@ -142,7 +144,7 @@ func trickleBody(total, chunk int, pause time.Duration) io.ReadCloser {
 // TestUploadBodyReaderSurvivesPastReadTimeout is the ReadTimeout fix.
 //
 // It runs the SAME slow request twice against the same server: once reading the
-// body directly (the pre-fix path) and once through uploadBodyReader. The direct
+// body directly (the pre-fix path) and once through uploadhttp.BodyReader. The direct
 // read is the negative control — it must fail, or the test proves nothing about
 // the wrapper.
 func TestUploadBodyReaderSurvivesPastReadTimeout(t *testing.T) {
@@ -166,7 +168,7 @@ func TestUploadBodyReaderSurvivesPastReadTimeout(t *testing.T) {
 		// A window comfortably longer than the inter-chunk pause but far
 		// shorter than the whole transfer, so only the rolling extension
 		// can carry it to completion.
-		body := newUploadBodyReaderTuned(w, r.Body, 250*time.Millisecond, 80*time.Millisecond)
+		body := uploadhttp.NewBodyReaderTuned(w, r.Body, 250*time.Millisecond, 80*time.Millisecond)
 		n, err := io.Copy(io.Discard, body)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusRequestTimeout)
@@ -222,7 +224,7 @@ func TestUploadBodyReaderStillKillsAStalledClient(t *testing.T) {
 
 	done := make(chan error, 1)
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body := newUploadBodyReaderTuned(w, r.Body, window, window/2)
+		body := uploadhttp.NewBodyReaderTuned(w, r.Body, window, window/2)
 		_, err := io.Copy(io.Discard, body)
 		done <- err
 		if err != nil {
@@ -300,7 +302,7 @@ func TestUploadBodyReaderSurvivesATrickleUnderAnyByteThreshold(t *testing.T) {
 		readTimeout = 500 * time.Millisecond // < window, so the override is what is proven
 	)
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body := newUploadBodyReaderTuned(w, r.Body, window, window/2)
+		body := uploadhttp.NewBodyReaderTuned(w, r.Body, window, window/2)
 		n, err := io.Copy(io.Discard, body)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusRequestTimeout)

@@ -30,16 +30,16 @@ import (
 func requireTheLatestSchema(t *testing.T, dataDir string, present bool) {
 	t.Helper()
 	if got := latestSchemaPresent(t, dataDir); got != present {
-		t.Errorf("the store has v65's columns: %v, want %v", got, present)
+		t.Errorf("the store has v66's table: %v, want %v", got, present)
 	}
 }
 
 // latestSchemaPresent reports whether the store in dataDir has what this
-// build's last migration adds (v65: playlists.purged_at and body_digest,
-// backlog B749; v64's playback_history_identified, backlog B1041, until then,
-// v63's tracks.deezer_pending_query, backlog B761, before it, and v62's
-// waveform_regen_failures, backlog B652, before that). A new migration names
-// its own here.
+// build's last migration adds (v66: upload_receipts, backlog B2023; v65's
+// playlists.purged_at and body_digest, backlog B749, until then, v64's
+// playback_history_identified, backlog B1041, before it, and v63's
+// tracks.deezer_pending_query, backlog B761, before that). A new migration
+// names its own here.
 func latestSchemaPresent(t *testing.T, dataDir string) bool {
 	t.Helper()
 	raw, err := sql.Open("sqlite", dsn.File(manifest.DefaultDBPath(dataDir), "_pragma=busy_timeout(5000)"))
@@ -48,13 +48,10 @@ func latestSchemaPresent(t *testing.T, dataDir string) bool {
 	}
 	defer raw.Close()
 	var n int
-	if err := raw.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('playlists') WHERE name IN ('purged_at', 'body_digest')`).Scan(&n); err != nil {
+	if err := raw.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'upload_receipts'`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
-	if n == 1 {
-		t.Fatal("one of the step's two columns is there without the other")
-	}
-	return n == 2
+	return n == 1
 }
 
 // openStoreIn opens dataDir's store on a goroutine of the test's, as a

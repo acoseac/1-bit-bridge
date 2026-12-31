@@ -111,9 +111,9 @@ func scalarNode(value, tag string) *yaml.Node {
 // update.checkEnabled: true among them, which a release from before the
 // switch refuses as it refuses false, so that a crash rollback to it would
 // not put it back (backlog B761's round 3). upload.stagingDir,
-// upload.libraryLimitFile and cloudCopy.enabled, keys as new to an older
-// release, are kept likewise, as the file writes them (backlogs B1946, B2004
-// and B2023). Only these six fields of c are set.
+// upload.libraryLimitFile, upload.receiver and cloudCopy.enabled, keys as new
+// to an older release, are kept likewise, as the file writes them (backlogs
+// B1946, B2004 and B2023). Only these seven fields of c are set.
 func (c *Config) KeepFiledSwitches(before *Config, file []byte) {
 	filedSwitches(c, before, file)
 	if c.Upload.StagingDir == before.Upload.StagingDir {
@@ -121,6 +121,9 @@ func (c *Config) KeepFiledSwitches(before *Config, file []byte) {
 	}
 	if c.Upload.LibraryLimitFile == before.Upload.LibraryLimitFile {
 		c.Upload.LibraryLimitFile = c.filedLibraryLimitFile
+	}
+	if c.Upload.Receiver == before.Upload.Receiver {
+		c.Upload.Receiver = c.filedReceiver
 	}
 	if c.CloudCopy == before.CloudCopy {
 		c.CloudCopy = c.filedCloudCopy

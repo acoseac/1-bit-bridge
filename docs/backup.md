@@ -19,6 +19,11 @@ new machine you sign in again, and a restore keeps the sign-in that stands
 there. Sign out on the old machine before you give it up, since only its file
 can end that permission; otherwise remove the bridge in your account.
 
+What the bridge remembers of the files another bridge sent it is in the library
+database, so a snapshot holds it and a restore brings it back. It goes by each
+file's path, size and modification time: a file that still has the three counts
+as the one that arrived, and nothing is read again.
+
 ## Verified snapshots
 
 Each snapshot is checked as it is taken. The snapshot records every file's

@@ -32,6 +32,14 @@ func TestRouteRegistry_completeness(t *testing.T) {
 		"GET /v1/read",
 		"GET /v1/download",
 		"POST /v1/media-url",
+		"GET /v1/uploads/capacity",
+		"POST /v1/uploads/check",
+		"POST /v1/uploads/sessions",
+		"GET /v1/uploads/sessions",
+		"GET /v1/uploads/sessions/{sid}",
+		"DELETE /v1/uploads/sessions/{sid}",
+		"PUT /v1/uploads/sessions/{sid}/files/{fid}",
+		"POST /v1/uploads/sessions/{sid}/commit",
 		"/v1/media-url",
 		"GET /v1/manifest",
 		"GET /v1/search",
@@ -135,6 +143,11 @@ func TestRouteRegistry_noUnexpectedStreamingRoutes(t *testing.T) {
 		// Booklets are 10-64 MB PDFs — a slow DERP relay would blow the
 		// bounded 60s write deadline (same rationale as /v1/download).
 		"GET /v1/booklet/{mbid}": {},
+		// Neither has a time limit of its own before its answer: a chunk may
+		// come slowly, and a commit copy and count for many minutes. Both give
+		// the answer the time a bounded route has.
+		"PUT /v1/uploads/sessions/{sid}/files/{fid}": {},
+		"POST /v1/uploads/sessions/{sid}/commit":     {},
 	}
 	s := newRouteRegistryTestServer(t)
 	for _, rt := range s.routeRegistry() {
@@ -204,22 +217,30 @@ func newRouteRegistryTestServer(t *testing.T) *Server {
 }
 
 // TestRouteRegistry_writeDeadlineOverrides pins the per-route deadline
-// override set: exactly the two long-op upscale routes carry the
-// 15-minute budget (their synchronous server-side work scales with
-// library size — folder walk / per-variant delete loop), and every
-// other bounded route stays on the 60 s default. A new override is a
-// deliberate decision that must surface here.
+// override set: the two long-op upscale routes (their synchronous
+// server-side work scales with library size — folder walk / per-variant
+// delete loop) and the bounded routes another bridge sends music by,
+// which may count the library or sync a thousand folders, carry a
+// 15-minute budget, and every other bounded route stays on the 60 s
+// default. A new override is a deliberate decision that must surface
+// here.
 func TestRouteRegistry_writeDeadlineOverrides(t *testing.T) {
-	wantLong := map[string]struct{}{
-		"POST /v1/upscale":            {},
-		"DELETE /v1/upscale/variants": {},
+	wantLong := map[string]time.Duration{
+		"POST /v1/upscale":                  upscaleLongOpWriteDeadline,
+		"DELETE /v1/upscale/variants":       upscaleLongOpWriteDeadline,
+		"GET /v1/uploads/capacity":          uploadsWriteDeadline,
+		"POST /v1/uploads/check":            uploadsWriteDeadline,
+		"POST /v1/uploads/sessions":         uploadsWriteDeadline,
+		"GET /v1/uploads/sessions":          uploadsWriteDeadline,
+		"GET /v1/uploads/sessions/{sid}":    uploadsWriteDeadline,
+		"DELETE /v1/uploads/sessions/{sid}": uploadsWriteDeadline,
 	}
 	s := newRouteRegistryTestServer(t)
 	for _, rt := range s.routeRegistry() {
-		_, long := wantLong[rt.pattern]
+		want, long := wantLong[rt.pattern]
 		switch {
-		case long && rt.writeDeadline != upscaleLongOpWriteDeadline:
-			t.Errorf("route %q writeDeadline = %v, want %v", rt.pattern, rt.writeDeadline, upscaleLongOpWriteDeadline)
+		case long && rt.writeDeadline != want:
+			t.Errorf("route %q writeDeadline = %v, want %v", rt.pattern, rt.writeDeadline, want)
 		case !long && rt.writeDeadline != 0:
 			t.Errorf("route %q carries an unexpected writeDeadline override %v", rt.pattern, rt.writeDeadline)
 		}

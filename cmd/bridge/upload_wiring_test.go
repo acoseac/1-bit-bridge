@@ -59,3 +59,23 @@ func TestTheConsolesLibraryWritersAreGuardedInProduction(t *testing.T) {
 		}
 	}
 }
+
+// TestTheUploadReceiverRunsOnServesOwnManagerAndJoin: a running serve shows that
+// music from another bridge arrives, and shows neither of these. A second manager
+// would have locks and a count of the library of its own, and what the receiver
+// starts writes to the store, so it ends with the scans' context and in the join
+// that comes before the store's close.
+func TestTheUploadReceiverRunsOnServesOwnManagerAndJoin(t *testing.T) {
+	raw, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := stripGoComments(strings.ReplaceAll(string(raw), "\r\n", "\n"))
+	if got := strings.Count(src, "upload.NewManager("); got != 1 {
+		t.Errorf("runServe builds %d upload managers, want one for the console and the receiver", got)
+	}
+	const want = "startUploadReceiver(scanCtx, &bgWriters, apiSrv, uploadMgr, scanner, adminSrv.InvalidateLibraryCatalog)"
+	if !strings.Contains(src, want) {
+		t.Errorf("runServe does not start the receiver by %s", want)
+	}
+}

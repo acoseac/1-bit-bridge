@@ -9,6 +9,7 @@ import (
 
 	"github.com/acoseac/1-bit-bridge/internal/manifest"
 	"github.com/acoseac/1-bit-bridge/internal/trash"
+	"github.com/acoseac/1-bit-bridge/internal/upload"
 )
 
 // Trash API — the console's delete surface.
@@ -175,7 +176,7 @@ func (s *Server) retireAndRescan(r *http.Request, label string, paths []string, 
 	if len(dirs) == 0 {
 		return
 	}
-	if scanDirs, full := planScanDirs(dirs, maxSubtreeScans); full {
+	if scanDirs, full := upload.PlanScanDirs(dirs, upload.MaxSubtreeScans); full {
 		s.spawnBackgroundScan(label)
 	} else {
 		// Resolved, not joined onto one root: a delete batch can span library

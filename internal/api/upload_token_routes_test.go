@@ -18,6 +18,7 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/config"
 	"github.com/acoseac/1-bit-bridge/internal/pairing"
 	"github.com/acoseac/1-bit-bridge/internal/pairingcode"
+	"github.com/acoseac/1-bit-bridge/internal/upload"
 )
 
 // uploadTokenServer is an API over a data directory that holds a paired
@@ -25,7 +26,7 @@ import (
 // answers with both. The pairing links' codes and the event broker are there as
 // in serve: without them redeem and the event streams answer 404 before they
 // look at what they are sent.
-func uploadTokenServer(t *testing.T) (srv *Server, device, upload string) {
+func uploadTokenServer(t *testing.T) (srv *Server, device, sender string) {
 	t.Helper()
 	dir := t.TempDir()
 	lib := filepath.Join(dir, "Music")
@@ -39,7 +40,8 @@ func uploadTokenServer(t *testing.T) (srv *Server, device, upload string) {
 	if device, _, err = store.Mint("Kitchen iPhone"); err != nil {
 		t.Fatal(err)
 	}
-	if upload, _, err = auth.NewUploadStore(filepath.Join(dir, "upload-tokens.json")).Make("library-a", "Attic server"); err != nil {
+	senders := auth.NewUploadStore(filepath.Join(dir, "upload-tokens.json"))
+	if sender, _, err = senders.Make("library-a", "Attic server"); err != nil {
 		t.Fatal(err)
 	}
 	requests := pairing.NewStore(pairing.Options{TTL: pairingTestTTL, Grace: pairingTestTTL, RevokeToken: store.Revoke})
@@ -49,9 +51,12 @@ func uploadTokenServer(t *testing.T) (srv *Server, device, upload string) {
 		WithPairing(requests).
 		WithPairingCodes(pairingcode.New()).
 		WithUpdater(fakeUpdater{info: UpdateInfo{LatestVersion: "9.9.9", UpdateAvailable: true,
-			ReleaseNotesURL: "https://example.test/r"}})
+			ReleaseNotesURL: "https://example.test/r"}}).
+		WithUploadTokens(senders)
+	srv.ReceiveUploads(UploadReceiving{Stopping: t.Context(), Scan: func(string, []string) {},
+		Manager: upload.NewManager(upload.Config{}, func() []string { return cfg.LibraryRoots })})
 	t.Cleanup(srv.StartEventBroker())
-	return srv, device, upload
+	return srv, device, sender
 }
 
 // askRoute asks h for a route of the table with token and an empty body, each
@@ -79,9 +84,10 @@ func askPath(h http.Handler, method, path, bearer, body string) *httptest.Respon
 var routeWildcard = regexp.MustCompile(`\{[^}]+\}`)
 
 // TestNoRouteTakesATokenThatCanOnlyAddMusic walks the server's own table: to
-// every route such a token is an unknown one, so where a paired device's token
-// is asked for the answer is 401.
+// every route but those it is for, which take no other, such a token is an
+// unknown one, so where a paired device's token is asked for the answer is 401.
 func TestNoRouteTakesATokenThatCanOnlyAddMusic(t *testing.T) {
+	itsOwn := maps.Clone(uploadRoutes)
 	// The routes that ask for no device's token: what each answers here, and
 	// why. The pairing routes answer before they look at a secret or a code;
 	// the next test asks them where they do.
@@ -104,6 +110,15 @@ func TestNoRouteTakesATokenThatCanOnlyAddMusic(t *testing.T) {
 	guarded := 0
 	for _, rt := range srv.routeRegistry() {
 		got, want := askRoute(h, rt.pattern, upload), askRoute(h, rt.pattern, unknown)
+		if _, own := itsOwn[rt.pattern]; own {
+			delete(itsOwn, rt.pattern)
+			devices := askRoute(h, rt.pattern, device)
+			if got.Code == http.StatusUnauthorized || want.Code != http.StatusUnauthorized || devices.Code != http.StatusUnauthorized {
+				t.Errorf("%s answers such a token %d, want anything but 401; an unknown one %d and a paired device's %d, want 401",
+					rt.pattern, got.Code, want.Code, devices.Code)
+			}
+			continue
+		}
 		if got.Code != want.Code || rt.pattern != "GET /v1/health" && got.Body.String() != want.Body.String() {
 			t.Errorf("%s answers such a token %d %s and an unknown one %d %s", rt.pattern, got.Code, got.Body, want.Code, want.Body)
 		}
@@ -120,6 +135,9 @@ func TestNoRouteTakesATokenThatCanOnlyAddMusic(t *testing.T) {
 		}
 	}
 	for pattern := range asksForNone {
+		t.Errorf("the table has no route %s any more", pattern)
+	}
+	for pattern := range itsOwn {
 		t.Errorf("the table has no route %s any more", pattern)
 	}
 	if guarded == 0 {

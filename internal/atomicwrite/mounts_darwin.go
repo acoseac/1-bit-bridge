@@ -9,8 +9,7 @@ import (
 
 // platformInspect takes every root on macOS: it has neither tmpfs nor
 // overlayfs, and a RAM disk is a volume like any other, which statfs does not
-// tell from a disk. The player, the strict writer's one caller, runs on Linux
-// alone.
+// tell from a disk, so that the strict writer takes it for one.
 func platformInspect(string, uint64) Medium { return Medium{} }
 
 // platformCopyUps is none on macOS: nothing there copies up.

@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/acoseac/1-bit-bridge/internal/uploadhttp"
 )
 
 // The client computes a per-chunk SHA-256 and sends it as RFC 9530
@@ -117,7 +119,7 @@ let uploadState = null;
 		t.Fatalf("client sent no content-digest header: %v", hdr)
 	}
 
-	parsed, err := parseContentDigestSHA256(got)
+	parsed, err := uploadhttp.ParseContentDigest(got)
 	if err != nil {
 		t.Fatalf("the server refuses the header the client builds (%q): %v", got, err)
 	}

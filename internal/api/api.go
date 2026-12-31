@@ -306,6 +306,13 @@ type Server struct {
 	// in production. An atomic pointer, so a test may set it while the
 	// server serves (OnTailscaleStatusLockFoundHeldForTest).
 	tailscaleStatusLockFoundHeld atomic.Pointer[func()]
+
+	// What the routes below /v1/uploads answer from (uploads.go): the sign-ins
+	// that may send music here, and the receiving half, nil until serve hands it
+	// over. Each commit under way holds uploadCommits for reading.
+	uploadTokens  *auth.UploadStore
+	receiving     atomic.Pointer[UploadReceiving]
+	uploadCommits sync.RWMutex
 }
 
 // ConfigHolder exposes the API server's live runtime-config holder so
@@ -2076,8 +2083,9 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	//     upscale gate says.
 	//
 	// Alpha-sort stays correct by construction: each conditional
-	// appends in lex order. Capacity 42 covers the current maximum
-	// (atlasEnrichment + booklets + bridgeDSDChoice + bridgeOutput + carPlayOptimize + deleteVariants +
+	// appends in lex order. Capacity 43 covers the current maximum
+	// (atlasEnrichment + booklets + bridgeDSDChoice + bridgeOutput + carPlayOptimize +
+	// cloudCopyReceiverV1 + deleteVariants +
 	// demoMode + diagnosticsSummary + directMediaV1 + dlnaArtwork + dlnaServer + dsdRender +
 	// dsdSilence +
 	// favorites + favoritesRevisions + firstIndexedAt + keyTempo + localOutputs +
@@ -2093,7 +2101,7 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	// count — until 2026-08-16; keep the list and the number in step when
 	// adding a flag, since the list is the only thing that makes the
 	// number checkable.
-	feats := make([]string, 0, 42)
+	feats := make([]string, 0, 43)
 	// `atlasEnrichment` advertises the rich-tier Atlas metadata surface
 	// (cfg.Atlas.Enabled): the bridge accepts POST /v1/atlas-ingest from the
 	// closed-source app and serves GET /v1/atlas-meta/{release,artist}/{mbid}.
@@ -2127,13 +2135,18 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	if bridgeOn {
 		feats = append(feats, "bridgeOutput")
 	}
-	if s.upscaleActive() {
-		if s.carPlayOptimizeEnabled != nil && s.carPlayOptimizeEnabled() {
-			feats = append(feats, "carPlayOptimize")
-		}
-		if s.variantDeleter != nil {
-			feats = append(feats, "deleteVariants")
-		}
+	upscaling := s.upscaleActive()
+	if upscaling && s.carPlayOptimizeEnabled != nil && s.carPlayOptimizeEnabled() {
+		feats = append(feats, "carPlayOptimize")
+	}
+	// `cloudCopyReceiverV1`: another bridge may send music here (upload.receiver,
+	// uploads.go), so a bridge asks for this key before it uses /v1/uploads.
+	// Never on a demo bridge, whose routes there are closed whatever the setting.
+	if s.receivesUploads() {
+		feats = append(feats, "cloudCopyReceiverV1")
+	}
+	if upscaling && s.variantDeleter != nil {
+		feats = append(feats, "deleteVariants")
 	}
 	// `demoMode` advertises the read-only public demo posture: the
 	// user-data stores (playlists / favorites / history) are unwired, so

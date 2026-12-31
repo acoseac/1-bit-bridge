@@ -3408,10 +3408,10 @@ type serveOpts struct {
 	// tokensWired is handed serve's store of the tokens that can only add
 	// music, and what serve gives the three that read the paired devices'
 	// tokens: the updater's compatibility gate, the player checklist and the
-	// retention sweep. Nil in production. A boot test asks the store, which no
-	// route does yet, and each of the three for its ids: a token of the other
-	// kind among them would show nowhere, since the gate passes over one that
-	// named no app version. Per invocation for tailscaleCLI's reason.
+	// retention sweep. Nil in production. A boot test asks the store, and each
+	// of the three for its ids: a token of the other kind among them would show
+	// nowhere, since the gate passes over one that named no app version. Per
+	// invocation for tailscaleCLI's reason.
 	tokensWired func(uploads *auth.UploadStore, gate, checklist func() []auth.Token, live func() ([]string, error))
 	// backupProbeTimeout is how long the early rollback gives its backup to
 	// say its version (backupProbeBound). Zero in production, which gives it
@@ -4217,7 +4217,7 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 	// The tokens that can only add music, in a file of their own. Building
 	// their store reads nothing, so nothing that file holds keeps serve from
 	// starting or a device from its library; the console lists and revokes
-	// them, and no route takes one yet.
+	// them, and the API takes them below /v1/uploads alone.
 	uploadTokens := uploadTokensIn(cfg.DataDir)
 	if cfg.Demo.Enabled {
 		fmt.Fprintln(stdout, "demo mode: read-only posture — playlist backup, favorites, playback-history uploads and device registration are disabled")
@@ -4305,8 +4305,9 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 	// writer can't block process exit.
 	//
 	// It joins writers of FILES too, not only of the store: the backup
-	// ticker, the trash, upload and artwork-cache sweepers, the updater, and
-	// the Tailscale auto-pilot, whose `tailscale cert` writes <dataDir>/tls.
+	// ticker, the trash, upload and artwork-cache sweepers, the updater, the
+	// commits of music another bridge sent, and the Tailscale auto-pilot,
+	// whose `tailscale cert` writes <dataDir>/tls.
 	// The contract is that nothing runServe starts outlives its return; its
 	// timeout line says "background writers" for that reason.
 	//
@@ -5107,6 +5108,7 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		WithSessionTracker(sessions).
 		WithPairing(pairingStore).
 		WithPairingCodes(pairingCodes).
+		WithUploadTokens(uploadTokens).
 		WithCertExpiry(certNotAfter).
 		WithLECertExpiry(leCertExpiry).
 		WithUpscale(upscaleActiveFn, &variantStoreAdapter{provider: provider, store: manifestStore, variantsDir: liveVariantsDir}).
@@ -6742,9 +6744,10 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 	// snapshotted, so an admin root add/remove applies without a restart —
 	// the same reason the api server borrows a hot-reloading Resolver.
 	//
-	// The gate itself is cfg.Upload.Enabled, read per request by the
+	// The console opens it by cfg.Upload.Enabled, read per request by its
 	// handlers; the subsystem is wired unconditionally so the setting
-	// hot-applies (WIRED vs ACTIVE).
+	// hot-applies (WIRED vs ACTIVE). cfg.Upload.Receiver, read once, opens the
+	// same manager to another bridge (startUploadReceiver).
 	// Trash. Built BEFORE the upload manager because upload's 507 reports
 	// what emptying the trash would free, and an Option cannot be handed a
 	// manager that does not exist yet. The gate is read LIVE on every mutating call, so
@@ -6794,7 +6797,8 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		upload.WithStagingDir(cfg.Upload.StagingDir),
 		upload.WithLibraryLimitFile(cfg.Upload.LibraryLimitFile),
 		upload.WithDataDir(dataDir),
-		upload.WithRootGuard(writeGuard))
+		upload.WithRootGuard(writeGuard),
+		upload.WithReceipts(manifestStore))
 	// A restore and a commit of one path share the commit's destination lock.
 	// Trash is built first (the 507 needs it), so the bind is applied after
 	// the upload manager exists.
@@ -7295,6 +7299,11 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 			defer bgWriters.Done()
 			ahead(scanCtx)
 		}()
+	}
+
+	// Music from another bridge, where upload.receiver is on as serve starts.
+	if cfg.Upload.Receiver && !cfg.Demo.Enabled {
+		startUploadReceiver(scanCtx, &bgWriters, apiSrv, uploadMgr, scanner, adminSrv.InvalidateLibraryCatalog)
 	}
 
 	adminCtx, adminCancel := context.WithCancel(context.Background())

@@ -446,9 +446,19 @@ libraryName: "My Music Library"
 #   else, uploads wait. Read at start-up and refused by an older release as
 #   stagingDir is; BRIDGE_UPLOAD_LIBRARY_LIMIT_FILE sets it too. README,
 #   "Limiting the size of a library you host", has the rest.
+#   receiver lets another bridge copy music into this one's first library
+#   folder, with a token that can add music and do nothing else (bridge pair
+#   --upload-only). It is off unless set, whether or not the console's own
+#   uploads are on, and no bridge sends music yet. Nothing in the library is
+#   replaced. Turn it on with the library's disk mounted, and leave it off where
+#   the library's folder is a mount of remote storage: a file written there may
+#   not have reached that storage yet. Read at start-up and refused by an older
+#   release as stagingDir is; BRIDGE_UPLOAD_RECEIVER sets it too. README, "Music
+#   from another bridge", has the rest.
 # upload:
 #   stagingDir: "/srv/bridge-uploads"
 #   libraryLimitFile: "/srv/bridge/library-limit"
+#   receiver: true
 
 # cloudCopy: for a bridge at home whose owner has a library in 1-bit Cloud. With
 #   enabled on, the console can sign this bridge in there: it asks

@@ -128,9 +128,10 @@ func TestServeStartsOverUploadTokensItCannotRead(t *testing.T) {
 	}
 }
 
-// TestARunningServeForgetsATokenTheCommandLineRevoked asks serve's own store,
-// open since its start: no route takes such a token yet, so the store and the
-// console's list are where a revoke shows.
+// TestARunningServeForgetsATokenTheCommandLineRevoked: a revoke shows in serve's
+// own store, open since its start, in the console's list, and on the routes that
+// take such a token. This bridge receives nothing, which they say to a token they
+// know and to no other.
 func TestARunningServeForgetsATokenTheCommandLineRevoked(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -154,12 +155,24 @@ func TestARunningServeForgetsATokenTheCommandLineRevoked(t *testing.T) {
 			if got := s.listed(t); !slices.Equal(got, []string{mint.ID, id}) {
 				t.Fatalf("the console lists %v, want the device and the token", got)
 			}
-			if got := listStatus(t, pairingPhone(), s.base, raw); got != http.StatusUnauthorized {
+			client := pairingPhone()
+			if got := listStatus(t, client, s.base, raw); got != http.StatusUnauthorized {
 				t.Errorf("the token lists the library: %d, want 401", got)
+			}
+			capacity := func() int {
+				var got uploadAnswer
+				return receivingServe{servedBridge: servedBridge{stderr: s.stderr}, do: client.Do}.
+					ask(t, http.MethodGet, s.base+"/v1/uploads/capacity", raw, "", &got)
+			}
+			if got := capacity(); got != http.StatusNotFound {
+				t.Errorf("a route for uploads answers the token %d, want 404", got)
 			}
 
 			if stdout, stderr, code := s.install.bridge(t, "token revoke", id); code != 0 {
 				t.Fatalf("bridge token revoke exited %d: %s%s", code, stdout, stderr)
+			}
+			if got := capacity(); got != http.StatusUnauthorized {
+				t.Errorf("a route for uploads answers the revoked token %d, want 401", got)
 			}
 			if tok, err := s.uploads.Check(raw); !errors.Is(err, auth.ErrNotFound) {
 				t.Errorf("serve's store answers (%q, %v) once the token is revoked, want %v", tok.ID, err, auth.ErrNotFound)

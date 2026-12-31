@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/acoseac/1-bit-bridge/internal/upload"
 )
 
 func TestPlanScanDirs(t *testing.T) {
@@ -98,7 +100,7 @@ func TestPlanScanDirs(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got, full := planScanDirs(c.in, c.cap)
+			got, full := upload.PlanScanDirs(c.in, c.cap)
 			if full != c.wantFull {
 				t.Fatalf("fullScan = %v, want %v (dirs %v)", full, c.wantFull, got)
 			}
@@ -120,13 +122,13 @@ func TestNineTopLevelFoldersDoNotCollapseToRoot(t *testing.T) {
 	for i := 0; i < 9; i++ {
 		dirs = append(dirs, "Artist"+strconv.Itoa(i)+"/Album")
 	}
-	got, full := planScanDirs(dirs, 8)
+	got, full := upload.PlanScanDirs(dirs, 8)
 	if !full {
 		t.Fatalf("expected the full-scan fallback on genuine breadth, got %v", got)
 	}
 	// And the fallback must fire on BREADTH, not on the loop: raise the cap
 	// and the same input must produce nine discrete subtree scans.
-	got, full = planScanDirs(dirs, 9)
+	got, full = upload.PlanScanDirs(dirs, 9)
 	if full {
 		t.Fatal("nine folders under a cap of nine still escalated — the collapse walked above depth 1")
 	}
@@ -136,10 +138,10 @@ func TestNineTopLevelFoldersDoNotCollapseToRoot(t *testing.T) {
 }
 
 func TestPruneDescendants(t *testing.T) {
-	got := pruneDescendants([]string{"A/B/C", "A", "A/B", "Z", "A-x"})
+	got, full := upload.PlanScanDirs([]string{"A/B/C", "A", "A/B", "Z", "A-x"}, 5)
 	want := []string{"A", "A-x", "Z"}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("pruneDescendants = %v, want %v", got, want)
+	if full || !reflect.DeepEqual(got, want) {
+		t.Errorf("PlanScanDirs with nothing to collapse = %v (full scan %v), want %v", got, full, want)
 	}
 }
 
@@ -160,14 +162,14 @@ func TestPlanScanDirsNeverReturnsARedundantSet(t *testing.T) {
 			}
 			dirs = append(dirs, strings.Join(parts, "/"))
 		}
-		got, full := planScanDirs(dirs, 1+rng.Intn(5))
+		got, full := upload.PlanScanDirs(dirs, 1+rng.Intn(5))
 		if full {
 			continue
 		}
 		for a := range got {
 			for b := range got {
 				if a != b && strings.HasPrefix(got[a], got[b]+"/") {
-					t.Fatalf("planScanDirs(%v) returned %v: %q is already covered by %q",
+					t.Fatalf("PlanScanDirs(%v) returned %v: %q is already covered by %q",
 						dirs, got, got[a], got[b])
 				}
 			}

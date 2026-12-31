@@ -2,6 +2,7 @@ package upload
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -12,10 +13,13 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
 	"time"
+
+	"golang.org/x/text/unicode/norm"
 
 	"github.com/acoseac/1-bit-bridge/internal/atomicwrite"
 	"github.com/acoseac/1-bit-bridge/internal/fsutil"
@@ -52,8 +56,8 @@ var (
 	// ErrStagingNotWritable is its like for the folder upload.stagingDir names.
 	ErrStagingNotWritable = errors.New("upload: the folder upload.stagingDir names is not writable")
 
-	// ErrCommitRunning refuses an abandon while the session's commit runs
-	// (Manager.hold).
+	// ErrCommitRunning refuses an abandon, and a receiver's second commit, while
+	// the session's commit runs (Manager.hold).
 	ErrCommitRunning = errors.New("upload: the session is being finished or removed")
 )
 
@@ -162,6 +166,9 @@ type Manager struct {
 
 	limit libraryLimit // the library's size limit (WithLibraryLimitFile)
 
+	receipts Receipts  // of the files other bridges sent (WithReceipts)
+	recv     receiving // how those files reach the disk
+
 	now func() time.Time
 }
 
@@ -214,6 +221,7 @@ func NewManager(cfg Config, roots func() []string, opts ...Option) *Manager {
 		commits:   newKeyedLocks(),
 		oneVolume: transcode.SameVolume,
 		limit:     libraryLimit{read: readLimit, walk: fsutil.WalkConfigured, turn: newKeyedLocks()},
+		recv:      newReceiving(),
 		now:       time.Now,
 		// A new file, never one that is there. Its mode is a staged file's
 		// (openStagedFile), and the one it keeps in the library.
@@ -327,6 +335,12 @@ type Session struct {
 // Validation is deliberately front-loaded: a rejection here costs nothing,
 // whereas the same rejection at commit costs the whole transfer.
 func (m *Manager) Create(decls []FileDecl, opts CreateOptions) (*Session, error) {
+	return m.create(decls, opts, "")
+}
+
+// create is Create for the console, whose sessions have no owner, and for the
+// upload token whose id is owner (Receiver.Create).
+func (m *Manager) create(decls []FileDecl, opts CreateOptions, owner string) (*Session, error) {
 	if opts.Pick != nil && !validPick(*opts.Pick) {
 		return nil, ErrInvalidPick
 	}
@@ -347,6 +361,7 @@ func (m *Manager) Create(decls []FileDecl, opts CreateOptions) (*Session, error)
 		CreatedAt: m.now().UTC(),
 		Overwrite: opts.Overwrite,
 		MaxBytes:  opts.MaxBytes,
+		Owner:     owner,
 	}
 	if opts.Pick != nil {
 		doc.Pick = *opts.Pick
@@ -363,17 +378,24 @@ func (m *Manager) Create(decls []FileDecl, opts CreateOptions) (*Session, error)
 			reject(d.Path, strings.TrimPrefix(err.Error(), ErrInvalidPath.Error()+": "))
 			continue
 		}
+		if owner != "" && !norm.NFC.IsNormalString(clean) {
+			reject(d.Path, reasonNotNFC)
+			continue
+		}
 		if seen[clean] {
 			reject(d.Path, "declared twice")
 			continue
 		}
 		seen[clean] = true
-		if d.Size < 0 {
-			reject(clean, "negative size")
-			continue
+		why := m.unfitSize(d.Size)
+		if owner != "" && why == "" {
+			why = m.unplaceable(root, clean)
+			if err := m.refuseDataDir(root, filepath.Join(root, filepath.FromSlash(clean))); errors.Is(err, fsutil.ErrInDataDir) {
+				why = reasonInDataDir
+			}
 		}
-		if d.Size > m.cfg.MaxFileBytes {
-			reject(clean, fmt.Sprintf("%d bytes, over the %d-byte per-file limit", d.Size, m.cfg.MaxFileBytes))
+		if why != "" {
+			reject(clean, why)
 			continue
 		}
 		if d.Digest != "" {
@@ -424,7 +446,21 @@ func (m *Manager) Create(decls []FileDecl, opts CreateOptions) (*Session, error)
 	if err := m.guard(targets); err != nil {
 		return nil, err
 	}
-	if err := m.refuseDataDir(root, targets...); err != nil {
+	if owner != "" {
+		if err := rootStands(root); err != nil {
+			return nil, err
+		}
+		// As in Check, a path that cannot be looked at fails the whole request.
+		folders := map[string]bool{}
+		for _, f := range doc.Files {
+			if _, _, err := look(root, f.RelPath, folders); err != nil {
+				return nil, unreadable(root, f.RelPath, err)
+			}
+		}
+	}
+	if err := m.refuseDataDir(root, targets...); owner != "" && err != nil && !errors.Is(err, fsutil.ErrInDataDir) {
+		return nil, unreadable(root, "", err)
+	} else if err != nil {
 		return nil, err
 	}
 	if err := m.checkSpace(root, total); err != nil {
@@ -438,10 +474,24 @@ func (m *Manager) Create(decls []FileDecl, opts CreateOptions) (*Session, error)
 	// the bridge may not write to is told here, as it is without the setting,
 	// and not by a commit once everything is uploaded.
 	dir := filepath.Join(root, StagingDirName, doc.ID)
-	if err := os.MkdirAll(dir, 0o700); err != nil && m.stagingDir != "" {
+	mkdir := os.MkdirAll
+	if owner != "" {
+		mkdir = mkdirBelowRoot
+	}
+	if err := mkdir(dir, 0o700); err != nil && m.stagingDir != "" {
 		return nil, fmt.Errorf("%w: every upload ends in %q, and the bridge cannot write there. Check that it is mounted read-write, and its ownership and mode", ErrLibraryNotWritable, root)
 	} else if err != nil {
 		return nil, classifyStagingError(root, err)
+	}
+	if owner != "" {
+		err := m.proveNoReplace(root, dir)
+		if err == nil {
+			err = m.proveDurable(root, dir)
+		}
+		if err != nil {
+			_ = os.RemoveAll(dir)
+			return nil, err
+		}
 	}
 	if m.stagingDir != "" {
 		// The staging folder itself is not made: where it is gone, its disk is
@@ -451,6 +501,12 @@ func (m *Manager) Create(decls []FileDecl, opts CreateOptions) (*Session, error)
 		_ = os.Mkdir(filepath.Dir(dir), 0o700)
 		if err := os.Mkdir(dir, 0o700); err != nil {
 			return nil, classifyStagingError("", err)
+		}
+		if owner != "" {
+			if err := m.proveDurable(m.stagingDir, dir); err != nil {
+				_ = os.RemoveAll(dir)
+				return nil, err
+			}
 		}
 	}
 	doc.dir = dir
@@ -475,6 +531,17 @@ func (m *Manager) Create(decls []FileDecl, opts CreateOptions) (*Session, error)
 	out := m.view(doc)
 	out.Rejected = rejected
 	return out, nil
+}
+
+// unfitSize is why a file of that many bytes is not taken, and empty where it is.
+func (m *Manager) unfitSize(n int64) string {
+	switch {
+	case n < 0:
+		return "negative size"
+	case n > m.cfg.MaxFileBytes:
+		return fmt.Sprintf("%d bytes, over the %d-byte per-file limit", n, m.cfg.MaxFileBytes)
+	}
+	return ""
 }
 
 // validPick reports whether p is what CreateOptions.Pick takes: 64 lowercase
@@ -506,13 +573,19 @@ func (m *Manager) checkSpace(root string, need int64) error {
 		return fmt.Errorf("%w: free-space probe failed: %v", ErrNoSpace, err)
 	}
 	if free-need < m.cfg.MinFreeBytes {
-		e := &NoSpace{FreeBytes: free, NeedBytes: need + m.cfg.MinFreeBytes, Staging: root == m.stagingDir}
-		if m.reclaimable != nil && !e.Staging {
-			e.ReclaimableBytes = m.reclaimable(root)
-		}
-		return e
+		return m.noSpace(root, free, need)
 	}
 	return nil
+}
+
+// noSpace is what is said of the disk of root, a library's or upload.stagingDir's,
+// where it has no room for need more bytes.
+func (m *Manager) noSpace(root string, free, need int64) *NoSpace {
+	e := &NoSpace{FreeBytes: free, NeedBytes: need + m.cfg.MinFreeBytes, Staging: root == m.stagingDir}
+	if m.reclaimable != nil && !e.Staging {
+		e.ReclaimableBytes = m.reclaimable(root)
+	}
+	return e
 }
 
 func (m *Manager) view(doc sessionDoc) *Session {
@@ -545,17 +618,27 @@ func (m *Manager) view(doc sessionDoc) *Session {
 	return s
 }
 
-// findSession locates a session in every place of every configured root. A
+// findSession is findOwned for the console.
+func (m *Manager) findSession(sid string) (sessionDoc, error) { return m.findOwned(sid, "") }
+
+// findOwned locates a session in every place of every configured root. A
 // place that cannot be read hides no session in another: its error is the
-// answer only where the session is in none of the rest.
-func (m *Manager) findSession(sid string) (sessionDoc, error) {
-	if sid == "" || strings.ContainsAny(sid, `/\.`) {
+// answer only where the session is in none of the rest. One that is somebody
+// else's is not found (errAnothers), and nothing else about it is told: its
+// owner is looked at before anything else. A token's id is asked of no disk
+// unless newID could have given it: one that folds case would find a session by
+// a second spelling, which the locks take for another session.
+func (m *Manager) findOwned(sid, owner string) (sessionDoc, error) {
+	if sid == "" || strings.ContainsAny(sid, `/\.`) || owner != "" && !isID(sid) {
 		return sessionDoc{}, ErrNotFound
 	}
 	missing := ErrNotFound
 	for _, p := range m.places(m.roots()...) {
 		var doc sessionDoc
 		err := readJSONFile(filepath.Join(p.dir, sid, "manifest.json"), &doc)
+		if err == nil && doc.Owner != owner {
+			return sessionDoc{}, errAnothers
+		}
 		if err == nil {
 			// The manifest records its own root; trust the location we
 			// found it in, so a hand-edited Root cannot redirect a commit.
@@ -576,6 +659,25 @@ func (m *Manager) findSession(sid string) (sessionDoc, error) {
 		return sessionDoc{}, err
 	}
 	return sessionDoc{}, missing
+}
+
+// anothers is errAnothers for a session that is there and not owner's. It is
+// asked before anything that waits for the session or finds it busy.
+func (m *Manager) anothers(sid, owner string) error {
+	if _, err := m.findOwned(sid, owner); errors.Is(err, errAnothers) {
+		return err
+	}
+	return nil
+}
+
+// live is findOwned for everything but a commit, to which alone a session that
+// has ended is still there.
+func (m *Manager) live(sid, owner string) (sessionDoc, error) {
+	doc, err := m.findOwned(sid, owner)
+	if err == nil {
+		err = doc.going()
+	}
+	return doc, err
 }
 
 // guard asks the root guard (WithRootGuard) about paths, nil without one.
@@ -635,18 +737,23 @@ func (m *Manager) commitTargets(doc sessionDoc) []string {
 
 // Get returns the current view of a session, including per-file offsets. This
 // is the resume read.
-func (m *Manager) Get(sid string) (*Session, error) {
-	doc, err := m.findSession(sid)
+func (m *Manager) Get(sid string) (*Session, error) { return m.get(sid, "") }
+
+func (m *Manager) get(sid, owner string) (*Session, error) {
+	doc, err := m.live(sid, owner)
 	if err != nil {
 		return nil, err
 	}
 	return m.view(doc), nil
 }
 
-// List returns every live session across every root. A place that cannot be
-// read fails it, with an error that names the place: the console takes what it
-// gets for the whole list, and an upload it lost cannot be resumed there.
-func (m *Manager) List() ([]*Session, error) {
+// List returns every live session of the console's across every root. A place
+// that cannot be read fails it, with an error that names the place: the console
+// takes what it gets for the whole list, and an upload it lost cannot be resumed
+// there.
+func (m *Manager) List() ([]*Session, error) { return m.list("") }
+
+func (m *Manager) list(owner string) ([]*Session, error) {
 	var out []*Session
 	for _, p := range m.places(m.roots()...) {
 		entries, err := os.ReadDir(p.dir)
@@ -665,6 +772,14 @@ func (m *Manager) List() ([]*Session, error) {
 				continue // orphan; the sweeper reaps it
 			}
 			doc.Root, doc.dir = p.root, filepath.Join(p.dir, e.Name())
+			if doc.Owner != owner {
+				continue
+			}
+			if err := doc.going(); errors.Is(err, ErrNotFound) {
+				continue
+			} else if err != nil {
+				return nil, err
+			}
 			out = append(out, m.view(doc))
 		}
 	}
@@ -716,7 +831,11 @@ func sameHashProgress(stored, next []byte) bool {
 // (RFC 9530 Content-Digest). A mismatch leaves the offset untouched so the
 // client simply re-sends.
 func (m *Manager) WriteChunk(sid, fid string, offset int64, r io.Reader, chunkDigest []byte, contentLength int64) (int64, error) {
-	doc, err := m.findSession(sid)
+	return m.writeOwned(sid, "", fid, offset, r, chunkDigest, contentLength)
+}
+
+func (m *Manager) writeOwned(sid, owner, fid string, offset int64, r io.Reader, chunkDigest []byte, contentLength int64) (int64, error) {
+	doc, err := m.live(sid, owner)
 	if err != nil {
 		return 0, err
 	}
@@ -740,7 +859,13 @@ func (m *Manager) WriteChunk(sid, fid string, offset int64, r io.Reader, chunkDi
 	if err := m.guard([]string{doc.dir}); err != nil {
 		return 0, err
 	}
-	return m.writeChunk(doc, sid, *fd, offset, r, chunkDigest, contentLength)
+	next, err := m.writeChunk(doc, sid, *fd, offset, r, chunkDigest, contentLength)
+	if owner != "" && slices.ContainsFunc(fullErrnos, func(full error) bool { return errors.Is(err, full) }) {
+		top := m.top(doc)
+		free, _ := m.freeBytes(top) // for the answer alone: the disk has said that it is full
+		err = m.noSpace(top, free, fd.Size-next)
+	}
+	return next, err
 }
 
 // writeChunk is WriteChunk for a session and a file that were found, with the
@@ -750,6 +875,11 @@ func (m *Manager) writeChunk(doc sessionDoc, sid string, fd fileDoc, offset int6
 	unlock := m.locks.lock(sid + "/" + fd.ID)
 	defer unlock()
 
+	// Asked again under the lock: a chunk that waited for a commit to end the
+	// session would stage bytes nothing removes.
+	if err := doc.going(); err != nil {
+		return 0, err
+	}
 	st, err := doc.readState(fd.ID)
 	if err != nil {
 		return 0, err
@@ -819,8 +949,15 @@ func (m *Manager) writeChunk(doc sessionDoc, sid string, fd fileDoc, offset int6
 	chunkHash := sha256.New()
 	remaining := fd.Size - st.Offset
 	limited := io.LimitReader(r, remaining)
-	written, copyErr := io.Copy(io.MultiWriter(f, h, chunkHash), limited)
+	staged := &chunkWriter{f: f, write: m.recv.write}
+	written, copyErr := io.Copy(io.MultiWriter(staged, h, chunkHash), limited)
 
+	// A sending bridge is told that the storage did not take the chunk: its digest
+	// below would only say that other bytes came. What did fit goes again.
+	if doc.Owner != "" && staged.err != nil {
+		_ = f.Truncate(st.Offset)
+		return st.Offset, fmt.Errorf("write staged file: %w", staged.err)
+	}
 	if written == 0 && copyErr != nil {
 		return st.Offset, copyErr
 	}
@@ -877,15 +1014,33 @@ func (m *Manager) writeChunk(doc sessionDoc, sid string, fd fileDoc, offset int6
 	return next, nil
 }
 
+// chunkWriter writes a chunk to its staged file and keeps the error the storage ended
+// it with, which io.Copy does not tell from the end of a body.
+type chunkWriter struct {
+	f     *os.File
+	write func(f *os.File, b []byte) (int, error)
+	err   error
+}
+
+func (w *chunkWriter) Write(b []byte) (n int, err error) {
+	n, w.err = w.write(w.f, b)
+	return n, w.err
+}
+
 // Abandon removes a session's staging directory, or answers ErrCommitRunning
 // while its commit runs (hold).
-func (m *Manager) Abandon(sid string) error {
+func (m *Manager) Abandon(sid string) error { return m.abandon(sid, "") }
+
+func (m *Manager) abandon(sid, owner string) error {
+	if err := m.anothers(sid, owner); err != nil {
+		return err
+	}
 	release := m.hold(sid, false)
 	if release == nil {
 		return ErrCommitRunning
 	}
 	defer release()
-	doc, err := m.findSession(sid)
+	doc, err := m.live(sid, owner)
 	if err != nil {
 		return err
 	}
@@ -942,6 +1097,9 @@ type CommitResult struct {
 // so a partial album is incomplete rather than corrupt, and the caller is told
 // exactly which failed and why.
 func (m *Manager) Commit(sid string) (*CommitResult, error) {
+	if err := m.anothers(sid, ""); err != nil {
+		return nil, err
+	}
 	defer m.hold(sid, true)()
 	if m.limit.file != "" {
 		defer m.limit.turn.lock("")()
@@ -950,35 +1108,8 @@ func (m *Manager) Commit(sid string) (*CommitResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Refused whole, before any file is renamed, when a root the commit would
-	// write under reads as a volume not mounted, the deepest that owns each
-	// destination, a root nested in the session's included: the session
-	// stays as it is, and its commit once the volume is back lands every file
-	// (backlog B776).
-	targets := m.commitTargets(doc)
-	ready := func() error {
-		if err := m.guard(targets); err != nil {
-			return err
-		}
-		return doc.here("mount it and finish the upload, or discard the upload and start it again")
-	}
-	if err := ready(); err != nil {
+	if err := m.mayCommit(doc); err != nil {
 		return nil, err
-	}
-	if err := m.refuseDataDir(doc.Root, targets...); err != nil {
-		return nil, err
-	}
-	// Refused whole too, before the first file: a refusal once one has landed
-	// would leave part of an album in a library that has no room for the rest.
-	// Counting a library can take minutes, so the volumes are asked for again
-	// after it.
-	if err := m.checkLimit(doc); err != nil {
-		return nil, err
-	}
-	if m.limit.file != "" {
-		if err := ready(); err != nil {
-			return nil, err
-		}
 	}
 	m.limit.moved(doc.Files)
 	defer m.limit.moved(nil)
@@ -1034,6 +1165,47 @@ func (m *Manager) Commit(sid string) (*CommitResult, error) {
 		}
 	}
 	return res, nil
+}
+
+// mayCommit refuses a commit whole, before any file is renamed, with the session
+// left as it is.
+func (m *Manager) mayCommit(doc sessionDoc) error {
+	// Where a root the commit would write under reads as a volume not mounted,
+	// the deepest that owns each destination, a root nested in the session's
+	// included: the commit once the volume is back lands every file (backlog
+	// B776).
+	targets := m.commitTargets(doc)
+	ready := func() error {
+		if err := m.guard(targets); err != nil {
+			return err
+		}
+		if doc.Owner != "" {
+			if err := rootStands(doc.Root); err != nil {
+				return err
+			}
+		}
+		return doc.here("mount it and finish the upload, or discard the upload and start it again")
+	}
+	if err := ready(); err != nil {
+		return err
+	}
+	whole := targets
+	if doc.Owner != "" {
+		whole = targets[:1] // a receiver's files are each asked for alone (receiveOne)
+	}
+	if err := m.refuseDataDir(doc.Root, whole...); err != nil {
+		return err
+	}
+	// A refusal once one file has landed would leave part of an album in a
+	// library that has no room for the rest. Counting a library can take minutes,
+	// so the volumes are asked for again after it.
+	if err := m.checkLimit(doc); err != nil {
+		return err
+	}
+	if m.limit.file != "" {
+		return ready()
+	}
+	return nil
 }
 
 // finishEmpty records a file that has no bytes as sent, and leaves one that was
@@ -1112,7 +1284,7 @@ func (m *Manager) commitOne(doc sessionDoc, sid string, fd fileDoc) (CommitOutco
 	from, own := part, filepath.Join(doc.Root, StagingDirName)
 	if filepath.Dir(part) != filepath.Join(own, sid) {
 		from = filepath.Join(own, "."+newID()+".tmp")
-		err := m.copyIn(doc, part, from, dest, st)
+		err := m.copyIn(context.Background(), doc, part, from, dest, st)
 		if errors.Is(err, errPartChanged) {
 			err = m.startOver(doc, fd, st, dest, err)
 		}
@@ -1211,7 +1383,9 @@ func (m *Manager) settled(doc sessionDoc, fd fileDoc, st fileState, dest string)
 }
 
 // destLockKey folds a commit destination so two spellings of one file take one
-// lock.
+// lock: in other letters, and with its accents composed or decomposed, which some
+// volumes take for one name too. Decomposed first, since some letters are composed
+// in one case alone.
 //
 // Folded UNCONDITIONALLY rather than probing the volume. On a case-insensitive
 // filesystem the fold is required — the two spellings are the same file, and
@@ -1221,11 +1395,11 @@ func (m *Manager) settled(doc sessionDoc, fd fileDoc, st fileState, dest string)
 // conservative, never wrong, and no filesystem probe on the commit path. The
 // existence check below still runs against the real path, so nothing about
 // which file is written changes.
-func destLockKey(dest string) string { return strings.ToLower(dest) }
+func destLockKey(dest string) string { return strings.ToLower(norm.NFD.String(dest)) }
 
 // LockDestination serialises another writer with a commit of abs. The key is
-// destLockKey, so a restore and a commit of two case-spellings of one file
-// take one lock. The returned function releases it.
+// destLockKey, so a restore and a commit of two spellings of one file take one
+// lock. The returned function releases it.
 func (m *Manager) LockDestination(abs string) func() {
 	return m.destLocks.lock(destLockKey(abs))
 }

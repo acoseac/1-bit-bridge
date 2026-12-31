@@ -13,7 +13,8 @@
 // a 60 s budget (covers the slowest legitimate non-streaming
 // response even over a Tailscale relay); streaming routes (`/v1/read`,
 // `/v1/download`, `/v1/manifest`) and SSE routes (`/v1/events`,
-// `/v1/pairing/.../events`) opt out via the `streamingRoute` kind.
+// `/v1/pairing/.../events`) opt out via the `streamingRoute` kind, as do a
+// chunk and a commit of music another bridge sends (`/v1/uploads/...`).
 //
 // The route registry below is the single source of truth. The
 // `Handler()` body iterates it; a per-route classification test
@@ -59,7 +60,10 @@ const (
 	// than the bounded-route budget allows under a slow
 	// network), and the two SSE routes (/v1/events,
 	// /v1/pairing/.../events) whose write lifetime IS the
-	// connection lifetime.
+	// connection lifetime. A chunk and a commit below
+	// /v1/uploads may take many minutes before the first byte
+	// of an answer; they set a deadline of their own as they
+	// answer (answerNow).
 	streamingRoute
 )
 
@@ -368,5 +372,19 @@ func (s *Server) routeRegistry() []route {
 		{pattern: "POST /v1/pairing/redeem", kind: boundedRoute, rateClass: rateNone, handler: s.pairingRedeem},
 		{pattern: "GET /v1/pairing/{requestID}", kind: boundedRoute, rateClass: rateNone, handler: s.pairingPoll},
 		{pattern: "DELETE /v1/pairing/{requestID}", kind: boundedRoute, rateClass: rateNone, handler: s.pairingDelete},
+
+		// Music another bridge sends (uploads.go). A token that can only add
+		// music, never a paired device's; 404 while upload.receiver is off.
+		// The reads are limited too: each may stat a thousand files or count
+		// the whole library. A chunk draws from no bucket, because the create
+		// that admitted its session did, and a session is thousands of them.
+		{pattern: "GET /v1/uploads/capacity", kind: boundedRoute, writeDeadline: uploadsWriteDeadline, rateClass: rateWrite, handler: s.uploadAuthed(s.rateLimitWrite(bodyless(s.uploadCapacity)))},
+		{pattern: "POST /v1/uploads/check", kind: boundedRoute, writeDeadline: uploadsWriteDeadline, rateClass: rateWrite, handler: s.uploadAuthed(s.rateLimitWrite(s.checkUploads))},
+		{pattern: "POST /v1/uploads/sessions", kind: boundedRoute, writeDeadline: uploadsWriteDeadline, rateClass: rateWrite, handler: s.uploadAuthed(s.rateLimitWrite(s.createUpload))},
+		{pattern: "GET /v1/uploads/sessions", kind: boundedRoute, writeDeadline: uploadsWriteDeadline, rateClass: rateWrite, handler: s.uploadAuthed(s.rateLimitWrite(bodyless(s.listUploads)))},
+		{pattern: "GET /v1/uploads/sessions/{sid}", kind: boundedRoute, writeDeadline: uploadsWriteDeadline, rateClass: rateWrite, handler: s.uploadAuthed(s.rateLimitWrite(bodyless(s.getUpload)))},
+		{pattern: "DELETE /v1/uploads/sessions/{sid}", kind: boundedRoute, writeDeadline: uploadsWriteDeadline, rateClass: rateWrite, handler: s.uploadAuthed(s.rateLimitWrite(bodyless(s.abandonUpload)))},
+		{pattern: "PUT /v1/uploads/sessions/{sid}/files/{fid}", kind: streamingRoute, rateClass: rateNone, handler: s.uploadAuthed(s.putUploadChunk)},
+		{pattern: "POST /v1/uploads/sessions/{sid}/commit", kind: streamingRoute, rateClass: rateWrite, handler: s.uploadAuthed(s.rateLimitWrite(bodyless(s.commitUpload)))},
 	}
 }
