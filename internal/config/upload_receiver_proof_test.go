@@ -105,8 +105,8 @@ func TestACLIWritersSaveKeepsTheReceiverProofSettingsTheFileNames(t *testing.T) 
 // TestAReceiverProofFileThatCannotBeUsedIsRefused: a bridge that receives music
 // refuses a proof file named by a relative path, one inside a library folder,
 // also where a link hides that or the folder is only about to be one, and one
-// with no folder of the bridge's own to stage uploads in. With the receiver off
-// nothing is refused, since nothing reads the file.
+// with no folder of the bridge's own to stage uploads in. With the receiver off, and
+// on a demo, which never receives, nothing is refused, since nothing reads the file.
 func TestAReceiverProofFileThatCannotBeUsedIsRefused(t *testing.T) {
 	top := t.TempDir()
 	lib, other, apart := filepath.Join(top, "Music"), filepath.Join(top, "Other"), filepath.Join(top, "apart")
@@ -123,7 +123,7 @@ func TestAReceiverProofFileThatCannotBeUsedIsRefused(t *testing.T) {
 	staging := filepath.Join(top, "staging")
 	type refusal struct {
 		name, proof, staging string
-		off                  bool
+		off, demo            bool
 		chosen               []string
 		says                 string
 	}
@@ -137,13 +137,14 @@ func TestAReceiverProofFileThatCannotBeUsedIsRefused(t *testing.T) {
 		{name: "beside a folder that is to be one", proof: filepath.Join(apart, "proof.json"), staging: staging, chosen: []string{staging}},
 		{name: "no staging folder", proof: filepath.Join(apart, "proof.json"), says: alone},
 		{name: "the receiver off", proof: "proof.json", off: true},
+		{name: "a demo", proof: filepath.Join(lib, "proof.json"), demo: true},
 	}
 	if link := filepath.Join(top, "link"); os.Symlink(filepath.Join(lib, "Artist"), link) == nil {
 		cases = append(cases, refusal{name: "in a library folder through a link", proof: filepath.Join(link, "proof.json"), staging: staging, says: inside})
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg := &Config{LibraryRoots: []string{lib, other}}
+			cfg := &Config{LibraryRoots: []string{lib, other}, Demo: DemoConfig{Enabled: tc.demo}}
 			cfg.Upload = UploadConfig{Receiver: !tc.off, ReceiverProofFile: tc.proof, StagingDir: tc.staging}
 			got := ""
 			if err := cfg.CheckUploadReceiverProof(tc.chosen...); err != nil {
@@ -159,7 +160,7 @@ func TestAReceiverProofFileThatCannotBeUsedIsRefused(t *testing.T) {
 // TestAnAddedFolderIsAskedForTheProofTheFileNames: the settings file's own proof document
 // may not lie in the folder, whatever the config in force names, and whichever of the two
 // has the bridge receive music. A file that says nothing of it, or that cannot be read as
-// one, refuses nothing here.
+// one, refuses nothing here, nor does a demo's, where both say that it is one.
 func TestAnAddedFolderIsAskedForTheProofTheFileNames(t *testing.T) {
 	top := t.TempDir()
 	chosen := filepath.Join(top, "state")
@@ -173,13 +174,18 @@ func TestAnAddedFolderIsAskedForTheProofTheFileNames(t *testing.T) {
 	type asked struct {
 		name, file string
 		receives   bool // the config in force
+		demo       bool // which is a demo's
 		refused    bool
 	}
+	const demo = "demo:\n  enabled: true\n"
 	cases := []asked{
 		{name: "both receive", file: names("true", holds), receives: true, refused: true},
 		{name: "the file receives", file: names("true", holds), refused: true},
 		{name: "this run receives", file: names("false", holds), receives: true, refused: true},
 		{name: "neither receives", file: names("false", holds)},
+		{name: "both are a demo", file: names("true", holds) + demo, receives: true, demo: true},
+		{name: "the file is a demo", file: names("true", holds) + demo, receives: true, refused: true},
+		{name: "this run is a demo", file: names("true", holds), receives: true, demo: true, refused: true},
 		{name: "a folder beside it", file: names("true", filepath.Join(top, "state2", "proof.json")), receives: true},
 		{name: "a relative one", file: names("true", "state/proof.json"), receives: true},
 		{name: "none", file: "upload:\n  receiver: true\n", receives: true},
@@ -195,7 +201,7 @@ func TestAnAddedFolderIsAskedForTheProofTheFileNames(t *testing.T) {
 			if err := os.WriteFile(at, []byte(tc.file), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			cfg := &Config{Upload: UploadConfig{Receiver: tc.receives, ReceiverProofFile: filepath.Join(top, "apart", "proof.json")}}
+			cfg := &Config{Upload: UploadConfig{Receiver: tc.receives, ReceiverProofFile: filepath.Join(top, "apart", "proof.json")}, Demo: DemoConfig{Enabled: tc.demo}}
 			err := cfg.CheckFiledReceiverProof(at, chosen)
 			if refused := err != nil; refused != tc.refused {
 				t.Errorf("CheckFiledReceiverProof says %v, want a refusal: %v", err, tc.refused)

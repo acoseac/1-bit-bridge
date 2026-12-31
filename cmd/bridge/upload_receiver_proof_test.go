@@ -29,7 +29,8 @@ func addUploadSettings(t *testing.T, cfg, block string) {
 // path, one in a library folder and one with no staging folder beside it are refusals of
 // the settings, in the check's words and with its code, and serve refuses each before it
 // looks at its library roots. Neither writes anything. A bridge that takes no music from
-// another reads none, so there the check takes the same settings.
+// another, by its switch or as a demo, reads none, so there the check takes the same
+// settings.
 func TestServeAndItsSettingsCheckRefuseTheSameProofFiles(t *testing.T) {
 	const staging = "  stagingDir: uploads\n"
 	for _, tc := range []struct {
@@ -47,10 +48,12 @@ func TestServeAndItsSettingsCheckRefuseTheSameProofFiles(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			block := func(dir string) string { return tc.others + "  receiverProofFile: '" + tc.proof(dir) + "'\n" }
 
-			off, _ := checkedSettings(t, "")
-			addUploadSettings(t, off, block(filepath.Dir(off)))
-			if code, _, stderr := runSettingsCheck(off); code != updater.ConfigCheckValidExit {
-				t.Errorf("with the receiver off the check = %d, %q, want %d", code, stderr, updater.ConfigCheckValidExit)
+			for what, by := range map[string][2]string{"the receiver off": {}, "a demo": {"  receiver: true\n", "demo:\n  enabled: true\n"}} {
+				off, _ := checkedSettings(t, "")
+				addUploadSettings(t, off, by[0]+block(filepath.Dir(off))+by[1])
+				if code, _, stderr := runSettingsCheck(off); code != updater.ConfigCheckValidExit {
+					t.Errorf("with %s the check = %d, %q, want %d", what, code, stderr, updater.ConfigCheckValidExit)
+				}
 			}
 
 			cfg, dataDir := checkedSettings(t, "")

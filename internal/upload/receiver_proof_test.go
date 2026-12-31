@@ -472,7 +472,9 @@ func TestADocumentOfTheFutureNeverCounts(t *testing.T) {
 }
 
 // TestAFileThatIsNoLongerTheReceiptsIsNotStored: the storage can still show what
-// was replaced or removed here meanwhile.
+// was replaced or removed here meanwhile. The file that replaces one here is as long and
+// does not have the time that a commit gives a file before it lands, which is left out:
+// by its size and that time a receipt knows its file.
 func TestAFileThatIsNoLongerTheReceiptsIsNotStored(t *testing.T) {
 	b := newMountedBridge(t)
 	f, g := upFile{"Album/01.flac", pattern(1, 3000)}, upFile{"Album/02.flac", pattern(2, 3000)}

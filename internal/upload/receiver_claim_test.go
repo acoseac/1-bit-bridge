@@ -88,7 +88,7 @@ func TestAClaimIsWrittenDownBeforeAnythingIsMade(t *testing.T) {
 			t.Errorf("at %q the claim is %+v", step, c[0])
 		}
 		info, _ := os.Lstat(b.at(f.path))
-		if at > 0 && info.ModTime().UnixNano() != c[0].ModTimeNS || step == "marked" && !info.ModTime().Equal(mark) {
+		if at > 0 && info.ModTime().UnixNano() != c[0].ModTimeNS || step == "marked" && !c[0].marks(info) {
 			t.Errorf("at %q the file there is of %v, and the claim %+v", step, info.ModTime(), c[0])
 		}
 	}
@@ -388,24 +388,40 @@ func TestAPathThatWaitsIsNotTakenTwice(t *testing.T) {
 }
 
 // TestStorageThatKeepsNoClaimIsRefusedAtOnce: making a session tries the claim and the
-// rename in the library's own staging folder, and leaves nothing there.
+// rename in the library's own staging folder, and leaves nothing there. The steps say how
+// far that came, and that the rename which replaces nothing was not what was tried: such a
+// mount has none, and a session is refused in the same words for that.
 func TestStorageThatKeepsNoClaimIsRefusedAtOnce(t *testing.T) {
-	for what, harm := range map[string]func(b *mountedBridge){
-		"a claim that takes what is there": func(b *mountedBridge) {
+	const time1, claimed, renamed, other = "a time set", "a path claimed", "the rename over it", "the rename that replaces nothing"
+	for what, tc := range map[string]struct {
+		harm  func(b *mountedBridge)
+		tried []string
+	}{
+		"a claim that takes what is there": {func(b *mountedBridge) {
 			b.recv.claim = func(name string) (*os.File, error) { return os.Create(name) }
-		},
-		"no time that stays": func(b *mountedBridge) { b.recv.setTime = func(string, time.Time) error { return nil } },
-		"a rename that moves the time": func(b *mountedBridge) {
+		}, []string{time1, claimed, time1, claimed, time1}},
+		"no time that stays": {func(b *mountedBridge) { b.recv.setTime = func(string, time.Time) error { return nil } }, []string{time1}},
+		// Here the time that the bridge set before the rename is left out of account: the
+		// mount moves it all the same, as it does with the time of a file that has none set.
+		"a rename that moves the time": {func(b *mountedBridge) {
 			replace := b.recv.replace
 			b.recv.replace = func(from, to string) error { b.timed.Delete(from); return replace(from, to) }
-		},
-		"no rename": func(b *mountedBridge) { b.recv.replace = func(string, string) error { return syscall.EPERM } },
+		}, []string{time1, claimed, time1, claimed, renamed}},
+		"no rename": {func(b *mountedBridge) { b.recv.replace = func(string, string) error { return syscall.EPERM } },
+			[]string{time1, claimed, time1, claimed, renamed}},
 	} {
 		b := newMountedBridge(t)
-		harm(b)
+		tc.harm(b)
+		var tried []string
+		setTime, claim, replace, rename := b.recv.setTime, b.recv.claim, b.recv.replace, b.recv.rename
+		b.recv.setTime = func(name string, at time.Time) error { tried = append(tried, time1); return setTime(name, at) }
+		b.recv.claim = func(name string) (*os.File, error) { tried = append(tried, claimed); return claim(name) }
+		b.recv.replace = func(from, to string) error { tried = append(tried, renamed); return replace(from, to) }
+		b.recv.rename = func(from, to string) error { tried = append(tried, other); return rename(from, to) }
 		if _, err := b.Receiver(sender).Create([]FileDecl{{Path: "01.flac", Size: 10}}); !errors.Is(err, ErrNoReplace) {
 			t.Errorf("with %s a session answers %v, want %v", what, err, ErrNoReplace)
 		}
+		wantLines(t, "what was tried with "+what, tried, tc.tried)
 		wantLines(t, "what is left in the library with "+what, treeOf(t, b.root), []string{StagingDirName})
 		wantLines(t, "what is staged with "+what, treeOf(t, filepath.Dir(b.places(b.root)[0].dir)), nil)
 	}

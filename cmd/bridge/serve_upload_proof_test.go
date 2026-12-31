@@ -135,6 +135,9 @@ func TestAProofFileWithoutTheReceiverChangesNothing(t *testing.T) {
 			return "upload:\n  enabled: true\n  minFreeBytes: 1\n  receiverProofFile: proof.json\n"
 		}, http.StatusCreated},
 		{"a demo", func(in receivingInstall) string { return on(in) + "demo:\n  enabled: true\n" }, http.StatusForbidden},
+		{"a demo whose file could not be used", func(receivingInstall) string {
+			return "upload:\n  receiver: true\n  minFreeBytes: 1\n  receiverProofFile: proof.json\ndemo:\n  enabled: true\n"
+		}, http.StatusForbidden},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := loggingtest.Record(t)

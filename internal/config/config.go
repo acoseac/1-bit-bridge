@@ -710,8 +710,8 @@ type UploadConfig struct {
 	// `received`, and says `stored` on that document's word alone; this bridge
 	// must be the only writer there, and StagingDir must be set. Absolute, never
 	// resolved beside the config file. Empty, the default, changes nothing. Read
-	// at startup only, with Receiver on (CheckUploadReceiverProof), and no
-	// console page or API shows or writes it.
+	// at startup only, with Receiver on and on no demo (CheckUploadReceiverProof),
+	// and no console page or API shows or writes it.
 	ReceiverProofFile string `yaml:"receiverProofFile,omitempty"`
 
 	// ReceiverMaxBacklogBytes is how much may wait for that document before the
@@ -4568,12 +4568,13 @@ func (c *Config) CheckFiledStagingOverlap(chosen string) error {
 // record of what is on its way. It opens nothing: the document comes and goes
 // with the program that writes it. Serve and its settings check ask it of the
 // config they start with, and whatever adds a library root before it changes
-// anything: chosen is a folder the config does not name yet. Without a receiver
-// the setting has no effect, and nothing is refused.
+// anything: chosen is a folder the config does not name yet. Without a receiver,
+// and on a demo, which never receives, the setting has no effect, and nothing is
+// refused.
 func (c *Config) CheckUploadReceiverProof(chosen ...string) error {
 	file := c.Upload.ReceiverProofFile
 	switch {
-	case file == "" || !c.Upload.Receiver:
+	case file == "" || !c.Upload.Receiver || c.Demo.Enabled:
 		return nil
 	case !filepath.IsAbs(file):
 		return errors.New("upload.receiverProofFile: it must be an absolute path")
@@ -4589,8 +4590,10 @@ func (c *Config) CheckUploadReceiverProof(chosen ...string) error {
 // the upload.receiverProofFile the config file at path names now, whatever a
 // variable of this process says: a save leaves that one in the file
 // (filedEnvValues, KeepFiledSwitches), and a start without the variable would not
-// come up on it. A file that cannot be read or decoded refuses nothing here: the
-// save refuses it itself.
+// come up on it. Such a start can lose the other variables too, so it is asked
+// where this process or the file receives music, and spared where both are a
+// demo's. A file that cannot be read or decoded refuses nothing here: the save
+// refuses it itself.
 func (c *Config) CheckFiledReceiverProof(path, chosen string) error {
 	var own Config
 	raw, err := readConfigFile(path)
@@ -4598,7 +4601,8 @@ func (c *Config) CheckFiledReceiverProof(path, chosen string) error {
 		return nil
 	}
 	file := own.Upload.ReceiverProofFile
-	if (own.Upload.Receiver || c.Upload.Receiver) && filepath.IsAbs(file) && fsutil.IsUnderAny(filepath.Dir(file), []string{chosen}) != "" {
+	receives := (own.Upload.Receiver || c.Upload.Receiver) && !(own.Demo.Enabled && c.Demo.Enabled)
+	if receives && filepath.IsAbs(file) && fsutil.IsUnderAny(filepath.Dir(file), []string{chosen}) != "" {
 		return errors.New("upload.receiverProofFile as the config file has it: it must not lie in a library folder")
 	}
 	return nil
