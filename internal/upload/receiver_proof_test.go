@@ -579,7 +579,7 @@ func TestAClaimCountsAtEveryStart(t *testing.T) {
 // TestAFileInOtherLettersIsNotCalledStored: storage can find a file under its name in
 // other letters too, where the database knows it by one of them alone. While anything
 // waits for the document in a library folder, a file there that the database does not know
-// is not taken for one that a sync can prove.
+// is not taken for one that a sync can prove, however many files wait for that before it.
 func TestAFileInOtherLettersIsNotCalledStored(t *testing.T) {
 	f := upFile{"Album/01.flac", pattern(1, 3000)}
 	for left, leave := range whatIsLeft {
@@ -590,6 +590,10 @@ func TestAFileInOtherLettersIsNotCalledStored(t *testing.T) {
 			must(t, os.MkdirAll(b.at("album"), 0o755))
 			if err := os.Link(b.at(f.path), b.at("album/01.flac")); err != nil && !errors.Is(err, fs.ErrExist) {
 				t.Skipf("no second name can be made here: %v", err)
+			}
+			for i := range receiptsPage {
+				must(t, b.keeps.PutUploadReceipt(t.Context(), manifest.UploadReceipt{Root: b.root, Path: fmt.Sprintf("A/%03d.flac", i),
+					Size: 1, SHA256: sumOf(f.body), ReceivedAt: 1}))
 			}
 			wantLines(t, "the older session's commit", b.commit(t, older), []string{"exists album/01.flac: a file is there already"})
 			if rec, ok := b.receiptOf(t, "album/01.flac"); ok {

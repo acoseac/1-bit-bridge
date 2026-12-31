@@ -320,11 +320,19 @@ func (p *proving) claimant(dest string) string {
 // library folder, root, where it can be the same file under its name in other letters, or
 // its path is claimed, or not all that the last start left there could be read.
 func (m *Manager) doubts(ctx context.Context, root, dest string) bool {
-	_, oldest, err := m.receipts.UnprovenUploads(ctx, root)
 	p := &m.proof
 	p.waits.Lock()
-	defer p.waits.Unlock()
-	return err != nil || oldest != 0 || p.claims[dest] != "" || !p.whole[root]
+	doubt := p.claims[dest] != "" || !p.whole[root]
+	p.waits.Unlock()
+	for after := ""; !doubt; {
+		page, err := m.receipts.UnstoredUploadReceipts(ctx, root, after, receiptsPage)
+		doubt = err != nil || slices.ContainsFunc(page, m.byProof)
+		if len(page) < receiptsPage {
+			break
+		}
+		after = page[len(page)-1].Path
+	}
+	return doubt
 }
 
 // backlog is how many bytes wait for the storage's word: those of the receipts that do,
