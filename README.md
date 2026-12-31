@@ -240,7 +240,7 @@ With `receiverProofFile` set, a file that arrives is `received`, and `stored` on
 - **`upload.stagingDir` on a disk of this machine**, where a file that was written is there to stay. The bridge keeps on it what it must not forget during an upload, and does not start without it.
 - **Storage that keeps a file's modification time**, by which the bridge knows its files.
 - **Your program**, run again and again, for the first folder of `libraryRoots`.
-- **Right clocks**, on this machine and at the storage. If the storage's clock is behind, a file looks older than its upload and stays `received`. If it is ahead, an older file of the same name and size that was still at the storage could pass for the new one.
+- **Right clocks**, on this machine and at the storage. If the storage's clock is behind, a file looks older than its upload and stays `received`. If it is ahead, an older file of the same name and size that was still at the storage could pass for the new one. Storage that gives its times in whole seconds is up to a second behind by that alone. A mount that waits a few seconds before it uploads a file makes up for it.
 
 The bridge lists what waits in `unproven.json` in its data directory, and writes the list again when something in it changes:
 
@@ -283,7 +283,7 @@ While something waits, the bridge reads the proof once a minute. It takes one th
 - **An upload that had begun before you set this** has to begin again.
 - **If you take the setting out again**, the files that wait stay `received` until it is back, and so do files from an upload that began while it was set.
 
-Both settings are read at start-up, and the console shows neither.
+Both settings are read at start-up, from `bridge.yaml` or from the variables `BRIDGE_UPLOAD_RECEIVER_PROOF_FILE` and `BRIDGE_UPLOAD_RECEIVER_MAX_BACKLOG_BYTES`, and the console shows neither.
 
 ## Upgrading a bridge whose TLS pair a variable chose
 
