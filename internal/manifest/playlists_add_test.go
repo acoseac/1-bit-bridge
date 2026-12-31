@@ -317,6 +317,17 @@ func phonesPlaylistBytes(t *testing.T, name string, lists ...[]PlaylistItemRow) 
 	return phonesBytes(t, body)
 }
 
+// fullSizeOnly leaves a case of 50,000 rows to the builds without the race
+// detector, which finds nothing in a test on one goroutine: the favorites' case
+// takes 37 s with it and 0.9 s without. The smaller bounds beside each such case
+// run the same code there. See compactFixtureRows.
+func fullSizeOnly(t *testing.T) {
+	t.Helper()
+	if raceBuild {
+		t.Skip("50,000 rows are for a build without the race detector")
+	}
+}
+
 // TestAPlaylistStaysWhatAPhoneCanSendBack: at each bound of a phone's PUT the
 // last song that fits is taken, and the next is refused with nothing written.
 func TestAPlaylistStaysWhatAPhoneCanSendBack(t *testing.T) {
@@ -341,6 +352,7 @@ func TestAPlaylistStaysWhatAPhoneCanSendBack(t *testing.T) {
 	}
 
 	t.Run("entries", func(t *testing.T) {
+		fullSizeOnly(t)
 		items := make([]PlaylistItemRow, MaxPlaylistItems-1)
 		for i := range items {
 			items[i] = PlaylistItemRow{Position: i, Path: fmt.Sprintf("a/%05d.flac", i)}

@@ -523,6 +523,9 @@ func TestTheFavoritesStayWhatAPhoneCanSendBack(t *testing.T) {
 			FavoriteChange{Album: &FavoriteAlbumRow{Album: "Album 00000"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if len(tc.full.Tracks) > 0 {
+				fullSizeOnly(t)
+			}
 			s := newDeviceTestStore(t)
 			seedFavorites(t, s, tc.full)
 			set(t, s, tc.another, ErrFavoritesFull)

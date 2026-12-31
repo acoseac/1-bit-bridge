@@ -451,20 +451,21 @@ func TestEachFavoriteRefusalHasItsWord(t *testing.T) {
 }
 
 // TestFavoritesAtTheirBoundTakeNoOther: one more than a phone can send back is
-// refused with a word of its own, and taking one away is not.
+// refused with a word of its own, and taking one away is not. It stands at the
+// albums' bound, a fifth of the songs' and refused in the same place.
 func TestFavoritesAtTheirBoundTakeNoOther(t *testing.T) {
 	srv, _, _ := newTestServer(t)
 	seedCollectionLibrary(t, srv.deps.Manifest)
-	full := make([]manifest.FavoriteTrackRow, manifest.MaxFavoriteTracks)
+	full := make([]manifest.FavoriteAlbumRow, manifest.MaxFavoriteAlbums)
 	for i := range full {
-		full[i] = manifest.FavoriteTrackRow{Path: fmt.Sprintf("x/%d", i), FavoritedAt: 1}
+		full[i] = manifest.FavoriteAlbumRow{AlbumArtist: "X", Album: fmt.Sprintf("Album %d", i), FavoritedAt: 1}
 	}
-	full[0].Path = "D/Delta/01.flac"
-	seedFavorites(t, srv.deps.Manifest, full, nil)
-	if code, got := menuSave(t, srv, favoriteRoute, map[string]any{"track": "E/Echo/01.flac", "favorite": true}); code != http.StatusConflict || got["error"] != errCodeFavoritesFull {
+	full[0] = manifest.FavoriteAlbumRow{AlbumArtist: "Delta Artist", Album: "Delta", FavoritedAt: 1}
+	seedFavorites(t, srv.deps.Manifest, nil, full)
+	if code, got := menuSave(t, srv, favoriteRoute, map[string]any{"album": favoriteAlbumID("Echo Artist", "Echo", 0), "favorite": true}); code != http.StatusConflict || got["error"] != errCodeFavoritesFull {
 		t.Errorf("one past the bound = %d %v", code, got)
 	}
-	if got := saved(t, srv, favoriteRoute, map[string]any{"track": "D/Delta/01.flac", "favorite": false}); got["changed"] != true {
+	if got := saved(t, srv, favoriteRoute, map[string]any{"album": favoriteAlbumID("Delta Artist", "Delta", 0), "favorite": false}); got["changed"] != true {
 		t.Errorf("taking one away at the bound: %v", got)
 	}
 }
