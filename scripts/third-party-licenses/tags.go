@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -75,8 +76,10 @@ func checkBuildTags(root string) error {
 		return err
 	}
 	shard = active(shard)
-	if len(regexp.MustCompile(`(?m)^.*RACE_FLAGS\s*\+?=`).FindAllString(shard, -1)) != 1 || !strings.Contains(shard, "\nRACE_FLAGS=(-race -timeout 30m)\n") {
-		return fmt.Errorf("test-shard.sh RACE_FLAGS must not override release tags")
+	// One set of flags per suite (race, windows), and nothing added to either.
+	flags := regexp.MustCompile(`(?m)^.*TEST_FLAGS\s*\+?=.*$`).FindAllString(shard, -1)
+	if !slices.Equal(flags, []string{"    TEST_FLAGS=(-race -timeout 30m)", "    TEST_FLAGS=(-timeout 45m)"}) {
+		return fmt.Errorf("test-shard.sh TEST_FLAGS must not override release tags")
 	}
 	return checkBuildSites(root, tags)
 }
@@ -103,9 +106,9 @@ var reviewedBuildSites = map[string][]string{
 	},
 
 	".github/scripts/test-shard.sh": {
-		"if ! out=\"$(go test -tags @TAGS@ \"${RACE_FLAGS[@]}\" \"$1\" -list '.*')\"; then",
-		"go test -tags @TAGS@ -p \"$(cores)\" \"${RACE_FLAGS[@]}\" \"${all[@]}\"",
-		"go test -tags @TAGS@ \"$pkg\" \"${RACE_FLAGS[@]}\" -run \"^($(printf '%s\\n' \"$part\" | paste -sd'|' -))\\$\"",
+		"if ! out=\"$(go test -tags @TAGS@ \"${TEST_FLAGS[@]}\" \"$1\" -list '.*')\"; then",
+		"go test -tags @TAGS@ -p \"$(cores)\" \"${TEST_FLAGS[@]}\" \"${all[@]}\"",
+		"go test -tags @TAGS@ \"$1\" \"${TEST_FLAGS[@]}\" -run \"^($2)\\$\"",
 	},
 	".github/workflows/fuzz.yml": {
 		"go test -tags @TAGS@ -list 'Fuzz.*' ./... 2>/dev/null > /tmp/list.txt || true",
