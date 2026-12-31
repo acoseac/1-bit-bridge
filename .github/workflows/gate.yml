@@ -649,8 +649,8 @@ jobs:
   #
   # WINDOWS RUNS AS FIVE LEGS (2026-12-31, backlog B2034). In one leg it was
   # the gate's slowest job by far, 41 minutes, because internal/admin
-  # (1,459s) and cmd/bridge (1,307s) each run their tests one after another
-  # inside one binary. `.github/scripts/test-shard.sh` splits those two by
+  # (1,459s) and cmd/bridge (1,307s) each run nearly all their tests one after
+  # another inside one binary. `.github/scripts/test-shard.sh` splits those two by
   # test name and runs every other package in `rest`; its header says how it
   # makes sure that no test runs in no leg. The legs below carry `wingroup:`,
   # never `group:`, which is the race suite's key. macOS stays one leg (16

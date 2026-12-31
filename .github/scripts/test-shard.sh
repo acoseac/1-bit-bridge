@@ -209,7 +209,13 @@ names() {
     echo "test-shard: could not list tests in $1" >&2
     return 1
   fi
-  printf '%s\n' "$out" | grep -E '^(Test|Fuzz|Example)' || true
+  # grep's 1 is "no such name", which the floor in run_sharded reports. Any
+  # other failure could leave half a list, and half a list still partitions.
+  printf '%s\n' "$out" | grep -E '^(Test|Fuzz|Example)' || {
+    [ $? -eq 1 ] && return 0
+    echo "test-shard: could not read the test names of $1" >&2
+    return 1
+  }
 }
 
 # partition <names> <index> <count> — one shard's slice, round-robin by line.
@@ -224,6 +230,9 @@ partition() {
 # dependency is safe in the direction that matters: a leg split across
 # lines yields no index here, the set comes up short, and the caller
 # FAILS. It cannot invent coverage that is not there.
+#
+# Only a line that OPENS a leg counts (`- { … }`): a leg that is commented
+# out is scheduled nowhere, and its text still names a group and an index.
 #
 # The key itself is this suite's GROUP_KEY, and nothing that could be part of
 # a key may stand before it: `group:` is the tail of `wingroup:`, and
@@ -242,7 +251,8 @@ partition() {
 # an empty log names nothing. Verified by deleting all four admin legs: the
 # script exited 1 and printed not one word.
 matrix_indices() {
-  grep -E "(^|[^[:alnum:]_-])$GROUP_KEY:[[:space:]]*$2([^[:alnum:]_]|$)" "$1" |
+  grep -E '^[[:space:]]*-[[:space:]]*\{' "$1" |
+    grep -E "(^|[^[:alnum:]_-])$GROUP_KEY:[[:space:]]*$2([^[:alnum:]_]|$)" |
     sed -nE 's/.*index:[[:space:]]*([0-9]+).*/\1/p' | sort -n || true
 }
 
@@ -259,7 +269,7 @@ matrix_indices() {
 # index and a leg naming a group this script does not shard. And `rest`
 # itself is checked the same way, because it is the leg that runs the
 # other ~44 packages: delete IT and every sharded leg still passes while
-# nothing covers internal/api, internal/transcode or cmd/bridge. That
+# nothing covers internal/api or internal/transcode. That
 # asymmetry is why this now runs on EVERY leg rather than only inside
 # run_rest — a guard reachable only from the leg it is guarding against
 # is not reachable at all.
@@ -300,14 +310,21 @@ run_rest() {
   # second time, silently, and only show up as a slower gate.
   assert_index_is_a_shard 1 "the rest shard"
   assert_matrix_is_complete
-  local all=() skipped=0 pkg
+  local all=() skipped=0 pkg listed
+  # Captured, not read from a process substitution: that drops the exit
+  # status, and a listing that broke off after the sharded packages would
+  # pass both checks below with the rest of the tree missing.
+  if ! listed="$(go list ./...)"; then
+    echo "test-shard: go list ./... failed" >&2
+    exit 1
+  fi
   while IFS= read -r pkg; do
     if is_sharded "$pkg"; then
       skipped=$((skipped + 1))
       continue
     fi
     all+=("$pkg")
-  done < <(go list ./...)
+  done <<<"$listed"
   if [ ${#all[@]} -eq 0 ]; then
     echo "test-shard: go list ./... produced no packages" >&2
     exit 1
@@ -352,6 +369,12 @@ assert_index_is_a_shard() {
   exit 1
 }
 
+# run_pattern <pkg> <pattern> — the one `go test -run` of this script. The
+# build-tags guard (scripts/third-party-licenses/tags.go) knows its line.
+run_pattern() {
+  go test -tags ts_omit_webclient,ts_omit_debugeventbus "$1" "${TEST_FLAGS[@]}" -run "^($2)\$"
+}
+
 # run_names <pkg> <names> — `go test` over exactly these names, in as many
 # runs as MAX_RUN needs. Every run happens, also after a failed one: on a red
 # leg the full picture is worth more than whichever run failed first.
@@ -364,20 +387,20 @@ run_names() {
   while IFS= read -r name; do
     if [ -n "$pattern" ] && [ $((${#pattern} + ${#name} + 1)) -gt "$MAX_RUN" ]; then
       runs=$((runs + 1))
-      go test -tags ts_omit_webclient,ts_omit_debugeventbus "$pkg" "${TEST_FLAGS[@]}" -run "^($pattern)\$" || failed=1
+      run_pattern "$pkg" "$pattern" || failed=1
       ran="$ran|$pattern"
       pattern=""
     fi
     pattern="${pattern:+$pattern|}$name"
   done <<<"$want"
   runs=$((runs + 1))
-  go test -tags ts_omit_webclient,ts_omit_debugeventbus "$pkg" "${TEST_FLAGS[@]}" -run "^($pattern)\$" || failed=1
+  run_pattern "$pkg" "$pattern" || failed=1
   ran="$ran|$pattern"
   if [ "$(printf '%s' "${ran#|}" | tr '|' '\n')" != "$want" ]; then
     echo "test-shard: the $runs runs of $pkg did not hold every name of this shard" >&2
     exit 1
   fi
-  echo "test-shard: $pkg — $runs run(s)"
+  echo "test-shard: $pkg — names given in $runs part(s)"
   return "$failed"
 }
 
