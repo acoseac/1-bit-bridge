@@ -9,8 +9,9 @@ import (
 // permission is fetched and ended with, and the token that adds music to a
 // library. Every way Go prints or encodes a value prints a redaction instead:
 // String, GoString, Format (every verb) and MarshalText, which encoding/json,
-// yaml and slog all take. The one way out is Reveal, which two places call:
-// the file's form (form) and the request that carries the value.
+// yaml and slog all take. The one way out is Reveal. Two places write down what
+// it gives, the file's form (form) and the body of a request (proof); whole
+// only looks at it.
 //
 // The value sits behind a pointer, so a Secret that fmt reaches through an
 // unexported field, where it cannot call Format, prints as an address

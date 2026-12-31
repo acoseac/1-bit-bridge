@@ -352,7 +352,7 @@ func TestAnAckThatWantsAnotherToken(t *testing.T) {
 // TestTheIssueGoesBackAsItCame: an int64 past what a float64 holds, through the
 // file too.
 func TestTheIssueGoesBackAsItCame(t *testing.T) {
-	const issue = 9007199254740993
+	const issue int64 = 9007199254740993
 	r := NewRig(t)
 	r.ToWaiting()
 	r.Script.On(PathRedeem, Raw(http.StatusOK, nil, `{"libraryURL":"`+RecordedURL+`","libraryName":"Ada","uploadToken":"t","issue":9007199254740993}`))
