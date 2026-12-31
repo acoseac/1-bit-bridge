@@ -26,7 +26,6 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/cloudcopy"
 	"github.com/acoseac/1-bit-bridge/internal/config"
 	"github.com/acoseac/1-bit-bridge/internal/fsutil"
-	"github.com/acoseac/1-bit-bridge/internal/manifest"
 	"github.com/acoseac/1-bit-bridge/internal/upload"
 )
 
@@ -88,9 +87,7 @@ func newCloud(t *testing.T) *cloud {
 	signIns := auth.NewUploadStore(filepath.Join(dir, "upload-tokens.json"))
 	c.token, _, err = signIns.Make("library-a", "Ada's Mac")
 	must(err)
-	index, err := manifest.OpenStore(manifest.DefaultDBPath(dir))
-	must(err)
-	t.Cleanup(func() { _ = index.Close() })
+	index := cloudcopy.OpenIndex(t, dir)
 	own, err := fsutil.IdentifyDataDir(dir)
 	must(err)
 	manager := upload.NewManager(upload.Config{MaxFileBytes: 1 << 20, MinFreeBytes: reserve}, func() []string { return []string{c.root} },

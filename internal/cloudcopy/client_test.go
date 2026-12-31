@@ -355,6 +355,7 @@ func TestTheAddressOfALibrary(t *testing.T) {
 		" https://l.example":               false,
 		"ftp://l.example":                  false,
 		"":                                 false,
+
 		"https://" + strings.Repeat("l", 600) + ".x": false,
 	} {
 		if got := libraryAddress(raw); got != want {

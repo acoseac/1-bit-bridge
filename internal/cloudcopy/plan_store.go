@@ -279,7 +279,9 @@ func (s *planStore) add(ctx context.Context, plan int64, files []file) (int64, e
 		ON CONFLICT (plan, disk) DO UPDATE SET root = excluded.root, name = excluded.name, fold = excluded.fold,
 			size = excluded.size, mtime = excluded.mtime, grp = excluded.grp
 		WHERE files.grp = ?8`, files,
-		func(f file) []any { return []any{plan, f.root, f.disk, f.name, f.size, f.mtime, f.group, groupExpected} })
+		func(f file) []any {
+			return []any{plan, f.root, f.disk, f.name, f.size, f.mtime, f.group, groupExpected}
+		})
 	if err != nil {
 		return 0, err
 	}

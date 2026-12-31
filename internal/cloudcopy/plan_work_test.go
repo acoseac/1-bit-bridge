@@ -154,7 +154,9 @@ func TestAPlanEndsWhereverItIs(t *testing.T) {
 					is()
 				}
 				c.on(nil)
-				h.Walk(func(real func(string, fs.WalkDirFunc) error, dir string, fn fs.WalkDirFunc) error { return real(dir, fn) })
+				h.Walk(func(real func(string, fs.WalkDirFunc) error, dir string, fn fs.WalkDirFunc) error {
+					return real(dir, fn)
+				})
 				h.Plan("Music")
 				h.Holds(all)
 			})
@@ -315,10 +317,10 @@ func TestWhatChangesWhileAPlanIsMade(t *testing.T) {
 }
 
 // TestALargeLibrary is asked about in parts of a thousand and read in pages, and
-// the memory holds a part of it at a time: all of these files would take more
-// than the bound here.
+// the memory holds a part of it at a time. The bound of the memory says so at
+// the full size alone, whose files would take more than that all together.
 func TestALargeLibrary(t *testing.T) {
-	files, bound := 20_000, int64(3<<20)
+	files, bound := largeLibrary, int64(3<<20)
 	if runtime.GOOS == "windows" {
 		files = 3_000 // which take as long to be made there
 	}
@@ -381,7 +383,7 @@ func TestALargeLibrary(t *testing.T) {
 	if parts != files/1000 || slices.ContainsFunc(seen, func(times byte) bool { return times != 1 }) {
 		t.Errorf("the library is asked %d times, and not about each file once", parts)
 	}
-	if most-before > bound {
+	if files == 20_000 && most-before > bound {
 		t.Errorf("%d bytes more are in the memory while the plan is made, want no more than %d", most-before, bound)
 	}
 	t.Logf("%d files in %v: %d KiB in the memory at the most, past what was there; %d looks at the state, the longest %v",

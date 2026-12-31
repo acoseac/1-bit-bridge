@@ -350,7 +350,7 @@ func TestAChoiceThatNamesNothingIsRefused(t *testing.T) {
 	for status, bodies := range map[int]map[string][]string{
 		http.StatusBadRequest: {
 			"bad_request": {``, `{}`, `{"sources": null}`, `{"sources": []}`, `{"albums": []}`, `{"sources": ["Music"], "albums": ["x"]}`, `{"sources": [], "playlists": ["x"]}`},
-			"bad-json": {`[]`, `"Music"`, `{"paths": ["Music"]}`, `{"sources": "Music"}`, `{"sources": [1]}`, `{"sources": ["Music"]}{}`, `{"sources": ["Music"]`},
+			"bad-json":    {`[]`, `"Music"`, `{"paths": ["Music"]}`, `{"sources": "Music"}`, `{"sources": [1]}`, `{"sources": ["Music"]}{}`, `{"sources": ["Music"]`},
 		},
 		http.StatusNotFound: {
 			"not_found": {`{"sources": ["Nowhere"]}`, `{"sources": ["Music", "Nowhere"]}`, `{"sources": ["A"]}`, `{"sources": ["Music/A"]}`, `{"sources": [""]}`,

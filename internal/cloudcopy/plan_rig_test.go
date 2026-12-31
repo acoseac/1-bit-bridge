@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"io/fs"
 	"math/big"
 	"net"
@@ -18,6 +19,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -69,6 +71,51 @@ func ServeLibrary(t testing.TB, library http.Handler) (reach func(*http.Transpor
 			return (&net.Dialer{}).DialContext(ctx, network, addr)
 		}
 	}
+}
+
+// emptyIndex is an index with nothing in it. It is made once and copied for each
+// bridge of a test: making it is most of what such a bridge costs, and under the
+// race detector more than a second.
+var emptyIndex = sync.OnceValues(func() ([]byte, error) {
+	dir, err := os.MkdirTemp("", "index")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	at := manifest.DefaultDBPath(dir)
+	store, err := manifest.OpenStore(at)
+	if err != nil {
+		return nil, err
+	}
+	if err := store.Close(); err != nil {
+		return nil, err
+	}
+	if _, err := os.Lstat(at + "-wal"); err == nil {
+		return nil, errors.New("the closed index has a log still, which a copy would leave out")
+	}
+	return os.ReadFile(at)
+})
+
+// OpenIndex opens the index of the bridge whose data directory is dir, an empty
+// one where there is none yet.
+func OpenIndex(t testing.TB, dir string) *manifest.Store {
+	t.Helper()
+	empty, err := emptyIndex()
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := manifest.DefaultDBPath(dir)
+	if _, err := os.Lstat(at); errors.Is(err, fs.ErrNotExist) {
+		if err := os.WriteFile(at, empty, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store, err := manifest.OpenStore(at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	return store
 }
 
 // Setup is a Home before its sign-in.
@@ -140,13 +187,8 @@ func (h *Home) Open() {
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	store, err := manifest.OpenStore(manifest.DefaultDBPath(h.Dir))
-	if err != nil {
-		h.t.Fatal(err)
-	}
-	h.t.Cleanup(func() { _ = store.Close() })
-	h.data, h.Store = data, store
-	h.Scanner = manifest.NewScanner(h.Roots, store, "")
+	h.data, h.Store = data, OpenIndex(h.t, h.Dir)
+	h.Scanner = manifest.NewScanner(h.Roots, h.Store, "")
 	h.Scanner.SetDataDir(data)
 	h.Resolver = bridgefs.New(h.Roots).WithDataDir(data)
 }

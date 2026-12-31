@@ -76,11 +76,7 @@ func newConsole(t *testing.T, job *cloudcopy.Job, change func(*config.Config, *a
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := manifest.OpenStore(manifest.DefaultDBPath(cfg.DataDir))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
+	store := cloudcopy.OpenIndex(t, cfg.DataDir)
 	deps := admin.Deps{
 		CfgPath:      filepath.Join(dir, "bridge.yaml"),
 		Auth:         tokens,
