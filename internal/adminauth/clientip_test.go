@@ -29,20 +29,186 @@ func TestExtractClientIPFallsBackToRemoteAddrWhenNotTrusted(t *testing.T) {
 	}
 }
 
-func TestExtractClientIPPrefersXRealIPOverXForwardedFor(t *testing.T) {
-	// Gemini-high security review on PR #290: X-Real-IP is the
-	// preferred signal because Caddy/nginx overwrite it on every
-	// ingress, so it can't be poisoned by a client. We take it
-	// before consulting XFF (which is more spoofable even with
-	// the right-most strategy when the proxy is misconfigured).
-	r := newReq("10.0.0.1:54321", map[string]string{
-		"X-Real-IP":       "203.0.113.7",
-		"X-Forwarded-For": "should-not-be-consulted, 9.9.9.9",
-	})
-	got := ExtractClientIP(r, true)
-	if got != "203.0.113.7" {
-		t.Errorf("got %q, want %q (X-Real-IP must win over XFF)", got, "203.0.113.7")
+// twoAddressesNamed is what ExtractClientIP answers where the headers name two
+// addresses. Spelled out here, since the console's login lines print it.
+const twoAddressesNamed = "conflicting-proxy-headers"
+
+// proxyHeadersCase is one request that came over a proxy's connection, each of
+// the two headers with its lines, and what it is counted under.
+type proxyHeadersCase struct {
+	name         string
+	remote       string // "10.0.0.1:54321" where empty
+	realIP       []string
+	forwardedFor []string
+	want         string
+}
+
+func checkProxyHeaders(t *testing.T, trustForwardedHeaders bool, cases []proxyHeadersCase) {
+	t.Helper()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			remote := tc.remote
+			if remote == "" {
+				remote = "10.0.0.1:54321"
+			}
+			r := newReq(remote, nil)
+			for _, line := range tc.realIP {
+				r.Header.Add("X-Real-IP", line)
+			}
+			for _, line := range tc.forwardedFor {
+				r.Header.Add("X-Forwarded-For", line)
+			}
+			if got := ExtractClientIP(r, trustForwardedHeaders); got != tc.want {
+				t.Errorf("X-Real-IP %q and X-Forwarded-For %q over a connection from %s: got %q, want %q",
+					tc.realIP, tc.forwardedFor, remote, got, tc.want)
+			}
+		})
 	}
+}
+
+// Where the two headers name two addresses, neither is taken, and nothing else
+// of the request decides between them: not the connection, and not an earlier
+// element of X-Forwarded-For.
+func TestExtractClientIPTakesNeitherAddressWhereTheHeadersNameTwo(t *testing.T) {
+	checkProxyHeaders(t, true, []proxyHeadersCase{
+		{
+			name:         "neither is the connection's",
+			realIP:       []string{"198.51.100.2"},
+			forwardedFor: []string{"203.0.113.7"},
+			want:         twoAddressesNamed,
+		},
+		{
+			name:         "X-Real-IP names the connection's",
+			remote:       "198.51.100.2:54321",
+			realIP:       []string{"198.51.100.2"},
+			forwardedFor: []string{"203.0.113.7"},
+			want:         twoAddressesNamed,
+		},
+		{
+			name:         "X-Forwarded-For names the connection's",
+			remote:       "203.0.113.7:54321",
+			realIP:       []string{"198.51.100.2"},
+			forwardedFor: []string{"203.0.113.7"},
+			want:         twoAddressesNamed,
+		},
+		{
+			name:         "X-Real-IP's address stands further left in X-Forwarded-For",
+			realIP:       []string{"198.51.100.2"},
+			forwardedFor: []string{"198.51.100.2, 203.0.113.7"},
+			want:         twoAddressesNamed,
+		},
+	})
+}
+
+func TestExtractClientIPTakesTheOneAddressBothHeadersName(t *testing.T) {
+	checkProxyHeaders(t, true, []proxyHeadersCase{
+		{
+			name:         "X-Real-IP in the longer spelling",
+			realIP:       []string{"::ffff:203.0.113.7"},
+			forwardedFor: []string{"203.0.113.7"},
+			want:         "203.0.113.7",
+		},
+		{
+			name:         "X-Forwarded-For in the longer spelling",
+			realIP:       []string{"203.0.113.7"},
+			forwardedFor: []string{"::ffff:203.0.113.7"},
+			want:         "203.0.113.7",
+		},
+		{
+			name:         "the last of several elements",
+			realIP:       []string{"::ffff:203.0.113.7"},
+			forwardedFor: []string{"198.51.100.2, 192.0.2.9, 203.0.113.7"},
+			want:         "203.0.113.7",
+		},
+		{
+			name:         "the last of several elements, in the longer spelling",
+			realIP:       []string{"203.0.113.7"},
+			forwardedFor: []string{"198.51.100.2, 192.0.2.9, ::ffff:203.0.113.7"},
+			want:         "203.0.113.7",
+		},
+	})
+}
+
+func TestExtractClientIPReadsEveryXRealIPLine(t *testing.T) {
+	checkProxyHeaders(t, true, []proxyHeadersCase{
+		{
+			name:   "one address in two spellings, the longer first",
+			realIP: []string{"::ffff:203.0.113.7", "203.0.113.7"},
+			want:   "203.0.113.7",
+		},
+		{
+			name:   "one address in two spellings, the longer second",
+			realIP: []string{"203.0.113.7", "::ffff:203.0.113.7"},
+			want:   "203.0.113.7",
+		},
+		{
+			name:   "two addresses, no X-Forwarded-For",
+			realIP: []string{"198.51.100.2", "203.0.113.7"},
+			want:   twoAddressesNamed,
+		},
+		{
+			name:         "two addresses, X-Forwarded-For names the first",
+			realIP:       []string{"198.51.100.2", "203.0.113.7"},
+			forwardedFor: []string{"198.51.100.2"},
+			want:         twoAddressesNamed,
+		},
+		{
+			name:         "two addresses, X-Forwarded-For names the second",
+			realIP:       []string{"198.51.100.2", "203.0.113.7"},
+			forwardedFor: []string{"203.0.113.7"},
+			want:         twoAddressesNamed,
+		},
+		{
+			name:   "no address, then one",
+			realIP: []string{"unknown", "203.0.113.7"},
+			want:   "203.0.113.7",
+		},
+	})
+}
+
+func TestExtractClientIPPassesOverAHeaderThatNamesNoAddress(t *testing.T) {
+	checkProxyHeaders(t, true, []proxyHeadersCase{
+		{
+			name:         "X-Real-IP names none",
+			realIP:       []string{"unknown"},
+			forwardedFor: []string{"203.0.113.7"},
+			want:         "203.0.113.7",
+		},
+		{
+			name:         "X-Forwarded-For names none",
+			realIP:       []string{"203.0.113.7"},
+			forwardedFor: []string{"unknown"},
+			want:         "203.0.113.7",
+		},
+		{
+			name:         "neither names one",
+			realIP:       []string{"unknown"},
+			forwardedFor: []string{"unknown"},
+			want:         "10.0.0.1",
+		},
+	})
+}
+
+func TestExtractClientIPReadsNoHeaderWithTheSwitchOff(t *testing.T) {
+	checkProxyHeaders(t, false, []proxyHeadersCase{
+		{
+			name:         "the headers agree",
+			realIP:       []string{"203.0.113.7"},
+			forwardedFor: []string{"203.0.113.7"},
+			want:         "10.0.0.1",
+		},
+		{
+			name:         "they name two addresses",
+			realIP:       []string{"198.51.100.2"},
+			forwardedFor: []string{"203.0.113.7"},
+			want:         "10.0.0.1",
+		},
+		{
+			name:   "X-Real-IP alone names two",
+			realIP: []string{"198.51.100.2", "203.0.113.7"},
+			want:   "10.0.0.1",
+		},
+	})
 }
 
 func TestExtractClientIPUsesRightmostXForwardedForWhenNoRealIP(t *testing.T) {
@@ -132,7 +298,7 @@ func TestExtractClientIPEmptyXRealIPFallsThroughToXFF(t *testing.T) {
 // `192.0.2.1` and `::ffff:192.0.2.1` are the same host but were
 // distinct strings, so they keyed distinct rate-limit buckets — varying
 // the spelling handed a caller a fresh bucket and diluted the limiter.
-// Canonicalising collapses them, and makes "this only ever returns a
+// Canonicalising collapses them, and makes "an address it returns is a
 // bare IP literal" structural rather than a property you re-derive from
 // the validation at each return.
 func TestExtractClientIP_CanonicalisesEquivalentSpellings(t *testing.T) {

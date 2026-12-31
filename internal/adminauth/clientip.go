@@ -6,8 +6,17 @@ import (
 	"strings"
 )
 
+// conflictingProxyHeaders is what ExtractClientIP answers where the
+// proxy's headers name two addresses: one fixed word, so that all such
+// logins to a username are counted in one place. Not an address, and not
+// the connection's, which is the proxy's own: the console's login lines
+// print the answer as ip, and an operator's fail2ban blocks what stands
+// there.
+const conflictingProxyHeaders = "conflicting-proxy-headers"
+
 // ExtractClientIP returns the client IP for rate-limit and audit
-// purposes. The trustForwardedHeaders flag MUST come from the
+// purposes, or conflictingProxyHeaders where the proxy's headers name
+// two. The trustForwardedHeaders flag MUST come from the
 // operator's explicit `deployment.adminTLSTerminatedByProxy: true`
 // — never default it to true, never sniff it from header presence:
 // a direct attacker could otherwise forge X-Forwarded-For to
@@ -19,14 +28,11 @@ import (
 // Callers should treat an empty return as "use a fallback key" or
 // simply log + skip (don't crash the request).
 //
-// When trustForwardedHeaders is true, header preference order:
+// When trustForwardedHeaders is true, the proxy names the client in
+// two headers, and what is no address in either is passed over:
 //
-//  1. **X-Real-IP** — preferred. Caddy and nginx both set this to
-//     a single value: the immediate connecting client's IP, fresh
-//     on every request, overwriting any client-supplied value.
-//     If the proxy is correctly configured this is the most
-//     spoof-resistant signal.
-//  2. **X-Forwarded-For, right-most valid element** — fallback.
+//   - **X-Real-IP**: the address on each of its lines.
+//   - **X-Forwarded-For, right-most valid element**:
 //     XFF is a comma-separated chain where each proxy APPENDS the
 //     IP it saw on connect. The RIGHT-most entry is therefore the
 //     IP your trusted proxy saw (== the true client in a one-hop
@@ -35,25 +41,35 @@ import (
 //     security review on PR #290). Taking the right-most defeats
 //     header injection regardless of whether the proxy strips
 //     client-supplied XFF on ingress.
-//  3. **r.RemoteAddr** — when neither header is set / valid.
 //
-// Documented proxy-config expectation: operator's Caddy/nginx MUST
-// set X-Real-IP to the connecting client's IP on ingress (Caddy
-// default; nginx requires `proxy_set_header X-Real-IP $remote_addr`).
-// XFF append-or-overwrite either way works under the right-most
-// strategy.
+// Where they name one address between them, that is the answer,
+// compared and returned in its canonical form. Where they name two,
+// or X-Real-IP does by itself, neither is taken and the answer is
+// conflictingProxyHeaders. Where they name none, it is
+// r.RemoteAddr's host.
+//
+// Neither header goes before the other. Caddy as it comes sets
+// X-Forwarded-For, many an nginx X-Real-IP alone, and a header the
+// proxy does not set can still be there: either order is right behind
+// one of them and wrong behind the other, and the bridge cannot see
+// which it has. Its operator can, so the proxy has to set one of the
+// two itself to the address it sees, and where both are sent they have
+// to name the same one (docs/deployment/public-vps.md).
+//
+// The shared count is the limiter's as any other is: a good login whose
+// headers name two addresses clears it (RateLimiter.RecordSuccess drops
+// the whole bucket), and one whose headers agree leaves it as it is.
 //
 // Single-proxy assumption: this code is correct for the common
 // `Caddy → bridge` and `nginx → bridge` shapes. Operators chaining
 // multiple proxies (CDN → load balancer → bridge) get the
-// load-balancer's IP, not the original client; a trusted-proxy-
-// count hop wouldn't be hard to add later, but the PR 2 scope
-// only documents single-proxy reverse-proxy deployments.
+// load-balancer's IP, not the original client, or the shared count for
+// everybody where one header names the client and the other the load
+// balancer; a trusted-proxy-count hop wouldn't be hard to add later,
+// but the PR 2 scope only documents single-proxy reverse-proxy
+// deployments.
 func ExtractClientIP(r *http.Request, trustForwardedHeaders bool) string {
 	if trustForwardedHeaders {
-		if ip := canonicalIP(r.Header.Get("X-Real-IP")); ip != "" {
-			return ip
-		}
 		// Values, not Get: repeated field lines are stored as separate
 		// slice entries and Get returns only index 0, so a proxy that
 		// APPENDS a header line rather than comma-appending to the
@@ -66,9 +82,21 @@ func ExtractClientIP(r *http.Request, trustForwardedHeaders bool) string {
 		// is the shape that would bite. rightmostValidForwardedFor
 		// TrimSpaces each element before net.ParseIP, so joining with a
 		// bare comma is safe.
-		if ip := rightmostValidForwardedFor(
-			strings.Join(r.Header.Values("X-Forwarded-For"), ",")); ip != "" {
-			return ip
+		client := rightmostValidForwardedFor(
+			strings.Join(r.Header.Values("X-Forwarded-For"), ","))
+		// Values here too: a second line can name another address.
+		for _, line := range r.Header.Values("X-Real-IP") {
+			ip := canonicalIP(line)
+			if ip == "" {
+				continue
+			}
+			if client != "" && client != ip {
+				return conflictingProxyHeaders
+			}
+			client = ip
+		}
+		if client != "" {
+			return client
 		}
 	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)

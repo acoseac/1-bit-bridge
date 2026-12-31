@@ -226,8 +226,8 @@ func (s *Server) apiLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 // refuseLogin answers a login its credentials did not let in: the one 401
-// every such refusal gets, and its one log line, which names the source
-// address and the username, never the password.
+// every such refusal gets, and its one log line, which names the source, as
+// adminauth.ExtractClientIP gave it, and the username, never the password.
 //
 // The attempt was already counted by AllowAndReserve's optimistic
 // reservation (B43) — do NOT RecordFailure here, or it double-counts. Log
