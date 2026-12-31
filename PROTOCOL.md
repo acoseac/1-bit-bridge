@@ -2944,7 +2944,7 @@ Errors are JSON, with the exceptions listed under the table:
 |    503 | `media_unavailable`      | `POST /v1/media-url`: direct delivery cannot be resolved now, and this bridge does not offer the track itself (the media signer gave no answer or cannot decide, and `/v1/read` would refuse this app the track too or the track's file changed meanwhile, else the answer is `bridge` with `signer_unavailable`; or what answered is not the signer, or gave an answer the bridge refuses; or the bridge's signer settings cannot run); may carry `Retry-After` of 1 to 60 seconds; carries `X-Onebit-Error-Code`; ask again later, and never fetch from the bridge for it |
 |    503 | `upload_tokens_unreadable` | Under `/v1/uploads`: the bridge cannot read its upload tokens, so it can tell nobody's |
 |    503 | `shutting_down`          | A commit of an upload session, as the bridge stops; commit again once it runs |
-|    503 | `space_unknown`          | `POST /v1/uploads/sessions`: the bridge cannot tell how much room it has, which is not "full" |
+|    503 | `space_unknown`          | `POST /v1/uploads/sessions` and a chunk: the bridge cannot tell how much room it has, which is not "full" |
 |    503 | `library_read_only`      | Under `/v1/uploads`: the bridge may not write to its library, or to the folder the files are prepared in |
 |    503 | `storage_unavailable`    | A create or a commit of an upload session: the operator's limit for the library, or what the library holds, cannot be read |
 |    503 | `library_unreadable`     | Under `/v1/uploads`: the bridge cannot read its library, or a folder of it on the way to a file that a check or a create names |

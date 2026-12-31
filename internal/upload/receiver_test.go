@@ -48,8 +48,9 @@ type receivingBridge struct {
 	scanner *manifest.Scanner
 	start   time.Time
 	age     atomic.Int64 // how far the clock has moved since start
-	free    atomic.Int64 // on the library's disk
-	opts    []Option     // of every start
+	free    atomic.Int64 // on every disk, where frees does not say it
+	frees   func(dir string) (int64, error)
+	opts    []Option // of every start
 }
 
 // keeper is the index with a test's hand on it.
@@ -213,7 +214,12 @@ func (b *receivingBridge) newIndex(t *testing.T) {
 // bridge started again does.
 func (b *receivingBridge) begin() {
 	b.Manager = NewManager(Config{}, func() []string { return []string{b.root} }, append([]Option{
-		WithFreeBytes(func(string) (int64, error) { return b.free.Load(), nil }),
+		WithFreeBytes(func(dir string) (int64, error) {
+			if b.frees != nil {
+				return b.frees(dir)
+			}
+			return b.free.Load(), nil
+		}),
 		WithSameVolume(func(dir, _ string) (bool, error) { return dir != b.staging, nil }),
 		WithStagingDir(b.staging),
 		WithReceipts(b.keeps),
@@ -276,7 +282,8 @@ func (b *receivingBridge) sendRest(t *testing.T, owner, sid string, files ...upF
 			if g.Path != f.path || g.Complete || g.Size == 0 {
 				continue
 			}
-			next, err := b.Receiver(owner).WriteChunk(sid, g.ID, g.Offset, bytes.NewReader(f.body[g.Offset:]), nil, 0)
+			rest := f.body[g.Offset:]
+			next, err := b.Receiver(owner).WriteChunk(sid, g.ID, g.Offset, bytes.NewReader(rest), nil, int64(len(rest)))
 			if err != nil || next != g.Size {
 				t.Fatalf("the rest of %s answers %d, %v", f.path, next, err)
 			}
@@ -1081,28 +1088,82 @@ func TestAPlatformThatSyncsNoFolderReceives(t *testing.T) {
 
 // TestSessionsBegunTogetherLeaveTheReserve: each was begun while there was room for it,
 // and there is none for all of them. The chunk that would go into the reserve is refused,
-// and so is a commit's copy to the library's disk. Both go on once there is room again.
+// and so is a commit's copy to the library's disk, each by the disk it is written to. Both
+// go on once there is room again.
 func TestSessionsBegunTogetherLeaveTheReserve(t *testing.T) {
 	eachStaging(t, func(t *testing.T, b *receivingBridge) {
 		f := upFile{"Album/01.flac", pattern(1, 3000)}
 		s := b.declare(t, sender, f)
-		fid := fileID(t, s, f.path)
-		b.free.Store(DefaultMinFreeBytes + 2999)
+		doc, err := b.findOwned(s.ID, sender)
+		must(t, err)
+		first := b.top(doc) // the disk the chunks go to
+		room := map[bool]int64{true: 2999, false: 1 << 40}
+		b.frees = func(dir string) (int64, error) { return DefaultMinFreeBytes + room[dir == first], nil }
 		var full *NoSpace
-		if _, err := b.Receiver(sender).WriteChunk(s.ID, fid, 0, bytes.NewReader(f.body), nil, 3000); !errors.As(err, &full) {
+		if _, err := b.Receiver(sender).WriteChunk(s.ID, fileID(t, s, f.path), 0, bytes.NewReader(f.body), nil, 3000); !errors.As(err, &full) {
 			t.Errorf("a chunk that goes into the reserve: %v, want it refused for its room", err)
 		}
 		wantLines(t, "the session", b.held(t, s.ID), []string{"Album/01.flac 0/3000"})
-		b.free.Store(DefaultMinFreeBytes + 3000)
+		room[true] = 3000
 		b.sendRest(t, sender, s.ID, f)
 		if b.staging != "" {
-			b.free.Store(DefaultMinFreeBytes + 2999)
+			room = map[bool]int64{true: 0, false: 2999}
 			if got := b.commit(t, s.ID); len(got) != 1 || !strings.Contains(got[0], "insufficient free space") {
 				t.Errorf("a copy that goes into the reserve: %q, want it refused for its room", got)
 			}
-			b.free.Store(DefaultMinFreeBytes + 3000)
+			room[false] = 3000
 		}
 		wantLines(t, "the commit", b.commit(t, s.ID), []string{stored(f)})
+	})
+}
+
+// TestAFullDiskHidesNothingElse: a chunk is asked for its room last. One the bridge has
+// already is told where it goes on, one that says it is too long is told that, and one that
+// came as other bytes gives its room back to the next try. A disk that cannot be asked
+// takes none, as at the start of a session.
+func TestAFullDiskHidesNothingElse(t *testing.T) {
+	eachStaging(t, func(t *testing.T, b *receivingBridge) {
+		f := upFile{"Album/01.flac", pattern(1, 3000)}
+		s := b.declare(t, sender, f)
+		doc, err := b.findOwned(s.ID, sender)
+		must(t, err)
+		// The disk has room for this one file and the reserve.
+		b.frees = func(string) (int64, error) {
+			parts, _ := filepath.Glob(filepath.Join(doc.dir, "*"+PartSuffix))
+			free := int64(DefaultMinFreeBytes + 3000)
+			for _, part := range parts {
+				info, err := os.Stat(part)
+				must(t, err)
+				free -= info.Size()
+			}
+			return free, nil
+		}
+		chunk := func(from, to int, digest [32]byte) error {
+			_, err := b.Receiver(sender).WriteChunk(s.ID, fileID(t, s, f.path), int64(from), bytes.NewReader(f.body[from:to]), digest[:], int64(to-from))
+			return err
+		}
+		if err := chunk(0, 3000, [32]byte{}); !errors.Is(err, ErrDigestMismatch) {
+			t.Fatalf("other bytes than the digest's: %v", err)
+		}
+		must(t, chunk(0, 1000, sha256.Sum256(f.body[:1000])))
+
+		b.free.Store(0)
+		hasRoom := b.frees
+		b.frees = nil
+		var at *OffsetMismatch
+		if err := chunk(0, 1000, sha256.Sum256(f.body[:1000])); !errors.As(err, &at) || at.Actual != 1000 {
+			t.Errorf("a chunk the bridge has already, on a full disk: %v, want offset 1000", err)
+		}
+		if _, err := b.Receiver(sender).WriteChunk(s.ID, fileID(t, s, f.path), 1000, bytes.NewReader(nil), nil, 2001); !errors.Is(err, ErrTooLarge) {
+			t.Errorf("a chunk longer than what is left, on a full disk: %v, want ErrTooLarge", err)
+		}
+		b.frees = func(string) (int64, error) { return 0, errors.New("the disk does not say") }
+		var full *NoSpace
+		if err := chunk(1000, 3000, sha256.Sum256(f.body[1000:])); !errors.Is(err, ErrNoSpace) || errors.As(err, &full) {
+			t.Errorf("a chunk for a disk that cannot be asked: %v, want ErrNoSpace without a figure", err)
+		}
+		b.frees = hasRoom
+		must(t, chunk(1000, 3000, sha256.Sum256(f.body[1000:])))
 	})
 }
 

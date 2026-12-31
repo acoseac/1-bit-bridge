@@ -567,22 +567,18 @@ func (m *Manager) checkSpace(root string, need int64) error {
 			return err
 		}
 	}
+	return m.reserveStands(root, need)
+}
+
+// reserveStands refuses need more bytes on the disk of root where they would leave
+// less free than the reserve, and where that disk cannot be asked.
+func (m *Manager) reserveStands(root string, need int64) error {
 	free, err := m.freeBytes(root)
 	if err != nil {
 		logger.Error("free-space probe failed; refusing upload", "root", root, "err", err)
 		return fmt.Errorf("%w: free-space probe failed: %v", ErrNoSpace, err)
 	}
 	if free-need < m.cfg.MinFreeBytes {
-		return m.noSpace(root, free, need)
-	}
-	return nil
-}
-
-// reserveStands refuses need more bytes on the disk of root where they would leave
-// less free than the reserve. A disk that cannot be asked refuses nothing here: it
-// says itself when it is full.
-func (m *Manager) reserveStands(root string, need int64) error {
-	if free, err := m.freeBytes(root); err == nil && need > 0 && free-need < m.cfg.MinFreeBytes {
 		return m.noSpace(root, free, need)
 	}
 	return nil
@@ -874,17 +870,6 @@ func (m *Manager) writeOwned(sid, owner, fid string, offset int64, r io.Reader, 
 	if err := m.guard([]string{doc.dir}); err != nil {
 		return 0, err
 	}
-	if owner != "" {
-		// What sessions were begun with is still to come, of each of them, so the
-		// reserve is asked for again as the bytes do.
-		n := fd.Size - offset
-		if contentLength >= 0 {
-			n = min(n, contentLength)
-		}
-		if err := m.reserveStands(m.top(doc), n); err != nil {
-			return 0, err
-		}
-	}
 	next, err := m.writeChunk(doc, sid, *fd, offset, r, chunkDigest, contentLength)
 	if owner != "" && slices.ContainsFunc(fullErrnos, func(full error) bool { return errors.Is(err, full) }) {
 		top := m.top(doc)
@@ -963,6 +948,20 @@ func (m *Manager) writeChunk(doc sessionDoc, sid string, fd fileDoc, offset int6
 	// that was never acknowledged.
 	if err := f.Truncate(st.Offset); err != nil {
 		return st.Offset, fmt.Errorf("truncate staged file to durable offset: %w", err)
+	}
+	// What sessions were begun with is still to come, of each of them, so a sending
+	// bridge's chunk asks for the reserve again: last, since what it holds already or
+	// may not send needs no room, and since a tail that is gone has given its own back.
+	if doc.Owner != "" {
+		n := fd.Size - st.Offset
+		if contentLength >= 0 {
+			n = min(n, contentLength)
+		}
+		if n > 0 {
+			if err := m.reserveStands(m.top(doc), n); err != nil {
+				return st.Offset, err
+			}
+		}
 	}
 	if _, err := f.Seek(st.Offset, io.SeekStart); err != nil {
 		return st.Offset, err

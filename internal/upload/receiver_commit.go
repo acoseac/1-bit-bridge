@@ -555,7 +555,7 @@ func (d sessionDoc) going() error {
 }
 
 // dropParts removes what an ended session still has staged, and answers whether
-// all of it was free to go. It takes each file's lock, so that a chunk that comes
+// all of it is gone. It takes each file's lock, so that a chunk that comes
 // after it finds the session ended. One that is still coming is not waited for,
 // since it takes as long as its sender likes: what it writes goes with a later pass.
 func (m *Manager) dropParts(doc sessionDoc, sid string) (all bool) {
@@ -566,8 +566,11 @@ func (m *Manager) dropParts(doc sessionDoc, sid string) (all bool) {
 			all = false
 			continue
 		}
-		_ = os.Remove(doc.path(fd.ID + PartSuffix))
-		_ = os.Remove(doc.path(fd.ID + ".meta"))
+		for _, name := range []string{fd.ID + PartSuffix, fd.ID + ".meta"} {
+			if err := os.Remove(doc.path(name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				all = false
+			}
+		}
 		unlock()
 	}
 	m.locks.forgetPrefix(sid + "/")
