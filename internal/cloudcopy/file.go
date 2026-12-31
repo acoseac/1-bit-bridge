@@ -30,12 +30,16 @@ const (
 // The steps of a sign-in. stepNone and stepAsking live in memory alone: a lost
 // answer to the asking is a grant nobody knows, which runs out by itself.
 const (
-	stepNone    = ""        // no sign-in: the one place is free once the file is gone
+	stepNone    = ""        // no sign-in: the one place is free once the file says so, or is gone
 	stepAsking  = "asking"  // the service is asked for a grant
 	stepWaiting = "waiting" // a grant is here: the owner approves its code
 	stepIssued  = "issued"  // a token is here, and the service's 204 for it is not
 	stepActive  = "active"  // the 204 came: the token is good
 	stepEnding  = "ending"  // the service has yet to say that the permission is over
+
+	// stepForgotten is in the file alone: there is no sign-in, and the
+	// permission of the last one still exists in the owner's account.
+	stepForgotten = "forgotten"
 )
 
 // Library is the owner's library in the cloud: its address and the token that
@@ -76,8 +80,8 @@ func (r record) ending(reason string) record {
 type fileForm struct {
 	Version      int       `json:"version"`
 	Step         string    `json:"step"`
-	GrantID      string    `json:"grantId"`
-	DeviceSecret string    `json:"deviceSecret"`
+	GrantID      string    `json:"grantId,omitempty"`
+	DeviceSecret string    `json:"deviceSecret,omitempty"`
 	UserCode     string    `json:"userCode,omitempty"`
 	ExpiresAt    time.Time `json:"expiresAt,omitzero"`
 	PollSeconds  float64   `json:"pollSeconds,omitempty"`
@@ -92,8 +96,11 @@ func (r record) form() fileForm {
 	f := fileForm{Version: fileVersion, Step: r.step, GrantID: r.grantID, DeviceSecret: r.secret.Reveal(),
 		UserCode: r.code, ExpiresAt: r.expires, PollSeconds: r.poll.Seconds(),
 		LibraryURL: r.library.URL, LibraryName: r.libraryName, UploadToken: r.library.Token.Reveal(), Reason: r.reason}
-	if r.step == stepIssued {
+	switch r.step {
+	case stepIssued:
 		f.Issue = &r.issue
+	case stepNone:
+		f.Step = stepForgotten
 	}
 	return f
 }
@@ -108,6 +115,9 @@ var (
 
 // record is the state f holds, ok only where it is a whole one.
 func (f fileForm) record() (r record, ok bool) {
+	if f.Step == stepForgotten {
+		return record{reason: reasonForgotten}, f.Version == fileVersion
+	}
 	r = record{step: f.Step, grantID: f.GrantID, secret: NewSecret(f.DeviceSecret), reason: f.Reason}
 	ok = f.Version == fileVersion && opaque.MatchString(f.GrantID) && opaque.MatchString(f.DeviceSecret)
 	if _, known := reasonWords[r.reason]; !known {
@@ -167,13 +177,14 @@ func load(ctx context.Context, dir string) (record, error) {
 
 // save makes r what dir holds: the whole file written beside the old one, 0600
 // and with its owner kept, and renamed over it, or, for no sign-in, the file
-// removed. nil means that it reached the disk. Where the platform can sync a
+// removed. A sign-in that was forgotten leaves a file that says so and holds no
+// secret, since its permission still exists. nil means that it reached the disk. Where the platform can sync a
 // folder, a sync that fails is a failure here too, though the new file may
 // stand there already (atomicwrite.ErrLanded). Windows cannot: there the file
 // alone is synced, as the upload tokens' is (auth.UploadStore).
 func save(dir string, r record) error {
 	path, durable := filepath.Join(dir, FileName), atomicwrite.HasDirectoryBarrier()
-	if r.step == stepNone {
+	if r.step == stepNone && r.reason != reasonForgotten {
 		err := os.Remove(path)
 		if errors.Is(err, fs.ErrNotExist) {
 			err = nil

@@ -68,7 +68,7 @@ type Job struct {
 
 	mu      sync.Mutex
 	rec     record
-	saved   bool   // rec is on the disk, synced; for no sign-in, the file is gone
+	saved   bool   // rec is on the disk, synced; for no sign-in, the file is gone or says so
 	disk    string // why rec's last write failed, "" where none did
 	trouble string // the reason of the last request's failure, "" after none
 	cause   string // and what kind of failure it was, for the log
@@ -90,6 +90,7 @@ func Start(ctx context.Context, dir string, ended func()) *Job {
 func start(ctx context.Context, dir string, ended func(), c *client, by clock) *Job {
 	j := &Job{dir: dir, client: c, clock: by, done: make(chan struct{}),
 		wake: make(chan struct{}, 1), cancel: func() {}, tried: make(chan struct{})}
+	sweep(dir) // whatever the file holds: what a crash left holds the same secrets
 	rec, err := load(ctx, dir)
 	if err != nil {
 		reason := reasonFileUnreadable
@@ -99,7 +100,6 @@ func start(ctx context.Context, dir string, ended func(), c *client, by clock) *
 		ended()
 		return j.off(reason, fsutil.ErrorWithoutPath(err))
 	}
-	sweep(dir)
 	// What waits for the service is written once more before it is acted on: a
 	// file that is there may be one whose sync failed.
 	j.rec, j.saved = rec, rec.step == stepNone || rec.step == stepActive

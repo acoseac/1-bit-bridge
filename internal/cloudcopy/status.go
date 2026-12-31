@@ -55,7 +55,7 @@ var reasonWords = map[string]said{
 	reasonFileDamaged: {"This bridge does not understand its sign-in to 1-bit Cloud (" + FileName + " in its data directory), and has left the file as it is.",
 		"If a newer release wrote it, go back to that release. Otherwise remove this bridge in your account, delete the file and restart this bridge."},
 	reasonSignedOut: {"This bridge is signed out, and its permission is over.", "Sign in to connect it again."},
-	reasonForgotten: {"This bridge has forgotten its sign-in, but the permission still exists in your account.",
+	reasonForgotten: {"This bridge has forgotten its sign-in. The permission still exists in your account until you remove this bridge there.",
 		"Remove this bridge in your 1-bit Cloud account."},
 	reasonOver:       {"The sign-in is over: it was declined, it took too long, or it was ended in your account.", "Sign in again."},
 	reasonRefused:    {"1-bit Cloud did not accept this bridge's request.", "Check the library's name in this bridge's settings, then sign in again."},

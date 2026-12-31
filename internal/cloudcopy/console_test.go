@@ -250,8 +250,8 @@ func TestTheConsoleForgetsASignOutNobodyConfirms(t *testing.T) {
 		t.Errorf("a sign-out that was forgotten: %v", got)
 	}
 	r.Rests()
-	if r.File() != nil {
-		t.Errorf("the file is still there: %v", r.File())
+	if f := r.File(); f["step"] != "forgotten" || f["grantId"] != nil || f["deviceSecret"] != nil {
+		t.Errorf("the file does not say so, or holds more: %v", f)
 	}
 	c.saidNothingOf(log, cloudcopy.RecordedSecret, cloudcopy.RecordedToken, cloudcopy.RecordedGrant)
 }

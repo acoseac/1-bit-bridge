@@ -573,6 +573,7 @@ func TestAFileThisReleaseCannotRead(t *testing.T) {
 		"a brace after it":         whole + "}",
 		"a newer version":          strings.Replace(whole, `"version":1`, `"version":2`, 1),
 		"a key of a newer release": strings.Replace(whole, `{`, `{"later":1,`, 1),
+		"forgotten, but newer":     `{"version":2,"step":"forgotten"}`,
 		"an unknown step":          strings.Replace(whole, "active", "elsewhere", 1),
 		"no step":                  strings.Replace(whole, "active", "", 1),
 		"no secret":                strings.Replace(whole, `"deviceSecret":"s"`, `"deviceSecret":""`, 1),
@@ -586,11 +587,17 @@ func TestAFileThisReleaseCannotRead(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			r := NewRig(t)
 			file := filepath.Join(r.Dir, FileName)
-			if err := os.WriteFile(file, []byte(data), 0o600); err != nil {
-				t.Fatal(err)
+			left := filepath.Join(r.Dir, ".cloud-copy-1234.tmp")
+			for f, data := range map[string]string{file: data, left: RecordedSecret} {
+				if err := os.WriteFile(f, []byte(data), 0o600); err != nil {
+					t.Fatal(err)
+				}
 			}
 			r.Start()
 			r.off(t, reasonFileDamaged)
+			if _, err := os.Stat(left); !os.IsNotExist(err) {
+				t.Errorf("what a crash left is still there: %v", err)
+			}
 			if got, err := os.ReadFile(file); err != nil || string(got) != data {
 				t.Errorf("the file is %q now (%v), want it as it was", got, err)
 			}

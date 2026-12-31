@@ -200,7 +200,9 @@ func TestARevokeThatFailsForgetsNothing(t *testing.T) {
 
 // TestForgettingIsAPressOfItsOwn: a bridge that cannot reach the service
 // forgets a sign-in only when it is told to in so many words, once a sign-out
-// is under way, and says that the permission is still in the account.
+// is under way, and says that the permission is still in the account: after a
+// restart too, from a file that holds neither the grant nor a secret, until
+// the next sign-in.
 func TestForgettingIsAPressOfItsOwn(t *testing.T) {
 	r := NewRig(t)
 	r.ToActive()
@@ -222,12 +224,20 @@ func TestForgettingIsAPressOfItsOwn(t *testing.T) {
 	}
 	r.Rests()
 	r.Asks()
-	if r.File() != nil {
-		t.Errorf("the file is still there: %v", r.File())
+	r.Stop()
+	if f := r.File(); len(f) != 3 || f["version"] != 1.0 || f["step"] != stepForgotten || f["reason"] != reasonForgotten {
+		t.Errorf("what is left of the sign-in on the disk: %v", f)
 	}
+	r.Start()
+	r.Rests()
+	r.Asks()
+	r.Is(StateSignedOut, reasonForgotten)
 	r.Script.Answer("ask")
 	r.SignIn()
 	r.Waits(5 * time.Second)
+	if r.Step() != stepWaiting {
+		t.Errorf("the new sign-in is not what the file holds: %v", r.File())
+	}
 }
 
 // TestTheServiceTurnsTheAskingDown: a 400 and a 404 to the asking end the
