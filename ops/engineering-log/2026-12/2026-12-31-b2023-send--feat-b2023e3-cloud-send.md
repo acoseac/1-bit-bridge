@@ -15,7 +15,11 @@ Everything else has a name of its own, and what nobody can know is `unknown`.
 - **When is a file still the same?** Size and modification time miss a tag editor that keeps the size and puts the time
   back. The identity (`os.SameFile`) misses a rewrite in place. The system's change time catches both, but Windows gives
   none and FAT keeps it equal to the modification time. So all four are asked, before and after the reading for the
-  digest, before a file's first chunk, after its last, and once more after the commit.
+  digest, before a file's first chunk, after its last, and once more at the end of the run.
+- **Why at the end, and not with the library's answer?** An earlier draft looked at each file as the answer named it.
+  But after a restart every file is read after that answer, one by one, and a file that the commit failed is sent again.
+  Where somebody is listening that takes hours, and a file already called copied could change in them. So one look at
+  all of them ends every run (`lastLook`), also one that is stopped, before the outcomes are saved.
 - **A commit goes on when its sender is gone.** So one without an answer is asked for again on the same session, for as
   long as the caller waits. Sent anew in a second session, the files the first one had brought in would come back as
   `exists`, since the library has a receipt for them from another session, and that word says nothing of their bytes.
@@ -65,17 +69,19 @@ HTTP/2, and the plain cases over HTTP/1.1 too. A proxy in between drops, cuts, h
 After every run, whatever was broken, the same things have to be true: a file called copied is in the library as it is
 at home now, every file is closed, and the token is nowhere but in its header. Where the run was done, its last save says
 what it answered, and no session of its own is left. `TestTheBridgeCanDieAnywhere` ends the bridge at every step of a
-run, starts it again from the record and compares what was sent.
+run, starts it again from the record and compares what was sent. `TestManyThingsGoWrongAtOnce` breaks requests, ends the
+bridge and changes the files at home, all at random from fixed seeds, until each batch is done.
 
 Each break below was made alone, on a copy built in through `go test -overlay`, and its test failed:
 
 | Break | Test |
 |---|---|
 | `stored` is copied, whatever its digest | `TestTwoDigestsThatChangedPlaces`, `TestStoredWithoutADigestIsNotCopied` and `TestEveryOutcome` |
-| no look at the file after the commit | `TestAFileThatChangesAtHomeIsNotCopied` |
+| no look at the file after the commit | `TestAFileThatChangesAtHomeIsNotCopied` and three more |
+| that look taken with the answer, not at the end of the run | `TestTheLastLookComesAfterTheLastReading` and `TestAFileThatChangesWhileAnotherIsSentAgain` |
 | the files sent again after a lost commit | `TestACommitIsAskedForUntilItAnswers`, `TestACommitThatTakesLong` and five more |
 | a session with another mark taken up | `TestTwoSendersWithOneToken` |
-| copied after a restart without reading again | `TestWhatIsCopiedIsReadAgainAfterARestart` and two more |
+| copied after a restart without reading again | `TestWhatIsCopiedIsReadAgainAfterARestart` and three more |
 | a record that has lost a digest believed | `TestARecordWithoutADigestProvesNothing` |
 | a changed file sent anew on the old one's record | `TestAFileThatChangedWhileTheBridgeWasDown` |
 | the sign-in not compared | `TestNothingGoesOutUnderAnotherSignIn` |
@@ -92,12 +98,12 @@ Each break below was made alone, on a copy built in through `go test -overlay`, 
 | the buffer not taken back | `TestARequestThatIsOverReadsNothingMore` |
 | a word nobody knows is copied | `TestAWordNobodyKnows` |
 
-Then a small program broke `session.go`, `library.go` and `digest.go` in 492 places, one at a time: a condition always
+Then a small program broke `session.go`, `library.go` and `digest.go` in 501 places, one at a time: a condition always
 true or never, a bound moved by one, a statement left out. That found what nobody had tested, among it the https address,
-the late read of the buffer, the bound of each kind of answer, a list that breaks off, a file nobody closes and a file
-that changed before there was a session. Twelve are left that no test notices: errors that the ended context repeats,
-branches nothing reaches, a second guard beside the first, answers `PROTOCOL.md` rules out, and a reason of exactly 200
-characters.
+the late read of the buffer, the bound of each kind of answer, a list that breaks off, a file nobody closes, a file that
+changed before there was a session, and a record with every outcome in it, which was not to be saved again. Twelve are
+left that no test notices: errors that the ended context repeats, branches nothing reaches, a second guard beside the
+first, answers `PROTOCOL.md` rules out, and a reason of exactly 200 characters.
 
 ### Left open
 

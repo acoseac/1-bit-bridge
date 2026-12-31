@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"net/http"
+	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -241,6 +243,33 @@ func TestWhatIsCopiedIsReadAgainAfterARestart(t *testing.T) {
 	}
 }
 
+// TestARunThatHasOnlyItsEndLeft starts from a record in which every file has its
+// outcome. It asks for the DELETE alone, again where that went well before, and
+// saves nothing. What the record calls copied is read once more, and nothing else
+// is even looked at.
+func TestARunThatHasOnlyItsEndLeft(t *testing.T) {
+	a, l, h := pair(t)
+	batch, _ := mixed(a, h, "Album")
+	l.on("chunk", pass, pass, pass, spoiled, spoiled)
+	l.on("commit", altered(func(in map[string]any) { files(in)[2]["state"] = "received" }))
+	h.at = nth("saved", 4, func() { panic(died{}) })
+	if _, err := h.send(t.Context(), batch); err != errDied {
+		t.Fatal(err)
+	}
+	h.at = func(string) {}
+	l.forget()
+	for _, want := range []int{1, 0} {
+		if left := len(a.sessions()); left != want {
+			t.Errorf("%d sessions are there, want %d", left, want)
+		}
+		h.becomes("copied damaged received refused other", batch)
+		l.asks("delete")
+	}
+	if len(h.saves) != 4 {
+		t.Errorf("the record was saved %d times, want 4", len(h.saves))
+	}
+}
+
 // TestARecordWithoutADigestProvesNothing: the digest is what ties the library's
 // word to a file at home. Where the caller's disk has lost it, the file is not
 // called copied, on the record's word as little as on an answer that names no
@@ -317,19 +346,75 @@ func TestAStopWhileItReadsAgain(t *testing.T) {
 	}
 }
 
+// TestTheLastLookComesAfterTheLastReading: a restarted run reads one file after
+// the other, for hours where somebody is listening. What was found of the first
+// is old by then, so a file that changes meanwhile is not called copied, whether
+// the run comes to its end or is stopped there. Of one that it has not come to
+// yet it says nothing.
+func TestTheLastLookComesAfterTheLastReading(t *testing.T) {
+	for name, save := range map[string]int{"during the commit": 3, "after every outcome": 4} {
+		for _, stopped := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, stopped %v", name, stopped), func(t *testing.T) {
+				_, _, h := pair(t)
+				for _, name := range []string{"a.flac", "b.flac", "c.flac"} {
+					h.write(name, name)
+				}
+				h.at = nth("saved", save, func() { panic(died{}) })
+				batch := h.batch("a.flac", "b.flac", "c.flac")
+				if _, err := h.send(t.Context(), batch); err != errDied {
+					t.Fatal(err)
+				}
+				ctx, stop := context.WithCancel(t.Context())
+				defer stop()
+				h.at = nth("pause", 2, func() { // b's reading; a's is over
+					h.write("a.flac", "another")
+					if stopped {
+						stop()
+					}
+				})
+				want := "changed copied copied"
+				if stopped {
+					want = "changed unknown unknown"
+				}
+				if results, err := h.send(ctx, batch); err != ctx.Err() || outcomes(results) != want {
+					t.Errorf("the run ended with %v and %+v, want %s", err, results, want)
+				}
+			})
+		}
+	}
+}
+
 // TestManyThingsGoWrongAtOnce breaks requests and ends the bridge at random,
-// again and again, until a run is done. Whatever came together: a file that is
-// called copied is (home.holds), and what is left in the library holds no byte
-// of anybody's.
+// again and again, until a run is done, and in every other turn the files at home
+// change meanwhile. Whatever came together: a file that is called copied is
+// (home.holds), and what is left in the library holds no byte of anybody's.
 func TestManyThingsGoWrongAtOnce(t *testing.T) {
 	a, l, h := pair(t)
 	turns := 60
 	if testing.Short() {
 		turns = 10
 	}
-	copied := 0
+	copied, changed := 0, 0
 	for turn := range turns {
-		by := rand.New(rand.NewPCG(uint64(turn), 2023))
+		by, restless := rand.New(rand.NewPCG(uint64(turn), 2023)), turn%2 == 1
+		batch, _ := mixed(a, h, fmt.Sprintf("%02d", turn))
+		names := make([]string, len(batch))
+		for i, f := range batch {
+			names[i] = f.Name
+		}
+		// change picks one of the files and what is to happen to it. Nothing more
+		// does once its name leads to something else: whoever opens a pipe waits.
+		change := func() func() {
+			c, at := homeChanges[by.IntN(len(homeChanges))], h.path(names[by.IntN(len(names))])
+			if c.replaces && runtime.GOOS == "windows" {
+				c = homeChanges[0]
+			}
+			return func() {
+				if now, err := os.Lstat(at); err == nil && now.Mode().IsRegular() {
+					should(t, c.do(at))
+				}
+			}
+		}
 		tricks := []trick{
 			pass, pass, pass, pass, swallowed, unanswered, halved, twice, spoiled,
 			code(http.StatusServiceUnavailable, "space_unknown"), said(http.StatusBadGateway, "<html>"),
@@ -340,20 +425,31 @@ func TestManyThingsGoWrongAtOnce(t *testing.T) {
 				if what != "chunk" && what != "create" && len(tricks) > 8 {
 					do = tricks[by.IntN(8)] // no body to spoil
 				}
+				if restless && what != "delete" && by.IntN(6) == 0 { // a DELETE comes after the last look
+					do = meanwhile(change())
+				}
 				l.on(what, do)
 			}
 		}
-		batch, _ := mixed(a, h, fmt.Sprintf("%02d", turn))
 		h.record = nil
 		runs, err := 0, error(nil)
 		var results []cloudcopy.Result
 		for ; runs < 60; runs++ {
-			h.at = func(string) {}
+			die := func(string) {}
 			if by.IntN(2) == 0 {
-				h.at = dying(1 + by.IntN(40))
+				die = dying(1 + by.IntN(40))
+			}
+			h.at = func(step string) {
+				if restless && step == "pause" && by.IntN(4) == 0 {
+					change()()
+				}
+				die(step)
 			}
 			if results, err = h.send(context.Background(), batch); err == nil {
 				break
+			}
+			if err == errDied {
+				batch = h.batch(names...) // the next start sees them as they are then
 			}
 		}
 		if err != nil {
@@ -367,11 +463,17 @@ func TestManyThingsGoWrongAtOnce(t *testing.T) {
 			case 4:
 				allowed[0] = cloudcopy.OutcomeOther
 			}
+			if restless {
+				allowed = append(allowed, cloudcopy.OutcomeChanged, cloudcopy.OutcomeUnreadable)
+			}
 			if !slices.Contains(allowed, r.Outcome) {
 				t.Errorf("turn %d: %s is %+v; %s", turn, batch[i].Name, r, l.requests())
 			}
-			if r.Outcome == cloudcopy.OutcomeCopied {
+			switch r.Outcome {
+			case cloudcopy.OutcomeCopied:
 				copied++
+			case cloudcopy.OutcomeChanged, cloudcopy.OutcomeUnreadable:
+				changed++
 			}
 		}
 		for _, s := range a.sessions() {
@@ -386,7 +488,8 @@ func TestManyThingsGoWrongAtOnce(t *testing.T) {
 		clear(l.plan)
 		l.mu.Unlock()
 	}
-	if copied < 2*turns {
-		t.Errorf("%d files were copied in %d turns: too few to show anything", copied, turns)
+	t.Logf("%d files were copied and %d changed in %d turns", copied, changed, turns)
+	if copied < turns || changed < turns/10 {
+		t.Error("too few to show anything")
 	}
 }

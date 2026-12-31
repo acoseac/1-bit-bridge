@@ -162,13 +162,15 @@ func (s *session) run(ctx context.Context) error {
 		s.rec.Files = slices.Clone(before.Files)
 	}
 	var err error
-	ended := false
-	if s.pending() {
-		if ended, err = s.work(ctx); err == nil && s.rec.Session != "" {
-			err = s.save()
-		}
-	} else {
+	ended, settled := false, !s.pending()
+	if settled {
 		err = s.readAgain(ctx)
+	} else {
+		ended, err = s.work(ctx)
+	}
+	s.lastLook()
+	if err == nil && !settled && s.rec.Session != "" {
+		err = s.save()
 	}
 	if err != nil || ended || s.rec.Session == "" {
 		return err
@@ -190,6 +192,20 @@ func (s *session) readAgain(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// lastLook looks once more at every file that this run has read and the library
+// has. Every run ends with it, however it ended: after the library's answer
+// other files may have been read, or sent again, which takes hours where
+// somebody is listening, and in that time a file can change at home.
+func (s *session) lastLook() {
+	for i, f := range s.rec.Files {
+		if s.files[i].read && (f.Outcome == OutcomeCopied || f.Outcome == OutcomeReceived) {
+			if err := s.files[i].look(); err != nil {
+				s.lose(i, err)
+			}
+		}
+	}
 }
 
 // work has every file settled, and reports whether the session has ended with
@@ -591,7 +607,7 @@ func (s *session) judge(ctx context.Context, got []wireFile) (ended bool, err er
 			continue
 		case as != OutcomeOther:
 			// Bytes are there. They have to be those this run has read, whatever
-			// a record says of an earlier one, and still this file's.
+			// a record says of an earlier one.
 			if err := s.known(ctx, i); err != nil {
 				return false, err
 			}
@@ -600,9 +616,6 @@ func (s *session) judge(ctx context.Context, got []wireFile) (ended bool, err er
 			}
 			if one.SHA256 != f.Digest {
 				as = OutcomeOther
-			} else if err := file.look(); err != nil {
-				s.lose(i, err)
-				continue
 			}
 		}
 		s.settle(i, as, one.Reason)

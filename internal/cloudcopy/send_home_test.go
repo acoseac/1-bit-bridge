@@ -1,7 +1,9 @@
 package cloudcopy_test
 
 import (
+	"fmt"
 	"io/fs"
+	"net/http"
 	"os"
 	"runtime"
 	"strings"
@@ -189,6 +191,50 @@ func TestAFileThatChangesAtHomeIsNotCopied(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestAFileThatChangesWhileAnotherIsSentAgain: the first commit stored a.flac
+// and failed b.flac, which is sent once more. What becomes of a.flac at home in
+// that time counts, whether the run comes to its end or the library is full.
+func TestAFileThatChangesWhileAnotherIsSentAgain(t *testing.T) {
+	for _, full := range []bool{false, true} {
+		t.Run(fmt.Sprintf("full %v", full), func(t *testing.T) {
+			a, l, h := pair(t)
+			h.write("a.flac", "a")
+			h.write("b.flac", "b")
+			answer := trick(pass)
+			if full {
+				answer = code(http.StatusInsufficientStorage, "insufficient_storage")
+			}
+			l.on("commit", before(func() { should(t, os.Remove(a.parts()["b.flac"])) }))
+			l.on("chunk", pass, pass, func(l *leg) {
+				h.write("a.flac", "another")
+				answer(l)
+			})
+			batch := h.batch("a.flac", "b.flac")
+			if !full {
+				h.becomes("changed copied", batch)
+				l.asks("create a@0 b@0 commit status b@0 commit")
+				return
+			}
+			if _, results := h.stops(cloudcopy.KindFull, batch); outcomes(results) != "changed unknown" {
+				t.Errorf("the outcomes are %s", outcomes(results))
+			}
+			l.asks("create a@0 b@0 commit status b@0")
+		})
+	}
+}
+
+// TestAFileTheLibraryHasNotStoredYet has its last look too: what the library is
+// going to store is not the file at home any more.
+func TestAFileTheLibraryHasNotStoredYet(t *testing.T) {
+	_, l, h := pair(t)
+	h.write("a.flac", "a")
+	l.on("commit", func(l *leg) {
+		h.write("a.flac", "another")
+		altered(func(in map[string]any) { files(in)[0]["state"] = "received" })(l)
+	})
+	h.becomes("changed", h.batch("a.flac"))
 }
 
 // told is a file that says of itself what its stat does.
