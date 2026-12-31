@@ -29,16 +29,23 @@ func comes(t *testing.T, what string, is func() bool) {
 	}
 }
 
-// kept is what lies in h's data directory under the name of the plan's
-// database: its bytes, and those of what SQLite keeps beside it.
-func kept(t *testing.T, h *cloudcopy.Home) map[string]string {
+// places is where the plan's files are. A wait for their end asks this and reads
+// none of them: one that goes in between is no failure.
+func places(t *testing.T, h *cloudcopy.Home) []string {
 	t.Helper()
 	at, err := filepath.Glob(filepath.Join(h.Dir, cloudcopy.PlanFileName+"*"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	return at
+}
+
+// kept is what lies in h's data directory under the name of the plan's
+// database: its bytes, and those of what SQLite keeps beside it.
+func kept(t *testing.T, h *cloudcopy.Home) map[string]string {
+	t.Helper()
 	out := map[string]string{}
-	for _, name := range at {
+	for _, name := range places(t, h) {
 		data, err := os.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)
@@ -114,7 +121,7 @@ func TestASignInTakesItsPlanWithIt(t *testing.T) {
 	h.Start()
 	h.Rests()
 	noPlan(t, h)
-	comes(t, "the end of the plan that came back", func() bool { return len(kept(t, h)) == 0 })
+	comes(t, "the end of the plan that came back", func() bool { return len(places(t, h)) == 0 })
 }
 
 // TestAPlanOfAnotherSignInIsNone: a plan that was made for another permission, or

@@ -360,14 +360,16 @@ func consoleOf(t *testing.T, h *cloudcopy.Home) *console {
 
 // under is every file below dir on the disk, by its path with slashes, with its
 // size and time: what a plan must leave as it was.
+// Each is asked itself, not the listing that names it: on Windows a listing can
+// have an older time of a folder than the folder has.
 func under(t *testing.T, dir string) []string {
 	t.Helper()
 	var out []string
-	if err := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+	if err := filepath.WalkDir(dir, func(p string, _ os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		info, err := d.Info()
+		info, err := os.Lstat(p)
 		if err != nil {
 			return err
 		}
