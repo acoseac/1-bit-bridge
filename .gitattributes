@@ -67,3 +67,6 @@ ops/experiments/b12-pr4a/** text eol=lf
 internal/player/playback/dsd_check_gate_test.go text eol=lf
 internal/player/playback/dsd_check.go text eol=lf
 internal/player/playback/backend.go text eol=lf
+# gate.yml's Windows legs run this script under Git Bash, which fails on the
+# carriage returns of a CRLF checkout.
+.github/scripts/*.sh text eol=lf
