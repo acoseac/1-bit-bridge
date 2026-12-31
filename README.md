@@ -128,9 +128,10 @@ The settings in `bridge.yaml` that name paths:
 - `upscale.variantsDir` and `upscale.tempDir`
 - `upload.stagingDir`
 - `upload.libraryLimitFile`
+- `upload.receiverProofFile`
 - `directMedia.libraryRoot`, `directMedia.stateDir`, `directMedia.metricsSocket` and `directMedia.signerSocket`, which a hosted bridge is given through their `BRIDGE_DIRECT_MEDIA_*` variables and never in the file
 
-A relative one resolves against the folder that holds `bridge.yaml`. A `BRIDGE_*` environment variable wins over the setting it names (`BRIDGE_DATA_DIR` over `dataDir`, `BRIDGE_LIBRARY_ROOTS` over `libraryRoots`), and a relative value it gives resolves beside `bridge.yaml` as well. The TLS pair is the exception: a custom `tlsCertPath` and `tlsKeyPath` are set together in `bridge.yaml` (one alone fails validation), and with neither key the pair is `server.crt` and `server.key` in the data directory in effect, which `BRIDGE_DATA_DIR` moves. `BRIDGE_TLS_CERT_PATH` and `BRIDGE_TLS_KEY_PATH` choose nothing: one that is set and not empty must name the path that pair gives, a relative value resolving beside `bridge.yaml` and the two compared as written, with no link followed, or `bridge serve` refuses to start and `bridge serve --validate-config` refuses the settings (exit 78), naming the variable. One that names it may stay.
+A relative one resolves against the folder that holds `bridge.yaml`, except in `upload.receiverProofFile`, which has to be absolute. A `BRIDGE_*` environment variable wins over the setting it names (`BRIDGE_DATA_DIR` over `dataDir`, `BRIDGE_LIBRARY_ROOTS` over `libraryRoots`), and a relative value it gives resolves beside `bridge.yaml` as well. The TLS pair is the exception: a custom `tlsCertPath` and `tlsKeyPath` are set together in `bridge.yaml` (one alone fails validation), and with neither key the pair is `server.crt` and `server.key` in the data directory in effect, which `BRIDGE_DATA_DIR` moves. `BRIDGE_TLS_CERT_PATH` and `BRIDGE_TLS_KEY_PATH` choose nothing: one that is set and not empty must name the path that pair gives, a relative value resolving beside `bridge.yaml` and the two compared as written, with no link followed, or `bridge serve` refuses to start and `bridge serve --validate-config` refuses the settings (exit 78), naming the variable. One that names it may stay.
 
 The renditions directory (`upscale.variantsDir`, by default `transcoded` in the data directory) is for the files the bridge makes. Neither `upscale.variantsDir` nor `upscale.tempDir`, when set, can be a music folder or lie inside one. A clean-up of the renditions directory (`bridge upscale --gc` and its sister commands, or the background one) refuses to run while a library folder overlaps it, but it knows only the library folders the settings name. So move your own recordings out of the renditions directory before you take such a library folder out of `bridge.yaml`, whether or not the bridge still runs. From then on the commands can delete a recording there whose name looks like a rendition's, and so can the background clean-up, from the bridge's next start at the latest.
 
@@ -215,12 +216,74 @@ The command prints the token once, as one line of JSON. Run it again with the sa
 
 Music goes into the first library folder. It does not matter whether the console's own uploads (`upload.enabled`) are on, and the same limits hold for both: the size of one file (`upload.maxFileBytes`), the space kept free (`upload.minFreeBytes`), and, both described above, the library's limit and the folder uploads are prepared in. A demo bridge takes no music.
 
-- **Nothing you have is replaced.** A file that is there stays as it is, whatever was sent for its place. For that the library's storage has to be able to add a file without the risk of replacing one, which some network shares cannot do. The bridge tries it as an upload begins and refuses the upload there, before anything is sent.
+- **Nothing you have is replaced.** A file that is there stays as it is, whatever was sent for its place. For that the library's storage has to be able to add a file without the risk of replacing one, which some network shares cannot do. The bridge tries it as an upload begins and refuses the upload there, before anything is sent. A mount of remote storage has a way of its own, described below.
 - **Turn it on with the library's disk mounted.** The bridge cannot tell a disk that was never mounted from a new, empty library. A folder inside the library that is a mount of its own takes no files this way.
-- **Leave it off where the library's folder is a mount of remote storage**, such as a cloud bucket. What the mount says it has written may not have reached the storage behind it, so there the bridge could call a file stored that is not.
-- **What "stored" means:** the bridge received the file's bytes or read them itself, names their SHA-256, and had the file and every folder from its own up to the library's written through to the disk. Where the system has no way to do that for a folder (Windows), it covers the file alone. It is about the moment it was said, and about the bytes of that SHA-256: a file you have changed at home since is another file.
+- **Where the library's folder is a mount of remote storage**, such as a cloud bucket, leave it off unless you also set `upload.receiverProofFile`. What the mount says it has written may not have reached the storage behind it, so without that setting the bridge could call a file stored that is not. [A library on mounted remote storage](#a-library-on-mounted-remote-storage) says what the setting needs.
+- **What "stored" means:** the bridge received the file's bytes or read them itself, names their SHA-256, and had the file and every folder from its own up to the library's written through to the disk. Where the system has no way to do that for a folder (Windows), it covers the file alone. It is about the moment it was said, and about the bytes of that SHA-256: a file you have changed at home since is another file. On mounted remote storage it means something else, which the section below says.
 - **What the bridge remembers** is in its library database: for each file that arrived, its path, size, modification time and SHA-256. It goes by the first three, so it does not see a program that changes a file and then puts size and time back. A backup carries it too, and after a restore, or once the library was moved to another disk under the same path with its files' times kept, the bridge believes it of the files it finds there, without reading them again.
 - **Going back to an older version** is as for `upload.stagingDir` above.
+
+### A library on mounted remote storage
+
+The library's folder can be a mount of remote storage, a cloud bucket for example. Such a mount says that a file is written once it has the file itself, and uploads it afterwards. The bridge cannot see when that is done, so a program of yours has to tell it: one that asks the storage which files it holds, and writes the answer into a file, the proof. **The bridge comes with no such program.**
+
+```yaml
+upload:
+  receiver: true
+  stagingDir: /srv/bridge-uploads
+  receiverProofFile: /srv/bridge-proof/proof.json
+```
+
+With `receiverProofFile` set, a file that arrives is `received`, and `stored` only once the proof names it. This needs:
+
+- **Nothing but this bridge writes to the library**, neither through the mount nor at the storage. Such a mount cannot add a file without the risk of replacing one. So the bridge first puts an empty file in the place, marked as its own, and then moves the music over it. Whatever another program writes there at that moment could be lost.
+- **`upload.stagingDir` on a disk of this machine**, where a file that was written is there to stay. The bridge keeps on it what it must not forget during an upload, and does not start without it.
+- **Storage that keeps a file's modification time**, by which the bridge knows its files.
+- **Your program**, run again and again, for the first folder of `libraryRoots`.
+- **Right clocks**, on this machine and at the storage. If the storage's clock is behind, a file looks older than its upload and stays `received`. If it is ahead, an older file of the same name and size that was still at the storage could pass for the new one.
+
+The bridge lists what waits in `unproven.json` in its data directory, and writes the list again when something in it changes:
+
+```json
+{
+  "schemaVersion": 1,
+  "oldestReceivedAt": "2026-12-31T08:15:30.123456789Z",
+  "files": [
+    {"path": "Band/Album/01 Song.flac", "size": 31457280}
+  ]
+}
+```
+
+A path begins at the library's folder. The list holds the 5,000 files that have waited longest. If more wait, the others follow later, even if the storage never gets the first ones. While nothing waits, `files` is empty and `oldestReceivedAt` is left out.
+
+Your program looks for these files at the storage and writes the proof:
+
+```json
+{
+  "schemaVersion": 1,
+  "listedAt": "2026-12-31T08:20:00Z",
+  "files": [
+    {"path": "Band/Album/01 Song.flac", "size": 31457280, "storedAt": "2026-12-31T08:17:02Z"}
+  ]
+}
+```
+
+- `listedAt` is when your program asked the storage. A file that the storage got later than that waits for the next proof.
+- `storedAt` is when the storage got the file, by the storage's own clock. It is not the file's modification time.
+- At most 5,000 files and 4 MiB, and no other members.
+- Write a new file beside the old one and rename it over that, so that the bridge never reads half a proof. The bridge's user has to be able to read it.
+- `receiverProofFile` is its absolute path, outside the library and not a link.
+
+While something waits, the bridge reads the proof once a minute. It takes one that is at most a day old and that was listed since the bridge started. A file is stored if its path and size agree and the storage got it after the bridge had received it.
+
+- **If files stay `received`**, look at your program and at its log first: does it run, and does it write new proofs? The bridge's log says why it does not take a proof, once for each reason. Then compare the two clocks.
+- **What "stored" means here:** the storage held the file when your program asked. A file that is removed there later is no longer covered.
+- **How much may wait** is `upload.receiverMaxBacklogBytes`, 20 GiB unless you set it. Beyond that the sending bridge has to wait as well.
+- **A file that you delete while it waits** leaves its place taken for a day. An old copy of it at the storage could otherwise pass for the next upload.
+- **An upload that had begun before you set this** has to begin again.
+- **If you take the setting out again**, the files that wait stay `received` until it is back.
+
+Both settings are read at start-up, and the console shows neither.
 
 ## Upgrading a bridge whose TLS pair a variable chose
 
