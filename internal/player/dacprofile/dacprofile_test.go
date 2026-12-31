@@ -422,6 +422,43 @@ func TestAnIOSOnlyRowMatchesNoUnit(t *testing.T) {
 	}
 }
 
+// TestAListeningNamesTheRunItsRowCameFrom: a row whose DoP claim rests on a
+// wizard submission names the same run, its day, app and iOS alike, in its
+// source, at the head of its ios line and, by the day, in each of its dop
+// line's submission clauses. The export carries the clauses' days alone, so a
+// source naming another run would change nothing the parity reads (B2035).
+func TestAListeningNamesTheRunItsRowCameFrom(t *testing.T) {
+	const wizard = "wizard submission "
+	seen := 0
+	for _, p := range mustDefault(t).Profiles {
+		if p.DoP == nil || p.DoP.Source.Kind != SourceListening || !strings.HasPrefix(p.DoP.Source.Ref, wizard) {
+			continue
+		}
+		seen++
+		ref := p.DoP.Source.Ref
+		if !slices.ContainsFunc(p.Provenance, func(line string) bool { return strings.HasPrefix(line, "ios: "+ref+": ") }) {
+			t.Errorf("%s: no ios line opens with its listening, %q", p.ID, ref)
+		}
+		day, _, _ := strings.Cut(strings.TrimPrefix(ref, wizard), " ")
+		clauses := 0
+		for _, c := range p.Credits() {
+			if c.Kind != "submission" {
+				continue
+			}
+			clauses++
+			if c.Date != day {
+				t.Errorf("%s: %q credits the submission of %s, its listening that of %s", p.ID, c.clause, c.Date, day)
+			}
+		}
+		if clauses == 0 {
+			t.Errorf("%s: its dop line credits no submission", p.ID)
+		}
+	}
+	if seen == 0 {
+		t.Fatal("no row rests on a wizard submission, so nothing was checked")
+	}
+}
+
 // TestTheJrMacaronsRefusalsAreClausesOfTheirOwn: the iBasso Jr. Macaron's
 // dop line (B1197) credits each of its two refusals by a clause of its own,
 // saying what refused it: DSD256's 705.6 kHz carrier refused on all three

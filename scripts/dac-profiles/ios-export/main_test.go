@@ -761,15 +761,16 @@ var additions = declared{
 	}, {
 		// The FiiO K13 R2R (B2035), from its wizard submission of 2026-12-31
 		// (app 2.3 (18), iOS 27.3.1, its port classed as Headphones) by the iOS
-		// procedure's rules, and FiiO's K13 R2R parameters page read that day:
-		// DSD64, DSD128 and DSD256 heard, 3 of 3 attempts at each at the lock
-		// proxy at iOS volume 0.5, so DSD256 its legacy ceiling; DSD512, never
-		// attempted, its 1411.2 kHz carrier asked in the PCM sweep and 768 kHz
-		// negotiated, refused; so 768 kHz, measured, where the page gives USB
-		// 384 kHz, at 32 bits by the page, the submitter's 24 giving way to it;
-		// a volume control of its own and no answer on the iOS slider, so the
+		// procedure's rules, and FiiO's K13 R2R pages read that day: DSD64,
+		// DSD128 and DSD256 heard, 3 of 3 attempts at each at the lock proxy at
+		// iOS volume 0.5, so DSD256 its legacy ceiling; DSD512, never attempted,
+		// its 1411.2 kHz carrier asked in the PCM sweep and 768 kHz negotiated,
+		// refused; so 768 kHz, measured, where the parameters page gives USB
+		// 384 kHz, at 32 bits by that page, the submitter's 24 giving way to it;
+		// a volume control of its own, no answer on the iOS slider and FiiO's
+		// word that it moves nothing, against DoP held below iOS maximum, so the
 		// volume unknown; every time null, each ladder clean at its shortest
-		// wait; and the page's DSD256, a figure that names no transport.
+		// wait; and FiiO's DoP to DSD256, given for a Mac.
 		ID: "fiio.k13r2r", Name: "FiiO K13 R2R", Maker: "FiiO", LegacyPatterns: []string{"FIIO K13 R2R"},
 		LegacyCeiling: "dsd256", PCM: dacprofile.IOSPCM{MaxRateHz: 768000, BitDepth: 32}, VolumeTopology: "unknown",
 		NameKeys: nameKeys{PortNames: []string{"FIIO K13 R2R "}, Tokens: []string{"FIIO K13 R2R"}, ExcludedTokens: []string{}, Scope: "model"},
@@ -782,7 +783,7 @@ var additions = declared{
 			Failed: []failed{
 				{Rate: "dsd512", Failure: "carrierRefused", Source: source{Kind: "submission", Date: ptr("2026-12-31")}},
 			},
-			Statement: statement{Case: "dsdWithoutDoPStatement", UpTo: ptr("dsd256"), Source: &source{Kind: "maker", Date: ptr("2026-12-31")}},
+			Statement: statement{Case: "dop", UpTo: ptr("dsd256"), Source: &source{Kind: "maker", Date: ptr("2026-12-31")}},
 		},
 	}},
 	// The name iOS reported for each added row's port, verbatim, with a
@@ -887,8 +888,8 @@ var additions = declared{
 	// spellings public hardware probes show, and its DC07 Pro, as a comment in
 	// the Linux kernel names it, its iOS name unverified (B1777); then
 	// Snowsky's Tiny B, as a public USB product table names it, read on
-	// 2026-12-26, its iOS name not seen (B1786); then FiiO's K13 and K11 R2R,
-	// each named as the K13 R2R names itself, neither iOS name seen (B2035).
+	// 2026-12-26, its iOS name not seen (B1786); then FiiO's K13, K11 R2R and
+	// K17 R2R, each named as the K13 R2R names itself, no iOS name seen (B2035).
 	// No row may reach one, by either matcher.
 	siblings: slices.Concat(
 		noMatch("Fosi Audio ZD3", "Fosi Audio K7", "Fosi Audio DS1", "Fosi Audio DS2", "Fosi Audio SK02",
@@ -910,7 +911,7 @@ var additions = declared{
 		noMatch("IBASSO-DC-Series"),
 		noMatch("iBasso DC07 Pro"),
 		noMatch("SNOWSKY TINY B"),
-		noMatch("FIIO K13", "FIIO K11 R2R"),
+		noMatch("FIIO K13", "FIIO K11 R2R", "FIIO K17 R2R"),
 	),
 	strictOnly: []strictOnly{
 		{"kiwiears.ad1", "a port name too short for a legacy pattern that leaves its sibling out"},
