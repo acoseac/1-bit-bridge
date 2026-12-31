@@ -709,7 +709,13 @@ func (m *making) along(root string, d *folder) ([]string, error) {
 	if !d.whole {
 		return out, nil
 	}
-	l, err := m.read(root, d.path)
+	dir := d.path
+	if dir == root { // which may be a link, unlike the folders below it
+		if dir, err = fsutil.WalkableRoot(root); err != nil {
+			return nil, err
+		}
+	}
+	l, err := m.read(root, dir)
 	for _, abs := range l.files {
 		if slices.Contains(pictures, strings.ToLower(filepath.Ext(abs))) {
 			out = append(out, abs)

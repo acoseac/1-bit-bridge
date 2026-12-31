@@ -274,6 +274,26 @@ func TestAPlanOfAnAlbumFromElsewhere(t *testing.T) {
 	}
 }
 
+// TestAPlanOfAnAlbumWithNoFolderOfItsOwn, whose songs lie in a library folder
+// itself, here one that is a link: what lies beside them goes along all the same,
+// each file once and under its name below that library folder.
+func TestAPlanOfAnAlbumWithNoFolderOfItsOwn(t *testing.T) {
+	for _, folders := range [][]string{{"Music"}, {"Music", "Attic"}} {
+		t.Run(strings.Join(folders, " and "), func(t *testing.T) {
+			h := newCloud(t).home(folders...)
+			h.Songs("Music/1.flac")
+			for _, beside := range []string{"back.jpg", "booklet.pdf", "cover.jpg"} {
+				h.Put("Music/"+beside, picture)
+			}
+			h.Move("Music", "disk")
+			h.Link("disk", "Music")
+			c := consoleOf(t, h)
+			c.plans(cloudcopy.ChoiceAlbums, c.idOf("albums", "Music"))
+			h.Holds(cloudcopy.Files{cloudcopy.GroupToSend: {"Music/1.flac", "Music/back.jpg", "Music/booklet.pdf", "Music/cover.jpg"}})
+		})
+	}
+}
+
 // TestAPlanOfAPlaylist takes each song once, with its folder's cover. What it
 // cannot take is named, each entry of it: one that plays from another device, one
 // that the library here hides as a duplicate, and one that is gone.
