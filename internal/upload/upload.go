@@ -578,6 +578,16 @@ func (m *Manager) checkSpace(root string, need int64) error {
 	return nil
 }
 
+// reserveStands refuses need more bytes on the disk of root where they would leave
+// less free than the reserve. A disk that cannot be asked refuses nothing here: it
+// says itself when it is full.
+func (m *Manager) reserveStands(root string, need int64) error {
+	if free, err := m.freeBytes(root); err == nil && need > 0 && free-need < m.cfg.MinFreeBytes {
+		return m.noSpace(root, free, need)
+	}
+	return nil
+}
+
 // noSpace is what is said of the disk of root, a library's or upload.stagingDir's,
 // where it has no room for need more bytes.
 func (m *Manager) noSpace(root string, free, need int64) *NoSpace {
@@ -599,23 +609,28 @@ func (m *Manager) view(doc sessionDoc) *Session {
 		Pick:       doc.Pick,
 	}
 	for _, f := range doc.Files {
-		st, err := doc.readState(f.ID)
-		if err != nil {
-			logger.Warn("read upload file state", "session", doc.ID, "file", f.ID, "err", err)
-		}
-		s.Files = append(s.Files, FileStatus{
-			ID:          f.ID,
-			Path:        f.RelPath,
-			Size:        f.Size,
-			Offset:      st.Offset,
-			SHA256:      st.SHA256,
-			Complete:    fileRecordedComplete(st.Offset, f.Size, st.SHA256),
-			Digest:      f.Digest,
-			Modified:    f.Modified,
-			Fingerprint: f.Fingerprint,
-		})
+		s.Files = append(s.Files, doc.status(f))
 	}
 	return s
+}
+
+// status is what a session's view says of one of its files.
+func (d sessionDoc) status(f fileDoc) FileStatus {
+	st, err := d.readState(f.ID)
+	if err != nil {
+		logger.Warn("read upload file state", "session", d.ID, "file", f.ID, "err", err)
+	}
+	return FileStatus{
+		ID:          f.ID,
+		Path:        f.RelPath,
+		Size:        f.Size,
+		Offset:      st.Offset,
+		SHA256:      st.SHA256,
+		Complete:    fileRecordedComplete(st.Offset, f.Size, st.SHA256),
+		Digest:      f.Digest,
+		Modified:    f.Modified,
+		Fingerprint: f.Fingerprint,
+	}
 }
 
 // findSession is findOwned for the console.
@@ -858,6 +873,17 @@ func (m *Manager) writeOwned(sid, owner, fid string, offset int64, r io.Reader, 
 	// its library is away, and the commit asks.
 	if err := m.guard([]string{doc.dir}); err != nil {
 		return 0, err
+	}
+	if owner != "" {
+		// What sessions were begun with is still to come, of each of them, so the
+		// reserve is asked for again as the bytes do.
+		n := fd.Size - offset
+		if contentLength >= 0 {
+			n = min(n, contentLength)
+		}
+		if err := m.reserveStands(m.top(doc), n); err != nil {
+			return 0, err
+		}
 	}
 	next, err := m.writeChunk(doc, sid, *fd, offset, r, chunkDigest, contentLength)
 	if owner != "" && slices.ContainsFunc(fullErrnos, func(full error) bool { return errors.Is(err, full) }) {

@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -1031,6 +1032,7 @@ func TestAChunkTheDiskDoesNotTakeIsNoFaultOfItsSender(t *testing.T) {
 		if _, err := b.Receiver(sender).Create([]FileDecl{{Path: "Album/02.flac", Size: 2000}}); !errors.As(err, &begun) {
 			t.Fatalf("a session begun on that disk: %v, want it refused for its room", err)
 		}
+		b.free.Store(roomyDisk) // the chunks get as far as the write
 		for _, c := range []struct {
 			name string
 			why  error
@@ -1038,7 +1040,7 @@ func TestAChunkTheDiskDoesNotTakeIsNoFaultOfItsSender(t *testing.T) {
 		}{
 			{"a full disk", fullErrnos[0], func(err error) bool {
 				var full *NoSpace
-				return errors.As(err, &full) && *full == *begun
+				return errors.As(err, &full) && full.NeedBytes == begun.NeedBytes && full.Staging == begun.Staging
 			}},
 			{"a broken one", syscall.EIO, func(err error) bool { return errors.Is(err, syscall.EIO) && !errors.Is(err, ErrNoSpace) }},
 		} {
@@ -1074,5 +1076,69 @@ func TestAPlatformThatSyncsNoFolderReceives(t *testing.T) {
 		s := b.send(t, sender, f)
 		wantLines(t, "the commit", b.commit(t, s.ID), []string{stored(f)})
 		wantLines(t, "asked again", b.commit(t, s.ID), []string{stored(f)})
+	})
+}
+
+// TestSessionsBegunTogetherLeaveTheReserve: each was begun while there was room for it,
+// and there is none for all of them. The chunk that would go into the reserve is refused,
+// and so is a commit's copy to the library's disk. Both go on once there is room again.
+func TestSessionsBegunTogetherLeaveTheReserve(t *testing.T) {
+	eachStaging(t, func(t *testing.T, b *receivingBridge) {
+		f := upFile{"Album/01.flac", pattern(1, 3000)}
+		s := b.declare(t, sender, f)
+		fid := fileID(t, s, f.path)
+		b.free.Store(DefaultMinFreeBytes + 2999)
+		var full *NoSpace
+		if _, err := b.Receiver(sender).WriteChunk(s.ID, fid, 0, bytes.NewReader(f.body), nil, 3000); !errors.As(err, &full) {
+			t.Errorf("a chunk that goes into the reserve: %v, want it refused for its room", err)
+		}
+		wantLines(t, "the session", b.held(t, s.ID), []string{"Album/01.flac 0/3000"})
+		b.free.Store(DefaultMinFreeBytes + 3000)
+		b.sendRest(t, sender, s.ID, f)
+		if b.staging != "" {
+			b.free.Store(DefaultMinFreeBytes + 2999)
+			if got := b.commit(t, s.ID); len(got) != 1 || !strings.Contains(got[0], "insufficient free space") {
+				t.Errorf("a copy that goes into the reserve: %q, want it refused for its room", got)
+			}
+			b.free.Store(DefaultMinFreeBytes + 3000)
+		}
+		wantLines(t, "the commit", b.commit(t, s.ID), []string{stored(f)})
+	})
+}
+
+// TestAnEndedSessionWaitsForNoChunk: a chunk of a file that the library has already is
+// still coming as its session ends, and takes as long as its sender likes. The commit
+// answers, and what the chunk leaves goes with a pass after it.
+func TestAnEndedSessionWaitsForNoChunk(t *testing.T) {
+	eachStaging(t, func(t *testing.T, b *receivingBridge) {
+		had, f := upFile{"Album/01.flac", pattern(1, 3000)}, upFile{"Album/02.flac", pattern(2, 3000)}
+		s := b.declare(t, sender, had, f)
+		b.sendRest(t, sender, s.ID, f)
+		putFile(t, b.at(had.path), pattern(3, 3000))
+
+		body, rest := io.Pipe()
+		wrote := make(chan struct{})
+		durable := b.recv.durable
+		b.recv.durable = func(top, name string, list []byte, prefix string) error {
+			go func() {
+				defer close(wrote)
+				_, _ = b.Receiver(sender).WriteChunk(s.ID, fileID(t, s, had.path), 0, body, nil, 3000)
+			}()
+			_, err := rest.Write(had.body[:1000]) // returns once the chunk reads: it has the lock
+			return errors.Join(err, durable(top, name, list, prefix))
+		}
+		within(t, "the commit", func() {
+			wantLines(t, "the commit", b.commit(t, s.ID), []string{"exists " + had.path + ": " + regular.String(), stored(f)})
+		})
+		checked := map[string]bool{}
+		within(t, "a pass", func() { b.regainReceipts(t.Context(), checked) })
+		must(t, rest.Close())
+		<-wrote
+		b.regainReceipts(t.Context(), checked)
+		doc, err := b.findOwned(s.ID, sender)
+		must(t, err)
+		if left, _ := filepath.Glob(filepath.Join(doc.dir, "*"+PartSuffix)); len(left) != 0 {
+			t.Errorf("the chunk's bytes stay: %q", left)
+		}
 	})
 }

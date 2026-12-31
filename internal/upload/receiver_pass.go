@@ -104,12 +104,13 @@ func (m *Manager) regainReceipts(ctx context.Context, checked map[string]bool) {
 			if errors.Is(err, fs.ErrNotExist) {
 				continue // it has not ended; what its commit writes is there
 			}
+			gone := false
 			if err == nil {
-				m.dropParts(doc, e.Name()) // which a stop of the bridge can have kept
+				gone = m.dropParts(doc, e.Name()) // which a stop of the bridge can have kept
 				_, _, err = m.regain(ctx, doc, e.Name(), list)
 			}
 			if err == nil {
-				checked[dir] = true
+				checked[dir] = gone
 			} else if !errors.Is(err, manifest.ErrRootNotMounted) {
 				logger.Warn("the receipts of a received session could not be checked", "session", e.Name(), "err", pathless(err))
 			}

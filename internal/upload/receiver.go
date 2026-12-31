@@ -156,6 +156,20 @@ func (r *Receiver) List() ([]*Session, error) {
 // again, says what became of it.
 func (r *Receiver) Get(sid string) (*Session, error) { return r.m.get(sid, r.owner) }
 
+// File is Get for one file. A session can have thousands, each with a record of its
+// own on the disk, so a chunk's answer asks for no more than its file.
+func (r *Receiver) File(sid, fid string) (FileStatus, error) {
+	doc, err := r.m.live(sid, r.owner)
+	if err != nil {
+		return FileStatus{}, err
+	}
+	i := slices.IndexFunc(doc.Files, func(f fileDoc) bool { return f.ID == fid })
+	if i < 0 {
+		return FileStatus{}, ErrNotFound
+	}
+	return doc.status(doc.Files[i]), nil
+}
+
 // WriteChunk is Manager.WriteChunk for a session of this owner.
 func (r *Receiver) WriteChunk(sid, fid string, offset int64, body io.Reader, digest []byte, length int64) (int64, error) {
 	return r.m.writeOwned(sid, r.owner, fid, offset, body, digest, length)

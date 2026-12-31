@@ -328,9 +328,9 @@ func (s *Server) putUploadChunk(w http.ResponseWriter, r *http.Request) {
 	sid, fid := r.PathValue("sid"), r.PathValue("fid")
 	body := &notedReader{Reader: uploadhttp.NewBodyReader(w, r.Body)}
 	next, err := s.receiver(r).WriteChunk(sid, fid, offset, body, digest, r.ContentLength)
-	var sess *upload.Session
+	var file upload.FileStatus
 	if err == nil {
-		sess, err = s.receiver(r).Get(sid)
+		file, err = s.receiver(r).File(sid, fid)
 	}
 	answerNow(w)
 	switch {
@@ -339,13 +339,7 @@ func (s *Server) putUploadChunk(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		writeUploadFailure(w, r, err)
 	default:
-		out := uploadChunkDTO{Offset: next}
-		for _, f := range sess.Files {
-			if f.ID == fid {
-				out.Size, out.Complete, out.SHA256 = f.Size, f.Complete, f.SHA256
-			}
-		}
-		writeJSON(w, http.StatusOK, out)
+		writeJSON(w, http.StatusOK, uploadChunkDTO{Offset: next, Size: file.Size, Complete: file.Complete, SHA256: file.SHA256})
 	}
 }
 

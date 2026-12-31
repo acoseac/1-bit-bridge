@@ -108,7 +108,7 @@ func (r *Receiver) Commit(ctx context.Context, sid string) (*Received, error) {
 // With a limit on the library it has the turn of every commit, the console's too, while
 // a chunk may take as long as its bytes keep coming. So a chunk of the session is waited
 // for before the turn, in it one that came since is not (receiveOne), and the end of the
-// session, which waits for one as well (dropParts), comes after it.
+// session, which takes the locks of its files as well (dropParts), comes after it.
 func (m *Manager) receiveAll(ctx context.Context, doc sessionDoc, sid string) (*Received, []endedFile, error) {
 	if m.limit.file != "" {
 		for _, fd := range doc.Files {
@@ -395,7 +395,10 @@ func (m *Manager) place(ctx context.Context, doc sessionDoc, sid string, fd file
 	}
 	if err == nil && doc.staged() {
 		from = filepath.Join(doc.Root, StagingDirName, "."+newID()+".tmp")
-		if err = m.copyIn(ctx, doc, part, from, dest, st); err == nil {
+		if err = m.reserveStands(doc.Root, st.Offset); err == nil {
+			err = m.copyIn(ctx, doc, part, from, dest, st)
+		}
+		if err == nil {
 			defer func() { _ = os.Remove(from) }() // of a copy that landed, nothing is left there
 			m.recv.step("copied")
 		}
@@ -551,17 +554,24 @@ func (d sessionDoc) going() error {
 	return err
 }
 
-// dropParts removes what an ended session still has staged. It takes each file's
-// lock, so that a chunk that came late has written what goes here, or finds the
-// session ended.
-func (m *Manager) dropParts(doc sessionDoc, sid string) {
+// dropParts removes what an ended session still has staged, and answers whether
+// all of it was free to go. It takes each file's lock, so that a chunk that comes
+// after it finds the session ended. One that is still coming is not waited for,
+// since it takes as long as its sender likes: what it writes goes with a later pass.
+func (m *Manager) dropParts(doc sessionDoc, sid string) (all bool) {
+	all = true
 	for _, fd := range doc.Files {
-		unlock := m.locks.lock(sid + "/" + fd.ID)
+		unlock := m.locks.take(sid+"/"+fd.ID, false)
+		if unlock == nil {
+			all = false
+			continue
+		}
 		_ = os.Remove(doc.path(fd.ID + PartSuffix))
 		_ = os.Remove(doc.path(fd.ID + ".meta"))
 		unlock()
 	}
 	m.locks.forgetPrefix(sid + "/")
+	return all
 }
 
 // receivedAgain answers for a session that has ended, from its finished list:

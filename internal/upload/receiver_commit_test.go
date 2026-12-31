@@ -323,8 +323,8 @@ func (b *receivingBridge) slowChunk(t *testing.T, s *Session, f upFile) (finish 
 
 // TestASlowChunkHoldsUpNobodyElsesCommit: with a limit on the library commits take
 // turns, and a chunk takes as long as its bytes keep coming. A commit waits for one of
-// its own session before it has the turn, for none that begins beside it, and clears up
-// behind one with the turn given back. So somebody else's commit gets through.
+// its own session before it has the turn, and for none that begins beside it, not as it
+// clears up either. So somebody else's commit gets through.
 func TestASlowChunkHoldsUpNobodyElsesCommit(t *testing.T) {
 	was, mine := upFile{"Had/01.flac", pattern(1, 200)}, upFile{"Had/01.flac", pattern(2, 300)}
 	f, g := upFile{"New/01.flac", pattern(3, 300)}, upFile{"New/02.flac", pattern(4, 300)}
@@ -387,10 +387,9 @@ func TestASlowChunkHoldsUpNobodyElsesCommit(t *testing.T) {
 		comesFirst(t, "the second file's receipt", held, c.ended)
 		finish := b.slowChunk(t, s, mine)
 		free()
-		waitForWaiter(t, b.locks, s.ID+"/"+fileID(t, s, mine.path))
+		answered(t, b, c, "exists "+mine.path+": a file is there already", stored(g))
 		anothers(t, b)
 		finish()
-		answered(t, b, c, "exists "+mine.path+": a file is there already", stored(g))
 	})
 }
 
