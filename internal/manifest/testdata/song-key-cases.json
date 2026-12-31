@@ -1,0 +1,15 @@
+[
+  {"name": "as it is", "path": "miles/so what.flac", "key": "miles/so what.flac"},
+  {"name": "plain capitals", "path": "Miles/So WHAT.FLAC", "key": "miles/so what.flac"},
+  {"name": "a leading slash", "path": "/Miles/So What.flac", "key": "miles/so what.flac"},
+  {"name": "only the first of two slashes goes", "path": "//Miles.flac", "key": "/miles.flac"},
+  {"name": "letters outside ASCII", "path": "BJ\u00d6RK/\u0416\u0423\u041a", "key": "bj\u00f6rk/\u0436\u0443\u043a"},
+  {"name": "an accent in its letter", "path": "\u00c9t", "key": "\u00e9t"},
+  {"name": "an accent after its letter", "path": "E\u0301t", "key": "\u00e9t"},
+  {"name": "a capital I with a dot", "path": "\u0130z", "key": "i\u0307z"},
+  {"name": "a capital sigma at a folder's end", "path": "\u0391\u03a3/x", "key": "\u03b1\u03c3/x"},
+  {"name": "a capital sigma at the path's end too", "path": "\u039f\u0394\u039f\u03a3/\u03a6\u03a9\u03a3", "key": "\u03bf\u03b4\u03bf\u03c3/\u03c6\u03c9\u03c3"},
+  {"name": "a capital sigma before the extension", "path": "\u039f\u0394\u039f\u03a3/\u03a6\u03a9\u03a3.flac", "key": "\u03bf\u03b4\u03bf\u03c3/\u03c6\u03c9\u03c3.flac"},
+  {"name": "a small final sigma, which is a letter of its own", "path": "\u03b1\u03c2/x", "key": "\u03b1\u03c2/x"},
+  {"name": "a capital sharp s", "path": "\u1e9e", "key": "\u00df"}
+]

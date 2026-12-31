@@ -151,7 +151,8 @@ func capFavoriteRows[T any, K comparable](existing, incoming, merged []T, cap in
 
 // ReadFavorites returns the document from one read-only transaction. It
 // does not take s.mu and it does not collect tombstones: a GET must not
-// queue behind a writer, and collection runs in SaveFavorites.
+// queue behind a writer, and collection runs in SaveFavorites and
+// SetFavorite.
 func (s *Store) ReadFavorites(ctx context.Context) (FavoritesDocument, error) {
 	doc, _, err := s.ReadFavoritesIfUnchanged(ctx, nil)
 	return doc, err
@@ -237,7 +238,7 @@ func (s *Store) SaveFavorites(ctx context.Context, deviceToken string, save Favo
 }
 
 // ListFavoriteTombstones returns stored removals, including ones past the
-// retention until the next SaveFavorites collects them.
+// retention until the next SaveFavorites or SetFavorite collects them.
 func (s *Store) ListFavoriteTombstones(ctx context.Context) ([]FavoriteTombstone, []FavoriteAlbumTombstone, error) {
 	tracks, err := readTrackTombstones(ctx, s.db)
 	if err != nil {
@@ -446,7 +447,8 @@ func readAlbumTombstones(ctx context.Context, db sqlQueryer) ([]FavoriteAlbumTom
 // collectFavoriteTombstonesLocked deletes tombstones at least
 // favoriteTombstoneRetention old, unless any device has a legacy PUT
 // after the cutoff. The caller holds s.mu. The delete commits on its own,
-// before a compare-and-swap that may still fail.
+// before a compare-and-swap that may still fail or a favorite that may be
+// refused.
 func (s *Store) collectFavoriteTombstonesLocked(ctx context.Context) error {
 	cutoff := s.now().Add(-favoriteTombstoneRetention).UnixNano()
 	tx, err := s.db.BeginTx(ctx, nil)

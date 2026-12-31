@@ -146,10 +146,16 @@ func (d FavoritesDocument) Hearts() ([]FavoriteTrackRow, []FavoriteAlbumRow) {
 }
 
 // SetFavorite makes one song or album a favorite, or stops it being one, in
-// one read and one write, and reports whether that changed the document. What
-// is so already is not written again. It is a revisioned save, never a legacy
-// one, which would hold back the clean-up of removal marks for months, and it
-// starts from what is stored, so no other entry of the document changes.
+// one read and one write under s.mu, and reports whether that changed the
+// document. What is so already is not written again. It is a revisioned save,
+// never a legacy one, which would hold back the clean-up of removal marks for
+// months, and it starts from what is stored, so no other entry of the document
+// changes.
+//
+// Before that read it cleans up the removal marks that are past their time, as
+// a phone's save does: they count toward what a phone can send, and no phone
+// may save for months. The clean-up commits by itself, with a revision and a
+// notice of its own, also where the favorite is then refused or was so already.
 func (s *Store) SetFavorite(ctx context.Context, deviceToken string, c FavoriteChange) (bool, error) {
 	if deviceToken == "" {
 		return false, errors.New("manifest: SetFavorite requires a device token")
@@ -160,6 +166,9 @@ func (s *Store) SetFavorite(ctx context.Context, deviceToken string, c FavoriteC
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if err := s.collectFavoriteTombstonesLocked(ctx); err != nil {
+		return false, err
+	}
 	doc, err := readFavoritesDocument(ctx, s.db)
 	if err != nil {
 		return false, err

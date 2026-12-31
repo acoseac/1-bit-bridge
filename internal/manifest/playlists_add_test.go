@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -542,23 +544,20 @@ func TestANewPlaylistNeedsANameAndAnIDOfItsOwn(t *testing.T) {
 	}
 }
 
-// TestSongKeyIsWhatAPhoneKnowsASongBy, each key written by hand.
+// TestSongKeyIsWhatAPhoneKnowsASongBy, by the table that the web player's own
+// key is held to as well, its keys written by hand.
 func TestSongKeyIsWhatAPhoneKnowsASongBy(t *testing.T) {
-	r := func(runes ...rune) string { return string(runes) }
-	for _, tc := range []struct{ name, path, want string }{
-		{"as it is", "miles/so what.flac", "miles/so what.flac"},
-		{"capitals", "Miles/So WHAT.FLAC", "miles/so what.flac"},
-		{"a leading slash", "/Miles/So What.flac", "miles/so what.flac"},
-		{"one slash alone", "//Miles.flac", "/miles.flac"},
-		{"letters outside ASCII", r('B', 'J', 0xd6, 'R', 'K', '/', 0x416, 0x423, 0x41a), r('b', 'j', 0xf6, 'r', 'k', '/', 0x436, 0x443, 0x43a)},
-		{"an accent after its letter", r('E', 0x301, 't'), r(0xe9, 't')},
-		{"an accent in its letter", r(0xc9, 't'), r(0xe9, 't')},
-		{"a capital I with a dot", r(0x130, 'z'), r('i', 0x307, 'z')},
-		{"a sigma at a word's end", r(0x391, 0x3a3, '/', 'x'), r(0x3b1, 0x3c3, '/', 'x')},
-		{"a capital sharp s", r(0x1e9e), r(0xdf)},
-	} {
-		if got := SongKey(tc.path); got != tc.want {
-			t.Errorf("%s: %+q is known as %+q, want %+q", tc.name, tc.path, got, tc.want)
+	raw, err := os.ReadFile(filepath.Join("testdata", "song-key-cases.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct{ Name, Path, Key string }
+	if err := json.Unmarshal(raw, &cases); err != nil || len(cases) < 13 {
+		t.Fatalf("the table of song keys has %d rows (%v), want 13 at least", len(cases), err)
+	}
+	for _, tc := range cases {
+		if got := SongKey(tc.Path); got != tc.Key || tc.Key == "" {
+			t.Errorf("%s: %+q is known as %+q, want %+q", tc.Name, tc.Path, got, tc.Key)
 		}
 	}
 }

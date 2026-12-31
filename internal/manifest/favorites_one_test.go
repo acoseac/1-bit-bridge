@@ -476,6 +476,103 @@ func phonesFavoritesBytes(t *testing.T, d FavoritesDocument) int {
 	return phonesBytes(t, body)
 }
 
+// favoriteAlbums is n albums that are favorites, the first "Album 00000".
+func favoriteAlbums(n int) (rows []FavoriteAlbumRow) {
+	for i := range n {
+		rows = append(rows, FavoriteAlbumRow{Album: fmt.Sprintf("Album %05d", i), FavoritedAt: 1})
+	}
+	return rows
+}
+
+// TestAHeartCleansUpTheOldRemovalMarks: they count toward what a phone can
+// send, and no phone may save for months. The clean-up is the one before a
+// phone's save, with a revision and one note of its own, also where the heart
+// is then refused or was so already.
+func TestAHeartCleansUpTheOldRemovalMarks(t *testing.T) {
+	const marked = 1_000
+	song := []FavoriteTombstone{{Path: "gone.flac", RemovedAt: marked, Revision: 2}}
+	albums := []FavoriteAlbumTombstone{{Album: "Gone", RemovedAt: marked, Revision: 2}, {Album: "Gone too", RemovedAt: marked, Revision: 2}}
+	one, other := favoriteAlbums(1)[0], FavoriteAlbumRow{Album: "New"}
+	for _, tc := range []struct {
+		name      string
+		stored    FavoritesDocument
+		change    FavoriteChange
+		err       error
+		albums    int // favorites after it
+		published []int64
+	}{
+		{"with them the favorites are full, and the heart is given",
+			FavoritesDocument{Albums: favoriteAlbums(MaxFavoriteAlbums - 2), AlbumTombstones: albums},
+			FavoriteChange{Album: &other, Favorite: true}, nil, MaxFavoriteAlbums - 1, []int64{8, 9}},
+		{"without them they are full, and the heart is refused",
+			FavoritesDocument{Albums: favoriteAlbums(MaxFavoriteAlbums), Tombstones: song},
+			FavoriteChange{Album: &other, Favorite: true}, ErrFavoritesFull, MaxFavoriteAlbums, []int64{8}},
+		{"the heart was given before",
+			FavoritesDocument{Albums: favoriteAlbums(1), Tombstones: song, AlbumTombstones: albums},
+			FavoriteChange{Album: &one, Favorite: true}, nil, 1, []int64{8}},
+		{"the heart to take away was never there",
+			FavoritesDocument{Albums: favoriteAlbums(1), Tombstones: song},
+			FavoriteChange{Album: &other}, nil, 1, []int64{8}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _, notes := openNotifyingStore(t)
+			seedFavorites(t, s, tc.stored)
+			notes.fav = nil
+			setClock(s, marked+int64(favoriteTombstoneRetention))
+			changed, err := s.SetFavorite(context.Background(), ConsoleDeviceToken, tc.change)
+			if wrote := len(tc.published) == 2; !errors.Is(err, tc.err) || changed != wrote {
+				t.Errorf("the heart answered %v, %v, want %v, %v", changed, err, wrote, tc.err)
+			}
+			doc := favoritesOf(t, s)
+			if n := len(doc.Tombstones) + len(doc.AlbumTombstones); n != 0 {
+				t.Errorf("%d removal marks are past their time and stand", n)
+			}
+			if len(doc.Albums) != tc.albums || doc.Revision != tc.published[len(tc.published)-1] {
+				t.Errorf("%d albums at revision %d, want %d at %d", len(doc.Albums), doc.Revision, tc.albums, tc.published[len(tc.published)-1])
+			}
+			if !slices.Equal(notes.fav, tc.published) {
+				t.Errorf("published revisions %v, want %v", notes.fav, tc.published)
+			}
+		})
+	}
+}
+
+// TestAHeartLeavesTheMarksAPhoneMayStillNeed, which count as before: those not
+// 90 days old, and every one while a phone that can only add still saves.
+func TestAHeartLeavesTheMarksAPhoneMayStillNeed(t *testing.T) {
+	const marked, day = int64(1_000), int64(24 * time.Hour)
+	for _, tc := range []struct {
+		name            string
+		legacySave, now int64
+	}{
+		{"89 days old", 0, marked + 89*day},
+		{"91 days old beside such a phone", marked + 2*day, marked + 91*day},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _, notes := openNotifyingStore(t)
+			ctx := context.Background()
+			seedFavorites(t, s, FavoritesDocument{
+				Albums:          favoriteAlbums(MaxFavoriteAlbums - 1),
+				AlbumTombstones: []FavoriteAlbumTombstone{{Album: "Gone", RemovedAt: marked, Revision: 2}},
+			})
+			if tc.legacySave != 0 {
+				setClock(s, tc.legacySave)
+				if _, err := s.SaveFavorites(ctx, "0a1b2c", FavoritesSave{Legacy: true}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			notes.fav = nil
+			setClock(s, tc.now)
+			if changed, err := s.SetFavorite(ctx, ConsoleDeviceToken, FavoriteChange{Album: &FavoriteAlbumRow{Album: "New"}, Favorite: true}); !errors.Is(err, ErrFavoritesFull) || changed {
+				t.Errorf("a heart with no room beside the mark answered %v, %v, want ErrFavoritesFull", changed, err)
+			}
+			if doc := favoritesOf(t, s); len(doc.AlbumTombstones) != 1 || doc.Revision != 7 || len(notes.fav) != 0 {
+				t.Errorf("the marks are %+v at revision %d, published %v", doc.AlbumTombstones, doc.Revision, notes.fav)
+			}
+		})
+	}
+}
+
 // TestTheFavoritesStayWhatAPhoneCanSendBack: at each cap, which counts what is
 // live and what is marked as removed together, a new favorite is refused with
 // nothing written, and one can still be taken away.
@@ -488,12 +585,8 @@ func TestTheFavoritesStayWhatAPhoneCanSendBack(t *testing.T) {
 		}
 		return rows
 	}
-	albums := func(n int) (rows []FavoriteAlbumRow) {
-		for i := range n {
-			rows = append(rows, FavoriteAlbumRow{Album: fmt.Sprintf("Album %05d", i), FavoritedAt: 1})
-		}
-		return rows
-	}
+	// Removed yesterday: a mark past its time would be cleaned up first.
+	yesterday := time.Now().Add(-24 * time.Hour).UnixNano()
 	set := func(t *testing.T, s *Store, c FavoriteChange, want error) {
 		t.Helper()
 		before := favoritesOf(t, s).Revision
@@ -513,12 +606,12 @@ func TestTheFavoritesStayWhatAPhoneCanSendBack(t *testing.T) {
 	}{
 		{"songs", FavoritesDocument{
 			Tracks:     songs(MaxFavoriteTracks - 3),
-			Tombstones: []FavoriteTombstone{{Path: "gone.flac", RemovedAt: 1, Revision: 1}, {Path: "NEW.flac", RemovedAt: 1, Revision: 1}, {Path: "New.flac", RemovedAt: 1, Revision: 1}},
+			Tombstones: []FavoriteTombstone{{Path: "gone.flac", RemovedAt: yesterday, Revision: 1}, {Path: "NEW.flac", RemovedAt: yesterday, Revision: 1}, {Path: "New.flac", RemovedAt: yesterday, Revision: 1}},
 		}, FavoriteChange{Track: &newSong, Favorite: true}, FavoriteChange{Track: &FavoriteTrackRow{Path: "x.flac"}, Favorite: true},
 			FavoriteChange{Track: &FavoriteTrackRow{Path: "a/00000.flac"}}},
 		{"albums", FavoritesDocument{
-			Albums:          albums(MaxFavoriteAlbums - 3),
-			AlbumTombstones: []FavoriteAlbumTombstone{{Album: "Gone", RemovedAt: 1, Revision: 1}, {Album: "NEW", RemovedAt: 1, Revision: 1}, {Album: "new", RemovedAt: 1, Revision: 1}},
+			Albums:          favoriteAlbums(MaxFavoriteAlbums - 3),
+			AlbumTombstones: []FavoriteAlbumTombstone{{Album: "Gone", RemovedAt: yesterday, Revision: 1}, {Album: "NEW", RemovedAt: yesterday, Revision: 1}, {Album: "new", RemovedAt: yesterday, Revision: 1}},
 		}, FavoriteChange{Album: &newAlbum, Favorite: true}, FavoriteChange{Album: &FavoriteAlbumRow{Album: "X"}, Favorite: true},
 			FavoriteChange{Album: &FavoriteAlbumRow{Album: "Album 00000"}}},
 	} {

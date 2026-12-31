@@ -35,16 +35,17 @@ func TestUnicodeLowerScalar(t *testing.T) {
 		// same fold by default with no locale.
 		{"german sharp-s", "Straße", "straße"},
 		// Greek capital sigma in word-final position folds to U+03C2
-		// (final sigma) per Foundation, but cases.Lower defaults to
-		// U+03C3 (small sigma). Document the divergence: paths
-		// containing this codepoint won't case-fold-equal between
+		// (final sigma) in cases.Lower, but to U+03C3 (small sigma), as
+		// in every place, per Foundation. Document the divergence: paths
+		// containing this codepoint there won't case-fold-equal between
 		// iOS and bridge. Acceptable: real music libraries with
 		// Greek paths are vanishingly rare AND the manifest's
 		// case-preserved exact-match path catches the common case
 		// where iOS sends the same case the scanner recorded.
 		// This test pins what cases.Lower actually returns so a
 		// future divergence is visible.
-		{"greek capital sigma (word-final divergence noted)", "ΣΟΦΙΑ", "σοφια"},
+		{"greek capital sigma", "ΣΟΦΙΑ", "σοφια"},
+		{"greek capital sigma (word-final divergence noted)", "ΟΔΟΣ/x.flac", "οδος/x.flac"},
 		// NULL passthrough, matching SQLite LOWER's behaviour.
 		{"nil input", nil, nil},
 		// Empty string round-trips intact.
