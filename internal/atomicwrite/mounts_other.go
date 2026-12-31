@@ -5,7 +5,7 @@ package atomicwrite
 // mountIDsExpected is true here though the platform gives the strict writer
 // no mount identity it reads: these systems have a directory barrier, and
 // the writer refuses (ErrMountsUnknown) rather than take two mounts for one.
-// The player, its one caller, runs on Linux alone.
+// No release of the bridge is built for them.
 const mountIDsExpected = true
 
 // platformInspect takes every root: the strict writer refuses on this

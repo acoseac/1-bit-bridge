@@ -19,6 +19,7 @@ import (
 // A meta written before that field existed falls back to the meta file's
 // mtime, then to CreatedAt. The session also expires once CreatedAt is older
 // than sessionMaxAge, or older than SessionTTL when that window is longer.
+// A receiver's session that has ended expires endedLife after its end alone.
 // An orphan whose manifest does not parse falls back to the directory's own
 // mtime against the idle window. Age is never taken from a staged payload's
 // stat: see removeExpiredTrash for the same rule stated where it bites hardest.
@@ -44,7 +45,7 @@ func (m *Manager) Sweep() (removed int, err error) {
 			// that began since the entries were read has none among them. Or it
 			// is the mark of an upload.
 			doc := sessionDoc{Root: root, dir: filepath.Join(base, e.Name())}
-			if !p.inside && (!e.IsDir() || len(e.Name()) != idLen || strings.Trim(e.Name(), "0123456789abcdef") != "") ||
+			if !p.inside && (!e.IsDir() || !isID(e.Name())) ||
 				!e.IsDir() && (m.commits.size() > 0 || m.markLives(doc.dir, e, now)) {
 				continue
 			}
@@ -114,6 +115,9 @@ func (m *Manager) sessionExpired(doc sessionDoc, e os.DirEntry, now time.Time) b
 			return false
 		}
 		return info.ModTime().Before(idle)
+	}
+	if list := (endedList{}); doc.Owner != "" && readJSONFile(doc.path(endedName), &list) == nil {
+		return now.Sub(list.EndedAt) > endedLife
 	}
 	bound := sessionMaxAge
 	if m.cfg.SessionTTL > bound {

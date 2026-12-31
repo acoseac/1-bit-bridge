@@ -23,15 +23,16 @@ const (
 )
 
 // withTokenID returns a child context carrying tokenID. authed() calls
-// this on every successful validation so downstream middleware (today
-// just rateLimitManifest) can read the identifier without re-running
-// the bearer extraction.
+// this on every successful validation, and uploadAuthed() with the id of
+// an upload token, so what runs after them (the rate limits, the owner of
+// an upload session) can read the identifier without re-running the
+// bearer extraction.
 func withTokenID(ctx context.Context, tokenID string) context.Context {
 	return context.WithValue(ctx, ctxKeyTokenID, tokenID)
 }
 
-// tokenIDFromContext returns the validated token ID, or "" if no
-// authed() middleware ran on the request (test harnesses, or a future
+// tokenIDFromContext returns the validated token ID, or "" if neither
+// authed() nor uploadAuthed() ran on the request (test harnesses, or a
 // public route that doesn't authenticate). The rate limiter falls open
 // on empty IDs — see rateLimitManifest's docblock for the rationale.
 func tokenIDFromContext(ctx context.Context) string {

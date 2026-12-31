@@ -2,6 +2,7 @@ package upload
 
 import (
 	"cmp"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -91,7 +92,7 @@ func (m *Manager) logStaging() {
 // wait for, that can take minutes. It answers what lets the session go. A second
 // commit waits where each file takes an instant too: beside the first it would
 // lose the session's records as that one ends, and report files that landed as
-// failed.
+// failed. A receiver's (Receiver.Commit) is refused in place of waiting.
 func (m *Manager) hold(sid string, wait bool) func() { return m.commits.take(sid, wait) }
 
 // copyFile is the file a commit copies into. A test wraps it to fail or to
@@ -143,7 +144,7 @@ func (m *Manager) startOver(doc sessionDoc, fd fileDoc, st fileState, dest strin
 // written, are what the session recorded, and which the disk took. Other bytes
 // are errPartChanged. A file of that name that was there before is refused and
 // stays; a copy that failed is removed. It asks for the library first.
-func (m *Manager) copyIn(doc sessionDoc, part, to, dest string, want fileState) error {
+func (m *Manager) copyIn(ctx context.Context, doc sessionDoc, part, to, dest string, want fileState) error {
 	if err := m.stillThere(doc, to, dest); err != nil {
 		return err
 	}
@@ -158,7 +159,7 @@ func (m *Manager) copyIn(doc sessionDoc, part, to, dest string, want fileState) 
 	}
 	h := sha256.New()
 	// One byte past the length tells a file that grew without reading it all.
-	n, err := io.CopyBuffer(io.MultiWriter(dst, h), io.LimitReader(src, want.Offset+1), make([]byte, 1<<20))
+	n, err := io.CopyBuffer(io.MultiWriter(dst, h), io.LimitReader(readerUntil{ctx, src}, want.Offset+1), make([]byte, 1<<20))
 	if err == nil && (n != want.Offset || hex.EncodeToString(h.Sum(nil)) != want.SHA256) {
 		err = errPartChanged
 	} else if err == nil {
@@ -176,7 +177,7 @@ func (m *Manager) copyIn(doc sessionDoc, part, to, dest string, want fileState) 
 // no rename crosses that, which Windows says in plain words of its own.
 func pathless(err error) string {
 	if errors.Is(err, syscall.EXDEV) {
-		return "the destination is on another disk than its library folder"
+		return reasonOtherDisk
 	}
 	if link := (*os.LinkError)(nil); errors.As(err, &link) {
 		return link.Op + ": " + link.Err.Error()

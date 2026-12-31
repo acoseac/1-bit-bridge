@@ -40,6 +40,7 @@ mDNS is a LAN convenience only — once paired, the client stores a durable endp
   - **`POST /v1/pairing/redeem`** — no auth. The body's one-time `code`, from a pairing link, IS the credential (see that endpoint and "Pairing URL scheme").
   - **`GET /v1/pairing/{requestId}` and `DELETE /v1/pairing/{requestId}`** — `Authorization: Bearer <pollSecret>` where `<pollSecret>` is the request-creator's textual encoded form (see "pollSecret wire encoding" below). Server applies `SHA-256` to the bytes of the bearer string and constant-time-compares against the stored hash.
 - Tokens are minted by `bridge pair` (or by approving an admin-approval pairing request) and stored server-side as a salted hash.
+- An **upload token** is a sign-in of another kind: a bridge makes it for another bridge that sends it music. It opens the routes under "Music from another bridge" (`cloudCopyReceiverV1`) and nothing else: every other route that asks for a token answers it `401`, and those routes answer a paired device's token `401`.
 - An unauthenticated request is answered with `401 Unauthorized` and a JSON body:
   ```json
   { "error": "unauthorized" }
@@ -2598,6 +2599,96 @@ Server-side library search over the FTS5 index the bridge already maintains. A c
 
 **Feature flag:** `search` in `/v1/health.features`, gated on the same runtime probe as the endpoint, so a bridge that advertises it can serve it.
 
+### Music from another bridge (additive; `cloudCopyReceiverV1`)
+
+A bridge can take music that another bridge sends it, so that a library can be copied from one to the other with no browser between them. These are the routes of the bridge that receives. The app calls none of them.
+
+**Feature flag:** `cloudCopyReceiverV1` in `/v1/health.features`, present exactly while the bridge takes such music: its operator has turned `upload.receiver` on, which is off by default and read as the bridge starts, and it is no demo bridge. Without it every route below answers `404` `not_found`, once the token was checked.
+
+- **Who may call.** An upload token alone (see Authentication).
+- **Whose session.** An upload session belongs to the token it was made with. To every other token it is `404` `not_found`, whatever is asked of it. What a check says of a file is the same for every upload token.
+- **What never happens.** Nothing that is in the library already is replaced, renamed or removed.
+- **Paths** are relative to the bridge's first library folder, with `/` between the names, and in Unicode's composed form (NFC): 1,024 bytes at most, in 16 names of 200 bytes at most. A bridge takes audio files and what lies beside them, such as covers, booklets and lyrics.
+- **Bodies.** A check and a create take one JSON object with one member, `files`. Any other member (`root` or `overwrite`, say) is `400` `bad_request`, and so is a body on a route that takes none.
+- **Time.** A commit has no time limit, and a chunk none while its bytes keep coming. Every other route answers within 15 minutes; where the operator has set a limit for the library, the bridge counts the library before it says how much it can take.
+
+What the bridge says of a file is one of these states. A sender reads a state it does not know as "not copied".
+
+| State      | Said by       | What it means |
+|------------|---------------|---------------|
+| `stored`   | check, commit | The bridge received these bytes or read them itself, and `sha256` is their digest. The file was written through to its disk, and so was every folder from its own up to the library's. Where the system has no way to do that for a folder (Windows), the file alone was. |
+| `received` | check, commit | As `stored`, but a folder could not be written through yet, or the bridge could not write down that it was; `reason` says which. The bridge tries again as it starts, every ten minutes, and whenever the file is asked about. |
+| `present`  | check         | A file of that size is there, and the bridge has no record of receiving it as it is now, or could not write it through to its disk. It says nothing of the file's bytes. |
+| `absent`   | check         | Nothing is there. |
+| `conflict` | check         | Something else is there: a file of another size, a folder or a link, or a file or a link where one of the path's folders would be. `reason` says what. |
+| `refused`  | check         | The bridge would not take the file, for its name, its size or its place: a name longer than the library's storage takes, say, or a folder that is on another disk than the library's, where the bridge can tell; where it cannot, the commit answers `failed`. `reason` says why. |
+| `exists`   | commit        | Something is there, and stays as it is: what was there before, what another program put there meanwhile, or the file itself where the disk did not take it in its place. `reason` says which. Nothing is said of its bytes. |
+| `failed`   | commit        | The bridge cannot say that it has the file. `reason` says why. While its session lasts, the next commit tries the file again, which may have to be sent again first. |
+
+**`stored` is the one state that says a file is copied, and it says so of the bytes whose `sha256` it names**, in a check as in a commit's answer; `received` speaks of those bytes too. A file that was changed at the sending bridge can have kept its size, so a sender takes its own file for copied only where `sha256` is the digest of that file as it is now.
+
+`stored` is about the moment it was said. The bridge knows a file by its size and its modification time, so it does not see a program that changes a file and puts both back.
+
+**`GET /v1/uploads/capacity`** says how much the bridge can take now:
+
+```json
+{ "availableBytes": 412316860416, "maxFileBytes": 8589934592, "maxSessionFiles": 2000, "chunkBytes": 4194304 }
+```
+
+`availableBytes` is the most a session could declare now, with what the bridge keeps free and what it needs to prepare the files taken off, and never below 0. It is left out where the bridge cannot tell, which means neither 0 nor enough. `maxFileBytes` is the largest file it takes, `maxSessionFiles` the most files of one session, and `chunkBytes` how much to send at a time.
+
+**`POST /v1/uploads/check`** asks what is there at each path, 1 to 1,000 of them in a body of at most 8 MiB:
+
+```json
+{ "files": [ { "path": "Artist/Album/01 Song.flac", "size": 31457280 },
+             { "path": "Artist/Album/cover.jpg", "size": 204800 } ] }
+```
+
+The answer has one entry for each file, in the same order. `sha256` comes with `stored` and `received` alone:
+
+```json
+{ "files": [ { "path": "Artist/Album/01 Song.flac", "state": "stored",
+               "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08" },
+             { "path": "Artist/Album/cover.jpg", "state": "absent" } ] }
+```
+
+It answers about the paths it was asked about, and names no other place where the same song lies. A name the bridge would not take does not fail the others. A library that is not there, or cannot be read, is an error for the whole request, never `absent`. A single folder that the bridge may not read is enough for that, where a path leads into it (`503` `library_unreadable`). The answer does not say which folder it is, so a sender asks again in smaller parts.
+
+**`POST /v1/uploads/sessions`** makes a session for the files to send, and answers `201`. The body is as a check's, of at most `maxSessionFiles` files. A file may also carry `digest`, the SHA-256 of the whole file in hex, which the bridge compares once it has the last byte; and `modified` (milliseconds since 1970) and `fingerprint` (128 hex digits), which it keeps and gives back for the sender's own use.
+
+```json
+{ "id": "f0c1…", "createdAt": "2026-12-30T10:15:00Z", "chunkBytes": 4194304,
+  "files": [ { "id": "8c2e…", "path": "Artist/Album/01 Song.flac", "size": 31457280, "offset": 0, "complete": false } ],
+  "rejected": [ { "path": "Artist/Album/notes.exe", "reason": "\".exe\" is not an accepted file type" } ] }
+```
+
+A file the bridge does not take, one a check answers with `refused` among them, is in `rejected` with the reason, which no later answer repeats, and the others are taken; where it takes none, the answer is `400` `invalid_request`. A folder that the bridge may not read refuses the whole create, as it does a check; a commit fails the files in it alone. A session needs room for all of its files (`507` `insufficient_storage`). It is refused with `409` `no_replace_unsupported` where the library's storage has no way to add a file without the risk of replacing one, so that nobody sends for hours first, and with `409` `storage_not_durable` where the library's storage, or the one the files are prepared on, does not say that it keeps what is written to it. A session that took no chunk for a day is removed with what it holds, and so is one that was made seven days ago; the operator can set another time than the day, and one longer than seven days holds for both.
+
+**`GET /v1/uploads/sessions`** lists the sessions of the token, as an array of the shape above. One that has ended is not among them.
+
+**`GET /v1/uploads/sessions/{sid}`** answers one session. A file's `offset` is how much of it the bridge has on its disk, and where the next chunk begins. A complete file carries `sha256`, the digest of what was received.
+
+**`PUT /v1/uploads/sessions/{sid}/files/{fid}?offset=<N>`** sends the bytes of a file from `offset` on, as they are, with `Content-Digest: sha-256=:<base64>:` (RFC 9530) of this chunk, which is required.
+
+```json
+{ "offset": 8388608, "size": 31457280, "complete": false }
+```
+
+The answer's `offset` is where the next chunk begins; a complete file carries `sha256`. A chunk at another offset than the bridge's is `409` `offset_mismatch`, whose `offset` is the bridge's, and one whose bytes are not those of its digest is `400` `digest_mismatch`. So is the chunk that completes a file where the whole file is not the one its `digest` names. That chunk is refused as often as it is sent: the file takes a new session, and the others of this one can be committed all the same. A chunk with more bytes than its file has left is `413` `too_large` where a `Content-Length` says so, and `digest_mismatch` where there is none. One that the bridge's disk does not take is `507` `insufficient_storage` where the disk is full, and `500` `internal` where it fails. Each of them leaves the file as it was. A body that breaks off is `400` `body_incomplete`, and one that brings nothing for 30 seconds can be. After that, or after an answer that did not come, the session says where to go on.
+
+**`POST /v1/uploads/sessions/{sid}/commit`** brings the session's files into the library. It takes no body. It answers `200` with every file of the session, in the session's order, also where some failed:
+
+```json
+{ "files": [ { "path": "Artist/Album/01 Song.flac", "state": "stored",
+               "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", "size": 31457280 } ] }
+```
+
+A commit may copy and read for many minutes. It goes on when its sender goes away, and a second one meanwhile is `409` `commit_in_flight`. The session ends with the commit in which no file failed. From then on it is in no list, and every request for it but its commit is `404` `not_found`. For seven days that commit answers its files again, each with its state as it is then: one that is gone from the library since is `failed`, and one that another file has taken the place of is `exists`. After that it is `404` `not_found` as well. An error for the whole commit, such as no room under the operator's limit for the library, or a library that is not there, ends nothing: the session is still there to be committed again.
+
+**`DELETE /v1/uploads/sessions/{sid}`** gives a session up, with what the bridge holds of its files, and answers `204`. What a commit has brought into the library stays there. While the session commits it is `409` `commit_in_flight`.
+
+**In what order.** A sender checks its files, makes a session for those that are `absent`, sends each one from its `offset` to its end, and commits. An empty file needs no chunk, and is not `complete` before the commit. Where the commit answers `failed` for a file, the sender reads the session, sends what is not `complete` from its `offset`, since the bridge can have lost what it held of the file, and commits again. Where a file that is `complete` is answered `failed` again, sending it once more changes nothing: the sender stops with that file, shows its `reason`, and gives the session up with `DELETE` once the others have their answers. A file with any other answer is not sent again, whatever the session says of it. A session that is `404` can have ended with an answer that never came, so its commit is asked again; a file that the commit of an ended session answers with `failed` takes a new session. And a file that is `present` can be the sender's own, which only sending it tells: once the session has the whole file, the commit compares the two, and answers `stored` where their bytes are the same and `exists` where they are not.
+
 ### Shared listening state v1 (reserved, not served)
 
 Shared listening state v1 links a home bridge with a hosted one, so that an owner can share favorites, playlists and listening history between them, category by category, and makes every device that writes a bridge's ordinary backups qualify as a sender first. **Nothing in this section is served yet**: no route below is registered (a `/v1` route answers net/http's plain-text `404`, an `/api/linked/` route the console's catch-all `404`), `/v1/health` advertises none of its keys in either view, and no answer carries anything it adds. The optional `historyEventId` of `GET /v1/history`'s events is the ordinary feed's own field (Playback history, above), not a part of this contract served early. `ProtocolVersion` stays `1`. Its names and shapes are declared in `internal/api/statewire`, which only tests import, and its goldens are in `internal/api/statewire/testdata`.
@@ -2768,7 +2859,7 @@ Errors are JSON, with the exceptions listed under the table:
 | Status | `error` code             | When                                              |
 |-------:|--------------------------|---------------------------------------------------|
 |    202 | `pending`                | Artwork / artist-image enrichment not yet cached, an artist-image portrait lookup the bridge will still make (both enrichment switches on), or a booklet the bridge knows but has not downloaded yet (`GET /v1/booklet/{mbid}`); carries `Retry-After` |
-|    400 | `bad_request`            | Malformed path, query parameter or request body, or a path that names no library root; `PUT /v1/outputs/{id}/dsd`: a body, or a mode, cap or DAC token, the route does not take; `POST /v1/media-url`: a body that is not one JSON object of at most 4 KiB holding a string `path`, an optional `variant` and nothing else |
+|    400 | `bad_request`            | Malformed path, query parameter or request body, or a path that names no library root; `PUT /v1/outputs/{id}/dsd`: a body, or a mode, cap or DAC token, the route does not take; `POST /v1/media-url`: a body that is not one JSON object of at most 4 KiB holding a string `path`, an optional `variant` and nothing else; under `/v1/uploads`: a body, an `offset` or a `Content-Digest` the route does not take |
 |    400 | `range_required`         | `/v1/read` called without a `Range` header        |
 |    400 | `query_too_short`        | `GET /v1/search` with `q` shorter than 2 runes    |
 |    400 | `device_token_required`  | `/v1/playlists`, `/v1/favorites` or `POST /v1/history/batch` without a valid `X-Device-Token` (lowercase hex, at most 128 characters) |
@@ -2776,7 +2867,10 @@ Errors are JSON, with the exceptions listed under the table:
 |    400 | `validate`               | `POST /v1/atlas-ingest` whose `release` or `artist` fails validation: an `mbid` that is not a UUID, or a field over its cap |
 |    400 | `invalid_path`           | `POST /v1/media-url`: `path` is malformed, names no library root, names a directory or something that is not a file, or the media signer does not take it as this library's music (`directMediaV1`); carries `X-Onebit-Error-Code` |
 |    400 | `invalid_variant`        | `POST /v1/media-url`: `variant` is neither null nor a rendition id (1 to 128 bytes of `[a-z0-9-]`), a value of another type included, or the media signer does not take it (`directMediaV1`); carries `X-Onebit-Error-Code` |
-|    401 | `unauthorized`           | Missing / invalid bearer token (or pollSecret)    |
+|    400 | `body_incomplete`        | Under `/v1/uploads`: the body broke off, or brought nothing for 30 seconds or more; after a chunk's the session says where to go on |
+|    400 | `invalid_request`        | `POST /v1/uploads/sessions`: the bridge takes none of the files the body names |
+|    400 | `digest_mismatch`        | `PUT /v1/uploads/sessions/{sid}/files/{fid}`: the chunk is not the one its `Content-Digest` names, or the file it completes is not the one its `digest` names; the file stays as it was |
+|    401 | `unauthorized`           | Missing / invalid bearer token (or pollSecret); a paired device's token under `/v1/uploads`, or an upload token anywhere else |
 |    403 | `forbidden`              | Valid token, insufficient scope (reserved; no route sends it) |
 |    403 | `demo_read_only`         | Demo bridge: the four upscale mutations (`POST /v1/upscale`, `POST /v1/upscale/batch`, `DELETE /v1/upscale/batches/{id}`, `DELETE /v1/upscale/variants`), `POST /v1/atlas-ingest`, `DELETE /v1/atlas-harvest/credential`, and `POST /v1/atlas-harvest/credential` while `atlas.harvestBaseUrl` is unset |
 |    403 | `harvest_base_url_not_allowed` | `POST /v1/atlas-harvest/credential` whose `atlasBaseUrl` is not the configured `atlas.harvestBaseUrl`, in any mode |
@@ -2785,7 +2879,7 @@ Errors are JSON, with the exceptions listed under the table:
 |    403 | `library_held`           | `/v1/read` or `/v1/download` of a track's original delivered directly, on a bridge whose operator turned direct delivery on, while its library is held or being deleted; on a bridge that serves a hosted library, either route for any track's bytes, a rendition's and a second root's file included (a track routed from an upstream server aside), while the library is held or being deleted, but `/v1/download` while it is held for a lapse alone (its reasons exactly `lapsed`), which is served; `POST /v1/media-url` of what either route would refuse so for playback, a lapse alone included, or where the media signer answers so with the library scope (`directMediaV1`); carries `X-Onebit-Error-Code` and `X-Onebit-Error-Scope: library`: the library's route is held, not one track |
 |    403 | `sender_qualification_required` | Shared listening state v1, once sender qualification ships: a bearer not yet qualified as a sender asks for anything but `GET /v1/health` and the sender's two routes, refused before the route runs (reserved; no route sends it) |
 |    403 | `backup_routing_stale`   | Shared listening state v1, once sender qualification ships: a protected write whose `X-Backup-Routing-Generation` is missing, malformed, repeated or not current, or a sender's choices made at a routing generation that is not current; nothing changes (reserved; no route sends it) |
-|    404 | `not_found`              | Path does not exist in any library root (`/v1/list`, `/v1/stat`, `/v1/read`, `/v1/download`, `POST /v1/media-url`, `/v1/waveform`, `/v1/spectrum`, `/v1/lyrics`, `POST /v1/upscale`); an artwork or artist-image key that no track references; no booklet, custom cover, cached Atlas metadata or playlist for the key; `/v1/booklet` or `/v1/renderers` with the feature off |
+|    404 | `not_found`              | Path does not exist in any library root (`/v1/list`, `/v1/stat`, `/v1/read`, `/v1/download`, `POST /v1/media-url`, `/v1/waveform`, `/v1/spectrum`, `/v1/lyrics`, `POST /v1/upscale`); an artwork or artist-image key that no track references; no booklet, custom cover, cached Atlas metadata or playlist for the key; `/v1/booklet` or `/v1/renderers` with the feature off; under `/v1/uploads`: the bridge takes no music from another bridge or has no library folder to put it in, or the token has no such session, or the session no such file |
 |    404 | `no_image`               | Artwork / artist-image enrichment complete; no image exists upstream (terminal; **Retry missing** reopens an artist's ended portrait lookups). Also while enrichment is switched off on the bridge (not terminal: `202` again once it is on; not cached for good), and for an artist image while Deezer is switched off, or while every kept portrait lookup's name is ended or has failed five times in a row (not terminal either: the bridge retries a name a wait may change, at most six hours apart) |
 |    404 | `variant_not_found`      | `/v1/download?variant=` (or `/v1/read`, or `POST /v1/media-url`'s `variant`) names no rendition of the track, or `DELETE /v1/upscale/variants` while upscaling is not active |
 |    404 | `waveform_not_found`     | `GET /v1/waveform`: no waveform cached for the track yet |
@@ -2815,6 +2909,12 @@ Errors are JSON, with the exceptions listed under the table:
 |    409 | `dop_confirmation_required` | `PUT /v1/outputs/{id}/dsd`: a `dop` choice without `confirmDoP` where a rate DoP is offered at needs the user's confirmation |
 |    409 | `first_use_unacknowledged` | `PUT /v1/outputs/{id}/dsd`: an earlier bridge's refusal of an explicit `native` or `dop` choice without `firstUseAcknowledged` whose transport's first use was not acknowledged at every rate, or which a listener rejected, on the DAC's firmware; this bridge's write refuses none (step 16) |
 |    409 | `state_unreadable`       | `PUT /v1/outputs/{id}/dsd`: the player's DSD state did not open, or cannot be written |
+|    409 | `root_not_mounted`       | Under `/v1/uploads`: the library's folder is not there, or reads as a volume that is not mounted |
+|    409 | `offset_mismatch`        | `PUT /v1/uploads/sessions/{sid}/files/{fid}`: the chunk begins at another offset than the bridge holds the file up to, which is the body's `offset` |
+|    409 | `commit_in_flight`       | A commit of an upload session, or its `DELETE`, while the bridge commits or removes it |
+|    409 | `staging_lost`           | `PUT /v1/uploads/sessions/{sid}/files/{fid}`: what the bridge held of the file is gone from its disk; send the file in a new session |
+|    409 | `no_replace_unsupported` | `POST /v1/uploads/sessions`: the library's storage has no way to add a file without the risk of replacing one |
+|    409 | `storage_not_durable`    | `POST /v1/uploads/sessions`: the library's storage, or the one the files are prepared on, does not say that it keeps what is written to it |
 |    409 | `operation_id_conflict`  | Shared listening state v1: other intent bytes under an `operationId` the bridge has bound; nothing changes (reserved; no route sends it) |
 |    410 | `pairing_code_invalid`   | Pairing-link code unknown, already redeemed or expired, or its token revoked or expired since |
 |    410 | `variant_stale`          | `?variant=`, or `POST /v1/media-url`'s `variant`: the source's mtime (beyond 2 s) or size changed since the rendition was made |
@@ -2826,6 +2926,7 @@ Errors are JSON, with the exceptions listed under the table:
 |    410 | `manifest_cursor_view`   | `GET /v1/manifest?cursor=`: the cursor was made for other formats than the request declares in `X-Bridge-Formats`; start again from the first page |
 |    410 | `lyrics_stale`           | `GET /v1/lyrics`: the lyrics source changed since extraction (a network-tier document never answers it) |
 |    410 | `state_reset`            | Shared listening state v1: a linked cursor, a batch or an operation made at a generation the link no longer has; an operation not seen before, or bound by a `409` `stale` with no receipt, whose category's generation is no longer the one it was bound at or carries; or work pending since a category generation that is gone, once reconciling it by its `operationId` shows it never committed; reread the membership (reserved; no route sends it) |
+|    413 | `too_large`              | Under `/v1/uploads`: more files than a check or a session takes, a body over 8 MiB, or a chunk whose `Content-Length` is more than its file has left |
 |    413 | `request_too_large`      | Shared listening state v1: an identified history batch past 200 events or 4 MiB; nothing is written (reserved; no route sends it) |
 |    429 | `rate_limited`           | Per-IP pairing rate-limit (a join request or a code redemption), or a per-token `/v1/manifest`, write or search rate-limit tripped; `POST /v1/media-url`: the media signer's per-library limit, with `Retry-After` of 1 to 3600 seconds |
 |    500 | `internal`               | Server-side failure                               |
@@ -2841,7 +2942,15 @@ Errors are JSON, with the exceptions listed under the table:
 |    503 | `stats_unavailable`      | `GET /v1/upscale/stats` or `GET /v1/analysis/stats` could not read its counts (a database fault, or its 2 s bound) |
 |    503 | `unavailable`            | `GET /v1/events` or `GET /v1/pairing/{id}/events` at its subscriber cap; carries `Retry-After: 5` |
 |    503 | `media_unavailable`      | `POST /v1/media-url`: direct delivery cannot be resolved now, and this bridge does not offer the track itself (the media signer gave no answer or cannot decide, and `/v1/read` would refuse this app the track too or the track's file changed meanwhile, else the answer is `bridge` with `signer_unavailable`; or what answered is not the signer, or gave an answer the bridge refuses; or the bridge's signer settings cannot run); may carry `Retry-After` of 1 to 60 seconds; carries `X-Onebit-Error-Code`; ask again later, and never fetch from the bridge for it |
+|    503 | `upload_tokens_unreadable` | Under `/v1/uploads`: the bridge cannot read its upload tokens, so it can tell nobody's |
+|    503 | `shutting_down`          | A commit of an upload session, as the bridge stops; commit again once it runs |
+|    503 | `space_unknown`          | `POST /v1/uploads/sessions` and a chunk: the bridge cannot tell how much room it has, which is not "full" |
+|    503 | `library_read_only`      | Under `/v1/uploads`: the bridge may not write to its library, or to the folder the files are prepared in |
+|    503 | `storage_unavailable`    | A create or a commit of an upload session: the operator's limit for the library, or what the library holds, cannot be read |
+|    503 | `library_unreadable`     | Under `/v1/uploads`: the bridge cannot read its library, or a folder of it on the way to a file that a check or a create names |
+|    503 | `commit_unfinished`      | A commit of an upload session: the files are in the library, but the bridge could not write its list of them; commit again |
 |    503 | `policy_unavailable`     | `/v1/read` or `/v1/download` of a track's original on a bridge whose operator turned direct delivery on, while the bridge holds no current delivery policy that decides it, or no library hold it can read and has confirmed; on a bridge that serves a hosted library, either route for any track's bytes (a track routed from an upstream server aside) while its library hold cannot be read, or reads active and is not confirmed, and a `/v1/download` under a lapse alone whose hold is no longer confirmed; `POST /v1/media-url` where the bridge or the media signer holds no current policy that decides the track, or where the library hold cannot be read or is unconfirmed (`directMediaV1`); carries `X-Onebit-Error-Code`; ask again later |
+|    507 | `insufficient_storage`   | Under `/v1/uploads`: the library, or the folder the files are prepared in, has no room for a session's files as it is made, or for a chunk; or a commit's files would take the library over the limit its operator has set; the body also has `freeBytes`, `neededBytes` and `reclaimableBytes`, what emptying the bridge's trash would free |
 |    507 | `insufficient_disk_space` | `POST /v1/upscale/batch` refused by its disk-space pre-flight; the body is `{error, projectedBytes, requiredBytes, availableBytes}`, with no `message` |
 
 Three kinds of answer carry no JSON body. A path or method no route serves gets net/http's plain-text `404` or `405`. A route that serves file bytes (`/v1/read`, `/v1/download`, the artwork, cover, booklet, waveform and spectrum routes) answers an unsatisfiable `Range` with `http.ServeContent`'s plain-text `416`. For a track the bridge proxies from an upstream UPnP server, `/v1/read` and `/v1/download` relay that server's own status and body once it has answered.
@@ -2866,7 +2975,9 @@ Every **mutating** `/v1` route draws from a second per-token bucket, sized via `
 
 `POST /v1/upscale` · `POST /v1/upscale/batch` · `DELETE /v1/upscale/batches/{id}` · `DELETE /v1/upscale/variants` · `PUT /v1/playlists/{id}` · `DELETE /v1/playlists/{id}` · `PUT /v1/favorites` · `POST /v1/history/batch` · `POST /v1/atlas-ingest` · `POST /v1/atlas-harvest/credential` · `DELETE /v1/atlas-harvest/credential` · `PUT /v1/outputs/{id}/dsd`
 
-Pairing routes are excluded: they are unauthenticated (no token to key a bucket on) and carry their own per-IP limiter. **Read routes are deliberately unlimited** — the artwork sweep legitimately issues hundreds of requests in a burst, and a bucket there would break it. `POST /v1/media-url` is a read, and draws from no bucket of the bridge's.
+Pairing routes are excluded: they are unauthenticated (no token to key a bucket on) and carry their own per-IP limiter. **Read routes are deliberately unlimited**, but for those under `/v1/uploads` (below) — the artwork sweep legitimately issues hundreds of requests in a burst, and a bucket there would break it. `POST /v1/media-url` is a read, and draws from no bucket of the bridge's.
+
+**The routes under `/v1/uploads` draw from it as well, their reads among them** (`cloudCopyReceiverV1`): another bridge calls them, never the app, and any of them may count the library or read thousands of files. The one that does not is the chunk, `PUT /v1/uploads/sessions/{sid}/files/{fid}`: the create that made its session did.
 
 The response shape is identical to the manifest limit — `429`, `Retry-After: <seconds>`, `{"error": "rate_limited", "message": "too many write requests; retry after the Retry-After window"}`.
 

@@ -68,11 +68,12 @@ type cachedCatalog struct {
 // whether the library changed (standingCatalog) and rebuilds if it did.
 //
 // Its callers are LibraryScanned, at the end of every successful full
-// scan, a delete once its rows are retired (retireAndRescan), and the
-// console's own folder scans, after each folder and before the next one's
-// scan (upload_scan.go). A folder scan of the file watcher does not call
-// it: what one changed is in the catalog after the next full scan, or
-// after the refresh that follows catalogCacheTTL.
+// scan, a delete once its rows are retired (retireAndRescan), the console's
+// own folder scans, after each folder and before the next one's scan
+// (upload_scan.go), and in the same way serve's scans of the folders that
+// music from another bridge arrived in. A folder scan of the file watcher
+// does not call it: what one changed is in the catalog after the next full
+// scan, or after the refresh that follows catalogCacheTTL.
 //
 // That laziness IS the debounce of all but the full scan, which asks for a
 // warm as well. An upload into eight folders bumps the epoch eight times,

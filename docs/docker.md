@@ -338,6 +338,7 @@ saved, and the variable sets the setting again at the next start.
 | `BRIDGE_MUSICBRAINZ_BASE_URL` | `enrich.musicbrainzBaseURL` | Advanced. Point enrichment at a self-hosted Atlas metadata service instead of public MusicBrainz. Set together with the CoverArt override below. The Deezer artist-photo lookups still go to Deezer. |
 | `BRIDGE_COVERART_BASE_URL` | `enrich.coverArtBaseURL` | Advanced. Cover-art source base URL; pair it with the MusicBrainz override above. |
 | `BRIDGE_CLOUD_COPY_ENABLED` | `cloudCopy.enabled` | `true`/`false`, off when unset. Lets the console sign this bridge in to 1-bit Cloud. Nothing is copied yet, and the bridge asks `https://cloud.1-bit.app` nothing before somebody starts a sign-in. A change takes effect once the container is recreated with it (`docker compose up -d`). The permission is kept in the data directory and in no backup: keep that on its volume, and sign out before you turn this off or remove the volume, since the permission otherwise stays in the account. |
+| `BRIDGE_UPLOAD_RECEIVER` | `upload.receiver` | `true`/`false`, off when unset. Lets another bridge copy music into the first library folder, with a token made by `docker exec <container> bridge pair --upload-only --grant <word> --name <name>`; no bridge sends music yet. The library has to be mounted writable: with the `:ro` mount of the shipped `compose.yaml` the bridge refuses every upload. Leave it off where the library is a mount of remote storage (below). The bridge's [README](https://github.com/acoseac/1-bit-bridge#music-from-another-bridge) has the rest. |
 
 The `true`/`false` variables above are parsed with Go's `strconv.ParseBool`:
 `true`/`false` (also `1`/`0`, `t`/`f`). A value it can't parse — `yes`,
@@ -796,7 +797,10 @@ net.core.default_qdisc = fq
 
 Mounting the library itself (e.g. an rclone/B2 FUSE mount) is a host
 concern — mount it on the host and bind-mount the path in, as
-`/mnt/music` above.
+`/mnt/music` above. Leave `BRIDGE_UPLOAD_RECEIVER` off on such a library:
+a file the mount says it has written may not have reached the storage
+behind it, so the bridge could tell another bridge that a file is stored
+when it is not.
 
 For the full security model — firewalling, the admin-console
 exposure options, and the reverse-proxy variant (`--public --admin-tls-proxy`,

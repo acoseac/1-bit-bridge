@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/fsutil"
@@ -33,7 +34,11 @@ type sessionDoc struct {
 	// Pick is CreateOptions.Pick as it came. Empty on a session made with
 	// none, one written before the field existed among them; a bridge from
 	// before it reads the manifest without it.
-	Pick  string    `json:"pick,omitempty"`
+	Pick string `json:"pick,omitempty"`
+	// Owner is the id of the upload token the session was begun with
+	// (Manager.Receiver). Empty is the console, for a session written before the
+	// field existed too.
+	Owner string    `json:"owner,omitempty"`
 	Files []fileDoc `json:"files"`
 
 	// dir is the folder the manifest was found in: the session's one place,
@@ -87,6 +92,9 @@ func newID() string {
 	}
 	return hex.EncodeToString(b[:])
 }
+
+// isID is whether newID could have given s.
+func isID(s string) bool { return len(s) == idLen && strings.Trim(s, "0123456789abcdef") == "" }
 
 // path is where the session has its file of that name.
 func (d sessionDoc) path(name string) string { return filepath.Join(d.dir, name) }

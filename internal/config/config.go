@@ -157,6 +157,9 @@ type Config struct {
 	// filedCloudCopy is the cloudCopy block as that file writes it, before any
 	// variable, which the same writers save (backlog B2023). Clone copies it.
 	filedCloudCopy CloudCopyConfig
+	// filedReceiver is upload.receiver as that file writes it, before any
+	// variable, which the same writers save (backlog B2023). Clone copies it.
+	filedReceiver bool
 }
 
 // OutputConfig is the bridge reporting the player beside it. MPD is
@@ -683,6 +686,15 @@ type UploadConfig struct {
 	// serve not to start. Empty, the default, sets no limit. The setting is
 	// read at startup only, and no console page or API shows or writes it.
 	LibraryLimitFile string `yaml:"libraryLimitFile,omitempty"`
+
+	// Receiver lets another bridge copy music into this one's first library
+	// root, over the API, with a token that can only add music (backlog
+	// B2023; internal/api, uploads.go). It stands apart from Enabled, which is
+	// the console's: either may be on without the other. The zero value is off,
+	// for the reason Enabled's is. The setting is read at startup only, so a
+	// change takes a restart, and no console page or API shows or writes it. A
+	// demo bridge receives nothing whatever it says.
+	Receiver bool `yaml:"receiver,omitempty"`
 }
 
 // AtlasConfig governs the optional rich-tier Atlas metadata integration
@@ -3306,6 +3318,7 @@ func loadData(path string, data []byte) (*Config, error) {
 	cfg.filedStagingDir = cfg.Upload.StagingDir
 	cfg.filedLibraryLimitFile = cfg.Upload.LibraryLimitFile
 	cfg.filedCloudCopy = cfg.CloudCopy
+	cfg.filedReceiver = cfg.Upload.Receiver
 	cfg.applyDefaults()
 	cfg.applyEnvOverrides()
 	absPath, err := filepath.Abs(path)

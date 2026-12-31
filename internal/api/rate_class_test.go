@@ -44,6 +44,10 @@ func TestRouteRegistry_everyMutatingRouteIsRateWrite(t *testing.T) {
 		// The resolver is a read (where a client fetches a track), and the
 		// signer's own per-library mint limit bounds it, answering its 429.
 		"POST /v1/media-url": "a read that resolves playback; the signer's mint limit bounds it",
+		// A file of music is some ten chunks and a session thousands of them,
+		// more than any bucket for writes: the create that admitted the session
+		// draws from it, and what a session may hold bounds its chunks.
+		"PUT /v1/uploads/sessions/{sid}/files/{fid}": "a chunk of a session whose create drew from the bucket",
 	}
 	s := newRouteRegistryTestServer(t)
 	for _, rt := range s.routeRegistry() {
@@ -70,12 +74,29 @@ func TestRouteRegistry_everyMutatingRouteIsRateWrite(t *testing.T) {
 // accidentally classified rateWrite would draw from the mutation budget
 // and could 429 a sync — which iOS does not retry.
 func TestRouteRegistry_readsAreNotWriteLimited(t *testing.T) {
+	// The reads no app makes: another bridge does, with an upload token, whose
+	// bucket is its own, and it can wait and ask again.
+	limited := map[string]string{
+		"GET /v1/uploads/capacity":       "it may count the whole library",
+		"GET /v1/uploads/sessions":       "it reads every file of every session of the token",
+		"GET /v1/uploads/sessions/{sid}": "it reads every file of the session, thousands of them",
+	}
 	s := newRouteRegistryTestServer(t)
 	for _, rt := range s.routeRegistry() {
 		method, _, _ := strings.Cut(rt.pattern, " ")
+		if why, ok := limited[rt.pattern]; ok {
+			delete(limited, rt.pattern)
+			if rt.rateClass != rateWrite {
+				t.Errorf("read route %q is listed as limited (%s) but is not rateWrite", rt.pattern, why)
+			}
+			continue
+		}
 		if method == "GET" && rt.rateClass == rateWrite {
 			t.Errorf("read route %q is rateWrite; reads must not draw from the mutation budget", rt.pattern)
 		}
+	}
+	for pattern := range limited {
+		t.Errorf("the table has no route %q any more", pattern)
 	}
 }
 

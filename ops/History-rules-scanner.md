@@ -1730,8 +1730,8 @@
   other files a second time, and its trash entry kept the client's spelling,
   so the restore did it again; an upload or a delete through a link to a
   directory scanned through the link (`Linked/Album/*` beside
-  `Real/Album/*`). The upload commit (`spellScanDirs`, on the planned dirs,
-  then planned again: two spellings of one folder are one scan) and the
+  `Real/Album/*`). The upload commit (`upload.SpellScanDirs`, on the planned
+  dirs, then planned again: two spellings of one folder are one scan) and the
   trash (`spellRel`: before the move for a delete, after it for a restore)
   map the path first; the B53 rescanner is handed a row's path and needs
   nothing. **Matched by identity, never by a fold of the name**: the entry
@@ -4338,7 +4338,7 @@
   `TestACaptureNeverOpensADatabaseItDoesNotHold`, `TestACaptureWithNoDataDirMakesNothing`,
   `TestEveryOpenerOfTheLiveDatabaseTakesTheStoreLock` (the AST sweep of every `sql.Open`) and
   `TestTheDoctorSaysNotCheckedWhereTheStoreLockRefuses` pin it.
-- **`fsutil.RenameNoReplace` renames only while nothing is at its target, the check and the rename one system call (renameat2's `RENAME_NOREPLACE`, renamex_np's `RENAME_EXCL`, `MoveFileEx` without `MOVEFILE_REPLACE_EXISTING`), an occupied target `fs.ErrExist`, and answers `ErrNoReplaceUnsupported` where none can be made, renaming nothing** (2026-11-15, backlog B653 PR 2a; nothing in production calls it until PR 2b). **Don't give it a fallback (an `Lstat` then a rename, or a copy), or read EXDEV as unsupported.**
+- **`fsutil.RenameNoReplace` renames only while nothing is at its target, the check and the rename one system call (renameat2's `RENAME_NOREPLACE`, renamex_np's `RENAME_EXCL`, `MoveFileEx` without `MOVEFILE_REPLACE_EXISTING`), an occupied target `fs.ErrExist`, and answers `ErrNoReplaceUnsupported` where none can be made, renaming nothing** (2026-11-15, backlog B653 PR 2a; since B2023 the one way a file another bridge sent gets its name, `upload-receiver.md`). **Don't give it a fallback (an `Lstat` then a rename, or a copy), or read EXDEV as unsupported.**
   EINVAL, ENOSYS, ENOTSUP and EOPNOTSUPP (ERROR_NOT_SUPPORTED and ERROR_INVALID_FUNCTION on Windows)
   are `ErrNoReplaceUnsupported`, which matches `errors.ErrUnsupported`; EXDEV and ERROR_NOT_SAME_DEVICE
   pass as they are; on Windows a sharing violation or a refused access is tried again on

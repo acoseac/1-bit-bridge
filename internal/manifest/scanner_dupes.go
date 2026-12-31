@@ -99,7 +99,7 @@ func (s *Scanner) restampDuplicatesNonFatal(ctx context.Context) {
 	// The duration is logged unconditionally because this pass is
 	// WHOLE-LIBRARY even when it runs in a subtree scan's tail. That is what
 	// bounds how many discrete subtree scans stay cheaper than one full scan
-	// (admin.maxSubtreeScans), and that cap is currently a guess — one number
+	// (upload.MaxSubtreeScans), and that cap is currently a guess — one number
 	// per scan is what turns it into a measured one.
 	start := time.Now()
 	n, err := s.restampDuplicates(ctx, true)

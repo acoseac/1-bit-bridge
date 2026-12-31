@@ -61,9 +61,10 @@ var ErrNoReplaceUnsupported = fmt.Errorf("this filesystem has no rename that nev
 // the caller decides.
 //
 // It syncs nothing: a caller that needs the rename to outlive a crash syncs
-// to's directory (SyncParentDir) once it has landed. Nothing in production
-// calls it until backlog B653 PR 2b, the database-only restore, which puts
-// the database it restored in place with it.
+// to's directory (SyncParentDir) once it has landed. The music another bridge
+// sends gets its name with it (internal/upload's receiver, backlog B2023). The
+// database-only restore, backlog B653 PR 2b, is to put the database it restored
+// in place with it.
 func RenameNoReplace(from, to string) error {
 	return RenameNoReplaceCtx(context.Background(), from, to)
 }

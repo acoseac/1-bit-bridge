@@ -1204,14 +1204,22 @@
   `TestAPublicBridgesFirstUploadIntoARootNotMadeYetIsHeldToTheLibrarysLimit`
   pin it.)
 
-- **An upload's session ends with the commit after which every file is in the
-  library or was skipped for one that is there; any failure keeps it, the
+- **A console upload's session ends with the commit after which every file is in
+  the library or was skipped for one that is there; any failure keeps it, the
   console answering 409 `upload_incomplete`, and the next commit adds what is
   missing** (2026-12-30, backlog B2008). `Commit` removed the session whatever
   became of its files, and the console answered 200. A share that stumbled as
   the last track of an album came in cost that track: its staged copy went with
   the session, the page forgot the upload, and the person had to send the track
   again.
+
+  **The console's rule alone** (2026-12-31, backlog B2023). The commit of a
+  session another bridge began is answered 200 with the state of every file,
+  also where one could not be added, and the bridge writes down which file
+  arrived. Its sender may delete its own copy on that answer, so it has to hear
+  of each file by itself, and a file the bridge brought in has to be told from
+  one another program put there. That session too stays until none of its files
+  has failed. The rules are `.claude/rules/upload-receiver.md`'s.
 
   **When a session ends.** `removeSession` runs only where `res.Failed == 0`.
   Until then the manifest, the metas, the parts that have not landed and the
@@ -1322,7 +1330,7 @@
   is what Windows strips, and a leading space inside a segment is kept),
   and trash must still be able to name it. (`TestAPaddedPathDoesNotTrashTheUnpaddedFile`,
   `TestALeadingSlashThenASpaceIsRefused`, `TestValidateRelPath`.)
-  `planScanDirs` trims nothing either: a folder may end in a no-break
+  `upload.PlanScanDirs` trims nothing either: a folder may end in a no-break
   space, and trimmed it can be its neighbour's name (B1651,
   `TestAnUploadsScanReadsItsOwnFolderNotItsNeighbourWithoutTheSpace`).
 

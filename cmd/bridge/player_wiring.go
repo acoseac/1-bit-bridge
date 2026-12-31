@@ -92,10 +92,11 @@ func playerSessionAdapter(t *updater.Tracker) func() func() {
 // A folder scan (ScanSubtree) does not fire it: the scanner's post-scan
 // hook is full-scan-only. The console's own two, after an upload and after
 // a delete or a restore, move the epoch themselves (internal/admin's
-// upload_scan.go, backlog B1838). One the file watcher starts does not, so
-// its changes reach the catalog at the next full scan or at the refresh
-// after the snapshot's TTL; this comment said otherwise until 2026-09-29
-// (backlog B83).
+// upload_scan.go, backlog B1838), and so does serve once it has scanned a
+// folder that music from another bridge arrived in (serve_upload_receiver.go).
+// One the file watcher starts does not, so its changes reach the catalog at
+// the next full scan or at the refresh after the snapshot's TTL;
+// this comment said otherwise until 2026-09-29 (backlog B83).
 //
 // Not joined to bgWriters: this loop moves an epoch and leaves a request, so
 // it neither reads nor writes the store and has no ordering relationship with

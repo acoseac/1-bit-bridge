@@ -194,6 +194,34 @@ cloudCopy:
 - **Not on the home-network address.** The console asks for no password on `adminLANAddress`, so it refuses all of this there. Open it on the bridge's own computer.
 - **Going back to an older version** is otherwise as for `upload.stagingDir` above.
 
+## Music from another bridge
+
+If you run two bridges, one at home and one elsewhere, the second can take music that the first sends it, so that a library is copied from one to the other with no browser in between. This is the receiving half alone: **no bridge sends music yet**.
+
+It is off until you turn it on in the `bridge.yaml` of the bridge that receives, or there with `BRIDGE_UPLOAD_RECEIVER=true`. Turning it on or off takes a restart:
+
+```yaml
+upload:
+  receiver: true
+```
+
+The sending bridge needs a token that can add music and do nothing else. Make it on the bridge that receives, with a word of your own for the permission and a name to know it by:
+
+```sh
+bridge pair --upload-only --grant home --name "The bridge at home"
+```
+
+The command prints the token once, as one line of JSON. Run it again with the same word, and the new token takes the old one's place. `bridge token list` and the console's Devices page show it, and `bridge token revoke --grant home` takes it away. None of this needs a restart.
+
+Music goes into the first library folder. It does not matter whether the console's own uploads (`upload.enabled`) are on, and the same limits hold for both: the size of one file (`upload.maxFileBytes`), the space kept free (`upload.minFreeBytes`), and, both described above, the library's limit and the folder uploads are prepared in. A demo bridge takes no music.
+
+- **Nothing you have is replaced.** A file that is there stays as it is, whatever was sent for its place. For that the library's storage has to be able to add a file without the risk of replacing one, which some network shares cannot do. The bridge tries it as an upload begins and refuses the upload there, before anything is sent.
+- **Turn it on with the library's disk mounted.** The bridge cannot tell a disk that was never mounted from a new, empty library. A folder inside the library that is a mount of its own takes no files this way.
+- **Leave it off where the library's folder is a mount of remote storage**, such as a cloud bucket. What the mount says it has written may not have reached the storage behind it, so there the bridge could call a file stored that is not.
+- **What "stored" means:** the bridge received the file's bytes or read them itself, names their SHA-256, and had the file and every folder from its own up to the library's written through to the disk. Where the system has no way to do that for a folder (Windows), it covers the file alone. It is about the moment it was said, and about the bytes of that SHA-256: a file you have changed at home since is another file.
+- **What the bridge remembers** is in its library database: for each file that arrived, its path, size, modification time and SHA-256. It goes by the first three, so it does not see a program that changes a file and then puts size and time back. A backup carries it too, and after a restore, or once the library was moved to another disk under the same path with its files' times kept, the bridge believes it of the files it finds there, without reading them again.
+- **Going back to an older version** is as for `upload.stagingDir` above.
+
 ## Upgrading a bridge whose TLS pair a variable chose
 
 If `BRIDGE_TLS_CERT_PATH` or `BRIDGE_TLS_KEY_PATH` chose the pair your bridge serves now, write both paths into `bridge.yaml` before you upgrade, or the new release refuses to start rather than serve another pair:

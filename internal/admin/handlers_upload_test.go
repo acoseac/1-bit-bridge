@@ -18,6 +18,7 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/config"
 	"github.com/acoseac/1-bit-bridge/internal/manifest"
 	"github.com/acoseac/1-bit-bridge/internal/upload"
+	"github.com/acoseac/1-bit-bridge/internal/uploadhttp"
 )
 
 // enableUploads flips the live config the handlers read.
@@ -329,21 +330,21 @@ func TestParseContentDigestSHA256(t *testing.T) {
 	sum := sha256.Sum256([]byte("hello"))
 	b64 := base64.StdEncoding.EncodeToString(sum[:])
 
-	got, err := parseContentDigestSHA256("sha-256=:" + b64 + ":")
+	got, err := uploadhttp.ParseContentDigest("sha-256=:" + b64 + ":")
 	if err != nil || !bytes.Equal(got, sum[:]) {
 		t.Errorf("well-formed digest: got %x err %v", got, err)
 	}
 	// Parameters on the member are ignored, per RFC 8941 §3.1.2.
-	got, err = parseContentDigestSHA256("sha-256=:" + b64 + ":;q=1")
+	got, err = uploadhttp.ParseContentDigest("sha-256=:" + b64 + ":;q=1")
 	if err != nil || !bytes.Equal(got, sum[:]) {
 		t.Errorf("digest with a parameter: got %x err %v", got, err)
 	}
 	// Other algorithms are ignored rather than refused, per RFC 9530.
-	got, err = parseContentDigestSHA256("sha-512=:" + b64 + ":")
+	got, err = uploadhttp.ParseContentDigest("sha-512=:" + b64 + ":")
 	if err != nil || got != nil {
 		t.Errorf("unknown algorithm should be ignored: got %x err %v", got, err)
 	}
-	if got, err := parseContentDigestSHA256(""); err != nil || got != nil {
+	if got, err := uploadhttp.ParseContentDigest(""); err != nil || got != nil {
 		t.Errorf("absent header: got %x err %v", got, err)
 	}
 	for _, bad := range []string{
@@ -351,7 +352,7 @@ func TestParseContentDigestSHA256(t *testing.T) {
 		"sha-256=:not-base64!!!:", // undecodable
 		"sha-256=:" + base64.StdEncoding.EncodeToString([]byte("short")) + ":",
 	} {
-		if _, err := parseContentDigestSHA256(bad); err == nil {
+		if _, err := uploadhttp.ParseContentDigest(bad); err == nil {
 			t.Errorf("malformed digest %q was accepted", bad)
 		}
 	}

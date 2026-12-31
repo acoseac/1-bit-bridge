@@ -2902,6 +2902,36 @@ var migrations = []migration{
 			)
 		},
 	},
+	{
+		// v66 keeps what this bridge says of the files another bridge sent it
+		// (backlog B2023, upload_receipts.go): one row per library root and
+		// path, with the size, modification time and SHA-256 of the bytes this
+		// bridge read. stored_at is when they were known to lie on the disk
+		// with every folder on their way, NULL until then. Not tied to tracks:
+		// a cover or a booklet is sent too, and a scan knows neither. The
+		// partial index is what the pass that settles the rows with no
+		// stored_at asks, which are few or none.
+		//
+		// Append-only / idempotent per the ladder contract.
+		version: 66,
+		name:    "upload_receipts (what arrived from another bridge, and what of it is stored)",
+		sql: `
+		CREATE TABLE IF NOT EXISTS upload_receipts (
+			root        TEXT    NOT NULL,
+			path        TEXT    NOT NULL,
+			size        INTEGER NOT NULL,
+			mtime_ns    INTEGER NOT NULL,
+			sha256      TEXT    NOT NULL,
+			owner       TEXT    NOT NULL,
+			session     TEXT    NOT NULL,
+			received_at INTEGER NOT NULL,
+			stored_at   INTEGER,
+			PRIMARY KEY (root, path)
+		) WITHOUT ROWID;
+		CREATE INDEX IF NOT EXISTS idx_upload_receipts_unstored
+			ON upload_receipts(root, path) WHERE stored_at IS NULL;
+		`,
+	},
 }
 
 func migrateIdentifiedHistoryV64(db *sql.DB) error {

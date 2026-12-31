@@ -4,7 +4,7 @@ package manifest
 
 // ladderSchemaTop is the ladder's top when ladderColumns was written; the
 // test that writes it fails while it is not LadderTop().
-const ladderSchemaTop = 65
+const ladderSchemaTop = 66
 
 // ladderColumns is every column of every table the ladder makes, with the
 // first and last version that has it (ladderColumn).
@@ -276,6 +276,15 @@ var ladderColumns = []ladderColumn{
 	{"tracks_fts_idx", "term", 7, 0},
 	{"tracks_fts_row", "fts_rowid", 55, 0},
 	{"tracks_fts_row", "path", 55, 0},
+	{"upload_receipts", "mtime_ns", 66, 0},
+	{"upload_receipts", "owner", 66, 0},
+	{"upload_receipts", "path", 66, 0},
+	{"upload_receipts", "received_at", 66, 0},
+	{"upload_receipts", "root", 66, 0},
+	{"upload_receipts", "session", 66, 0},
+	{"upload_receipts", "sha256", 66, 0},
+	{"upload_receipts", "size", 66, 0},
+	{"upload_receipts", "stored_at", 66, 0},
 	{"upnp_track_routing", "last_seen_at", 13, 0},
 	{"upnp_track_routing", "object_id", 13, 0},
 	{"upnp_track_routing", "parent_object_id", 13, 0},

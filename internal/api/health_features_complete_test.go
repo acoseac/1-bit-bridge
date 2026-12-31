@@ -19,10 +19,12 @@ import (
 )
 
 // wantAllHealthFeatures is the set the complete-set fixture advertises, in
-// the alpha order the builder emits. search is a key the builder appends
-// and this fixture does not turn on: its manifest does not implement
-// SearchAvailable. TestHealthFeatureCapacityCoversEveryKey is what holds
-// the capacity to every key the builder appends, search included.
+// the alpha order the builder emits. search and cloudCopyReceiverV1 are keys
+// the builder appends and this fixture does not turn on: its manifest does
+// not implement SearchAvailable, and it is a demo bridge, which takes no
+// music from another (TestHealthNamesTheReceiverOnlyWhileItReceives asks for
+// that one). TestHealthFeatureCapacityCoversEveryKey is what holds the
+// capacity to every key the builder appends, these two included.
 //
 // `trackQuality` was appended by the builder but missing from the capacity
 // comment's enumeration — and therefore from the count — from the flag's
