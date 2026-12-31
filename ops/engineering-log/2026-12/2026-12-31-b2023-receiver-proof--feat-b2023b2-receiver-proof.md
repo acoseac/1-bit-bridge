@@ -1,0 +1,111 @@
+## 2026-12-31 — B2023, part 3: a library on mounted remote storage can receive music
+
+The receiver of part 2 refuses a library folder that is a mount of remote storage, such as an rclone mount of an object
+store, and it was right to. The system's rename that replaces nothing does not work there, and a file that was synced
+there is not a stored one: the mount answers every sync with success and uploads the file later. With
+`upload.receiverProofFile` such a library can receive all the same. A program outside the bridge asks the storage which
+files it holds and writes that down. The bridge calls a file `received` until this document names it, and `stored` from
+then on. The setting is off by default, and without it nothing is different.
+
+The hazard is the one of part 2: whoever reads "copied" may delete the only other copy. So on such a library nothing
+but the document makes a file `stored`, and every doubt leaves it `received`.
+
+What such a mount does was measured first (rclone v1.76.0 with `--vfs-cache-mode full`, over an object store on the
+same machine, 2026-12-30):
+
+| What | Answer |
+|---|---|
+| `renameat2` with `RENAME_NOREPLACE` | EINVAL with nothing at the target, EEXIST with something there |
+| `link` | EPERM |
+| `open` with `O_CREAT` and `O_EXCL` where a file is | EEXIST |
+| a plain rename over an empty file made just before | works, and the empty file was never uploaded |
+| `fsync` of a file or of a folder | success at once, which proves nothing |
+| the time of a file that was just written | moved by 38 µs between a look after the sync and one after the rename |
+| a time set to the nanosecond before the rename | kept, also after a new mount with an empty cache |
+| a file written at its own name | the scanner sees half of it |
+| a rename at once after a copy of 2 GB | 0.64 s |
+| a rename long after it | 8 s, since the storage copies the file itself |
+
+So a file is copied beside the library first, read once more and given its time. Then the bridge writes down that it
+claims the path, makes an empty file there, which works only where nothing is, marks that as its own, and renames the
+copy over it. The rules are in `upload-receiver.md`, and what somebody who runs such a mount has to do is in the
+README.
+
+### What was rejected
+
+- **A choice of the way by what the storage answers.** That a mount knows no such rename says nothing of who else
+  writes there. What another program puts in the place between the claim and the rename would be replaced. So the
+  setting alone chooses, and its condition is that nothing but this bridge writes to the library.
+- **An empty file known as the bridge's own by its size, or by the path in the claim's record.** Somebody can have an
+  empty file of their own there. The record holds a mark, a time in January 2001 with random nanoseconds, which the
+  empty file is given as soon as it is made. One that a stop left between the two has no mark. It stays, the log says
+  where it lies, and to the sender it is `exists`.
+- **A record written once the empty file is there.** A stop between the two would leave an empty file that nothing
+  knows.
+- **A time to the nanosecond for the file itself.** The mount has it for as long as it holds the file in its cache.
+  Then it asks the storage, which may count in milliseconds or in seconds, and the file would no longer be the one of
+  its receipt: never `stored`, and its receipt dropped after a day. The copy is given a whole even second, which any
+  storage keeps.
+- **The time read from the open file after its sync**, as on a disk. It moved by itself between two looks.
+- **The settings asked in place of the receipt.** After a start without the setting a pass would sync the folder, which
+  the mount answers with success, and call the file `stored`. How a file is proved is kept with its receipt, in the
+  finished list and in the claim's record.
+- **A tolerance between the time a file was received and the time the storage got it.** An older object of the same
+  name and size would pass within it. A clock that is behind leaves a file `received`, which its operator sees.
+- **A document that was listed before this start of the bridge.** With the start the library folders can have come in
+  another order, and the document would be about another library.
+- **A path that is free again as soon as its file has gone.** The document shows a path, a size and a time. The older
+  object can still be at the storage, and would pass for the next upload. The receipt keeps the path for a day.
+- **A running total of what waits.** Everything that writes a receipt would have to count, and what was counted twice
+  would stay. The database is asked each time, over an index that holds the waiting rows alone. Only the files on their
+  way to their place are kept in memory.
+- **A list that always begins with the file that has waited longest.** One that the storage never gets would keep every
+  later one from being asked about. After two documents that stored none of its files the list goes on behind them.
+- **Chunks refused at the limit.** They go to `upload.stagingDir`, which has a reserve of its own.
+
+### What the code needed for it
+
+- Migration v67: the column `proof` of `upload_receipts`, and a partial index over the rows that wait for the document,
+  which answers their sum by itself.
+- The store's questions about those rows are an interface of their own (`upload.WaitingReceipts`), which the manager
+  gets with the setting.
+- `library add` and the console's way to add a folder ask the setting's check as well. A folder they add could hold the
+  document, and the next start would refuse the settings they had saved.
+- A session of another bridge that lies in the library itself, from before the setting, is not there for its token any
+  more. Its claims would lie on the mount, whose sync says nothing.
+
+### How it was checked
+
+The 24 new tests of the upload manager were seen failing first, on the code of part 2 with nothing but the setting's
+field added: most with "upload: the library's storage has no rename that replaces nothing", the others at the limit
+("the limit without a setting is -1, want 20 GiB", "at first the backlog is <nil>") and at the list, which was not
+there. A mount cannot be used in CI. The tests give the receiver's rename, claim, sync and times what stands in for
+one, which answers as the table above says.
+
+Then the finished code was broken in one place at a time, and put back:
+
+| Break | Tests that failed |
+|---|---|
+| a sync makes a file `stored` | 20, `TestAFileOnAMountIsStoredByTheProofAlone` among them |
+| the claim is made without `O_EXCL` | 22, since no session is made there any more |
+| a commit goes on where its claim found something | `TestWhatHappensAsAFileIsPlaced` |
+| the claim is written down once it is made | `TestAClaimIsWrittenDownBeforeAnythingIsMade` and 4 more |
+| a file of another size passes | `TestOnlyAProofThatFitsMakesAFileStored` and 1 more |
+| a file older than its receipt passes | `TestOnlyAProofThatFitsMakesAFileStored`, `TestAPathThatWaitsIsNotTakenTwice` |
+| a list of any age counts | `TestOnlyAProofThatFitsMakesAFileStored`, `TestTheProofsStateIsSaidOnce` |
+| an empty file needs no mark | `TestAClaimAStopLeftIsLookedAfter`, `TestSomebodyElsesFileStaysAtAClaimedPath` |
+| a start brings back no landed claim | `TestWhatAStartBringsBackCounts`, `TestAPathThatWaitsIsNotTakenTwice` |
+| a start brings back no finished list | `TestWhatAStartBringsBackCounts` |
+| a start leaves the receipts of before the setting | `TestAReceiptThatWaitedForASyncWaitsForTheProof` and 1 more |
+| the receipt is not asked how it is proved | `TestAReceiptKeepsHowItIsProved` and 2 more |
+| a landed file is received anew | `TestAReceiptTakesItsTimeFromTheClaim` |
+
+Thirteen more breaks, of the setting, the store, the routes, the console and serve's wiring, were each caught by the
+test that was written for it.
+
+### Left to later changes
+
+- The program that asks the storage and writes the document, and the half that sends music.
+- A run of the finished code on a real mount. What is above was measured on one before the code was written.
+- Any library folder but the first.
+- The iOS app's copy of `PROTOCOL.md`. The app uses none of these routes, and `ProtocolVersion` stays 1.

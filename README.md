@@ -277,7 +277,7 @@ Your program looks for these files at the storage and writes the proof:
 While something waits, the bridge reads the proof once a minute. It takes one that is at most a day old and that was listed since the bridge started. A file is stored if its path and size agree and the storage got it after the bridge had received it.
 
 - **If files stay `received`**, look at your program and at its log first: does it run, and does it write new proofs? The bridge's log says why it does not take a proof, once for each reason. Then compare the two clocks.
-- **What "stored" means here:** the storage held the file when your program asked. A file that is removed there later is no longer covered.
+- **What "stored" means here:** the storage held a file of that path and size when your program asked. The proof says nothing about the bytes in it. A file that is removed there later is no longer covered.
 - **How much may wait** is `upload.receiverMaxBacklogBytes`, 20 GiB unless you set it. Beyond that the sending bridge has to wait as well.
 - **A file that you delete while it waits** leaves its place taken for a day. An old copy of it at the storage could otherwise pass for the next upload.
 - **An upload that had begun before you set this** has to begin again.
