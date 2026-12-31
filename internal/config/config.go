@@ -108,6 +108,7 @@ type Config struct {
 	// closed (directmedia.go, backlog B1004).
 	DirectMedia DirectMediaConfig `yaml:"directMedia,omitempty"`
 	Mirror      MirrorConfig      `yaml:"mirror,omitempty"`
+	CloudCopy   CloudCopyConfig   `yaml:"cloudCopy,omitempty"`
 
 	// DisableHTTP3 prevents the server from binding UDP ports and
 	// advertising Alt-Svc headers for HTTP/3 upgrades. Defaults to false.
@@ -153,6 +154,9 @@ type Config struct {
 	// before any variable, which the same writers save (backlog B2004). Clone
 	// copies it.
 	filedLibraryLimitFile string
+	// filedCloudCopy is the cloudCopy block as that file writes it, before any
+	// variable, which the same writers save (backlog B2023). Clone copies it.
+	filedCloudCopy CloudCopyConfig
 }
 
 // OutputConfig is the bridge reporting the player beside it. MPD is
@@ -278,6 +282,17 @@ type MetricsConfig struct {
 	// skipped when a request is judged, never fatal (it can only narrow
 	// the list), and nothing warns about it at load.
 	AllowCIDRs []string `yaml:"allowCidrs,omitempty"`
+}
+
+// CloudCopyConfig is the copying of this bridge's music to its owner's library
+// in 1-bit Cloud (internal/cloudcopy, backlog B2023). So far a bridge only
+// signs in there and out again: nothing is copied yet. Read at the start, so a
+// change takes a restart.
+type CloudCopyConfig struct {
+	// Enabled offers the sign-in on the console. Off, the default, nothing of
+	// it runs; on, the bridge still asks 1-bit Cloud nothing before somebody
+	// has pressed a button there.
+	Enabled bool `yaml:"enabled,omitempty"`
 }
 
 // DemoConfig configures the read-only public demo posture (the
@@ -3290,6 +3305,7 @@ func loadData(path string, data []byte) (*Config, error) {
 	}
 	cfg.filedStagingDir = cfg.Upload.StagingDir
 	cfg.filedLibraryLimitFile = cfg.Upload.LibraryLimitFile
+	cfg.filedCloudCopy = cfg.CloudCopy
 	cfg.applyDefaults()
 	cfg.applyEnvOverrides()
 	absPath, err := filepath.Abs(path)

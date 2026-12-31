@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/atomicwrite"
+	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 )
 
 // FileName is the file, in the data directory, that holds the sign-in and is
@@ -140,7 +141,7 @@ var errDamaged = errors.New("the file holds no sign-in this release can read")
 func load(ctx context.Context, dir string) (record, error) {
 	var data []byte
 	err := atomicwrite.ReadWithRetryCtx(ctx, func() (err error) {
-		data, err = os.ReadFile(filepath.Join(dir, FileName))
+		data, err = fsutil.ReadAsFile(filepath.Join(dir, FileName)) // which waits at no named pipe
 		return err
 	})
 	if errors.Is(err, fs.ErrNotExist) {

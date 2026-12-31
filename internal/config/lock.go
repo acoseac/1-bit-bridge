@@ -729,8 +729,9 @@ func warnUnlocked(path string, err error) {
 // them where fn left them as they loaded (KeepFiledSwitches): the load put
 // this process's BRIDGE_* variables over the file, and a variable set in the
 // shell that runs the command is no setting of the file's (backlog B761's
-// round 3); and so are upload.stagingDir (backlog B1946) and
-// upload.libraryLimitFile (backlog B2004).
+// round 3); and so are upload.stagingDir (backlog B1946),
+// upload.libraryLimitFile (backlog B2004) and cloudCopy.enabled (backlog
+// B2023).
 func Edit(path string, fn func(cfg *Config) (save bool, err error)) error {
 	l, err := LockFile(path)
 	if err != nil {

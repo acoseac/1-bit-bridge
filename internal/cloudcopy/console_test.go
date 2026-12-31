@@ -1,0 +1,374 @@
+package cloudcopy_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/bcrypt"
+
+	"github.com/acoseac/1-bit-bridge/internal/admin"
+	"github.com/acoseac/1-bit-bridge/internal/adminauth"
+	"github.com/acoseac/1-bit-bridge/internal/auth"
+	"github.com/acoseac/1-bit-bridge/internal/cloudcopy"
+	"github.com/acoseac/1-bit-bridge/internal/config"
+	bridgefs "github.com/acoseac/1-bit-bridge/internal/fs"
+	"github.com/acoseac/1-bit-bridge/internal/logging/loggingtest"
+	"github.com/acoseac/1-bit-bridge/internal/manifest"
+)
+
+// The console's three routes over HTTP: the whole console before them, with its
+// Origin, body and session checks, and the scripted account service behind.
+
+const (
+	bridgeName = "Kitchen bridge"
+	pageOrigin = "http://127.0.0.1:7789"
+)
+
+// console is a bridge's console on a port of its own.
+type console struct {
+	t      *testing.T
+	url    string
+	origin string   // what a POST says it comes from
+	cookie string   // the session, "" for none
+	said   []string // every answer so far, its headers and its body
+}
+
+// newConsole is the console of a bridge whose sign-in is job, nil for one whose
+// switch is off; change, where given, has the last word on its settings.
+func newConsole(t *testing.T, job *cloudcopy.Job, change func(*config.Config, *admin.Deps)) *console {
+	t.Helper()
+	dir := t.TempDir()
+	cfg := &config.Config{
+		LibraryRoots:    []string{filepath.Join(dir, "Music")},
+		ListenAddress:   "127.0.0.1:7788",
+		AdminAddress:    "127.0.0.1:7789",
+		DataDir:         filepath.Join(dir, "data"),
+		ScanIntervalSec: 3600,
+		LibraryName:     bridgeName,
+	}
+	for _, d := range []string{cfg.LibraryRoots[0], cfg.DataDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tokens, err := auth.OpenStore(filepath.Join(cfg.DataDir, "tokens.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := manifest.OpenStore(manifest.DefaultDBPath(cfg.DataDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	deps := admin.Deps{
+		CfgPath:      filepath.Join(dir, "bridge.yaml"),
+		Auth:         tokens,
+		UploadTokens: auth.NewUploadStore(filepath.Join(cfg.DataDir, "upload-tokens.json")),
+		Manifest:     store,
+		Scanner:      manifest.NewScanner(cfg.LibraryRoots, store, ""),
+		Resolver:     bridgefs.New(cfg.LibraryRoots),
+		StartedAt:    time.Now(),
+		Restart:      func() {},
+		CloudCopy:    job,
+	}
+	if change != nil {
+		change(cfg, &deps)
+	}
+	deps.CfgHolder = config.NewRuntimeConfig(cfg)
+	srv, err := admin.New(deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+	return &console{t: t, url: ts.URL, origin: pageOrigin}
+}
+
+// send sends one request as the console's own page does, and answers the status
+// and the headers and the body that came back.
+func (c *console) send(method, path, contentType, body string) (int, http.Header, string) {
+	c.t.Helper()
+	req, err := http.NewRequest(method, c.url+path, strings.NewReader(body))
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	if method == http.MethodPost {
+		req.Header.Set("Origin", c.origin)
+	}
+	if body != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	if c.cookie != "" {
+		req.Header.Set("Cookie", c.cookie)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	c.said = append(c.said, fmt.Sprintf("%v %s", resp.Header, data))
+	return resp.StatusCode, resp.Header, string(data)
+}
+
+// says asks one of the three routes, a status with a GET and a press with a
+// POST, and requires an answer of status that is not to be cached and names
+// word, its state or its error.
+func (c *console) says(route, body string, status int, word string) map[string]any {
+	c.t.Helper()
+	method := http.MethodPost
+	if route == "status" {
+		method = http.MethodGet
+	}
+	code, header, data := c.send(method, "/api/cloud-copy/"+route, "application/json", body)
+	var got map[string]any
+	if err := json.Unmarshal([]byte(data), &got); err != nil {
+		c.t.Fatalf("%s %q answered %d with no JSON object (%v): %s", route, body, code, err, data)
+	}
+	if code != status || got["state"] != word && got["error"] != word || got["message"] == nil {
+		c.t.Fatalf("%s %q answered %d %s, want %d for %q in words", route, body, code, data, status, word)
+	}
+	if header.Get("Cache-Control") != "no-store" {
+		c.t.Errorf("%s: Cache-Control is %q, want no-store", route, header.Get("Cache-Control"))
+	}
+	return got
+}
+
+// saidNothingOf fails the test where one of the console's answers so far, or a
+// line of the log, holds one of marks, and where neither says what it should.
+func (c *console) saidNothingOf(log *loggingtest.Recorder, marks ...string) {
+	c.t.Helper()
+	answers := strings.Join(c.said, "\n")
+	for _, mark := range marks {
+		if strings.Contains(answers, mark) {
+			c.t.Errorf("an answer of the console holds %q", mark)
+		}
+		if lines := log.Carrying(mark); len(lines) > 0 {
+			c.t.Errorf("the log holds %q: %q", mark, lines)
+		}
+	}
+	if !strings.Contains(answers, "1-bit Cloud") || len(log.Carrying("1-bit Cloud")) == 0 {
+		c.t.Errorf("the control: the search finds nothing that is meant to be there, in the answers %q or in the log %q", c.said, log.All())
+	}
+}
+
+// TestTheConsoleSignsInAndOut the whole way, by the console's routes alone. The
+// one place for a sign-in is taken from the first press on until the service
+// has said that a sign-out is done, and no answer and no line of the log names
+// a secret or the grant's id.
+func TestTheConsoleSignsInAndOut(t *testing.T) {
+	log := loggingtest.Record(t)
+	r := cloudcopy.NewRig(t)
+	r.Start()
+	r.Rests()
+	c := newConsole(t, r.Job, nil)
+	c.says("status", "", http.StatusOK, cloudcopy.StateSignedOut)
+	c.says("sign-out", "", http.StatusOK, cloudcopy.StateSignedOut)
+	r.Asks()
+
+	asked := r.Script.Hold(cloudcopy.PathAsk, r.Script.Recorded("ask"))
+	c.says("sign-in", "", http.StatusAccepted, cloudcopy.StateAsking)
+	cloudcopy.Within(t, asked.Here, "the asking")
+	c.says("sign-in", "{}", http.StatusConflict, "cloud_copy_taken")
+	close(asked.Go)
+	r.Waits(5 * time.Second)
+	if got := r.Script.Asked(); len(got) != 1 || got[0].Body["name"] != bridgeName {
+		t.Errorf("the service was asked %v, want once, for %q", got, bridgeName)
+	}
+	r.Asks("upload-grants")
+
+	got := c.says("status", "", http.StatusOK, cloudcopy.StateWaiting)
+	if got["code"] != cloudcopy.RecordedCode || got["codeExpiresAt"] != "2000-01-01T00:10:00Z" || got["next"] == nil {
+		t.Errorf("the code is not shown with its end and what to do: %v", got)
+	}
+	c.says("sign-in", "", http.StatusConflict, "cloud_copy_taken")
+
+	r.Script.Answer("redeem, approved", "ack")
+	r.Pass(5 * time.Second)
+	r.Rests()
+	r.Asks("redeem", "ack")
+	got = c.says("status", "", http.StatusOK, cloudcopy.StateSignedIn)
+	if got["libraryName"] != cloudcopy.RecordedLibrary || got["libraryURL"] != cloudcopy.RecordedURL || got["code"] != nil {
+		t.Errorf("the library is not shown, or the code still is: %v", got)
+	}
+	c.says("sign-in", "", http.StatusConflict, "cloud_copy_taken")
+
+	ended := r.Script.Hold(cloudcopy.PathRevoke, r.Script.Recorded("revoke"))
+	got = c.says("sign-out", "{}", http.StatusAccepted, cloudcopy.StateEnding)
+	if got["libraryURL"] != nil || got["notSaved"] != nil {
+		t.Errorf("a sign-out that is on the disk, and whose library is given up: %v", got)
+	}
+	cloudcopy.Within(t, ended.Here, "the revoke")
+	c.says("sign-in", "", http.StatusConflict, "cloud_copy_taken")
+	close(ended.Go)
+	r.Rests()
+	r.Asks("revoke")
+	if got = c.says("status", "", http.StatusOK, cloudcopy.StateSignedOut); got["reason"] != "signed-out" {
+		t.Errorf("after the sign-out: %v", got)
+	}
+	r.Script.Answer("ask")
+	c.says("sign-in", "", http.StatusAccepted, cloudcopy.StateAsking)
+	r.Waits(5 * time.Second)
+
+	c.saidNothingOf(log, cloudcopy.RecordedSecret, cloudcopy.RecordedToken, cloudcopy.RecordedGrant)
+}
+
+// TestTheConsoleForgetsASignOutNobodyConfirms: with the service out of reach a
+// sign-out stays open and says so, and {"forget": true} is a press of its own
+// that gives it up here, with what is left to do in the account.
+func TestTheConsoleForgetsASignOutNobodyConfirms(t *testing.T) {
+	log := loggingtest.Record(t)
+	r := cloudcopy.NewRig(t)
+	r.ToActive()
+	c := newConsole(t, r.Job, nil)
+	c.says("sign-out", `{"forget": true}`, http.StatusConflict, "cloud_copy_not_ending")
+	c.says("status", "", http.StatusOK, cloudcopy.StateSignedIn)
+
+	r.Script.On(cloudcopy.PathRevoke, cloudcopy.Lost)
+	c.says("sign-out", `{"forget": false}`, http.StatusAccepted, cloudcopy.StateEnding)
+	r.Waits(5 * time.Second)
+	got := c.says("status", "", http.StatusOK, cloudcopy.StateEnding)
+	if got["reason"] != "unreachable" || !strings.Contains(got["message"].(string), "still exists in your account") ||
+		!strings.Contains(got["next"].(string), "tries again by itself") {
+		t.Errorf("a sign-out the service has not confirmed: %v", got)
+	}
+	c.says("sign-in", "", http.StatusConflict, "cloud_copy_taken")
+
+	got = c.says("sign-out", `{"forget": true}`, http.StatusOK, cloudcopy.StateSignedOut)
+	if got["reason"] != "forgotten" || !strings.Contains(got["next"].(string), "Remove this bridge in your 1-bit Cloud account") {
+		t.Errorf("a sign-out that was forgotten: %v", got)
+	}
+	r.Rests()
+	if r.File() != nil {
+		t.Errorf("the file is still there: %v", r.File())
+	}
+	c.saidNothingOf(log, cloudcopy.RecordedSecret, cloudcopy.RecordedToken, cloudcopy.RecordedGrant)
+}
+
+// TestTheConsoleWithTheSwitchOff answers as for its other features that are off.
+func TestTheConsoleWithTheSwitchOff(t *testing.T) {
+	c := newConsole(t, nil, nil)
+	c.says("status", "", http.StatusNotFound, "cloud_copy_disabled")
+	c.says("sign-in", "", http.StatusNotFound, "cloud_copy_disabled")
+	c.says("sign-out", `{"forget": true}`, http.StatusNotFound, "cloud_copy_disabled")
+}
+
+// TestAPageElsewherePressesNothing: a press that another page sent, or one whose
+// body is not declared as JSON, is refused before it reaches the sign-in.
+func TestAPageElsewherePressesNothing(t *testing.T) {
+	r := cloudcopy.NewRig(t)
+	r.ToActive()
+	c := newConsole(t, r.Job, nil)
+	for _, origin := range []string{"https://evil.example", "http://127.0.0.1:7790", "null"} {
+		c.origin = origin
+		for _, route := range []string{"sign-in", "sign-out"} {
+			c.says(route, "", http.StatusForbidden, "cross_origin")
+			c.says(route, "{}", http.StatusForbidden, "cross_origin")
+		}
+	}
+	c.origin = pageOrigin
+	if code, _, _ := c.send(http.MethodPost, "/api/cloud-copy/sign-out", "text/plain", "{}"); code != http.StatusUnsupportedMediaType {
+		t.Errorf("a body that is no JSON: %d, want 415", code)
+	}
+	c.says("status", "", http.StatusOK, cloudcopy.StateSignedIn)
+	r.Asks()
+}
+
+// TestAPressTakesNoOtherBody: none, or one JSON object of the route's own. Any
+// other press does nothing, and is answered in one sentence of the console's
+// own, never in the reader's words.
+func TestAPressTakesNoOtherBody(t *testing.T) {
+	r := cloudcopy.NewRig(t)
+	r.ToActive()
+	c := newConsole(t, r.Job, nil)
+	sentences := map[string]bool{}
+	for route, bodies := range map[string][]string{
+		"sign-in":  {`[]`, `"x"`, `{"name":"x"}`, `{"forget":true}`, `{}{}`, `{} x`, `{`, ` `},
+		"sign-out": {`[true]`, `true`, `{"forget":"yes"}`, `{"forget":1}`, `{"forget":true,"other":1}`, `{"forget":true}{}`, `{"forget":true`, `{"forget":true}` + strings.Repeat(" ", 1<<20)},
+	} {
+		for _, body := range bodies {
+			got := c.says(route, body, http.StatusBadRequest, "bad-json")
+			sentences[got["message"].(string)] = true
+		}
+	}
+	if len(sentences) != 1 {
+		t.Errorf("the refusals say %v, want one sentence", sentences)
+	}
+	c.says("status", "", http.StatusOK, cloudcopy.StateSignedIn)
+	r.Asks()
+}
+
+// TestTheConsoleWantsItsSession where it has a password: without one none of the
+// three answers anything of the sign-in, and no press does anything. With it
+// the same requests are taken.
+func TestTheConsoleWantsItsSession(t *testing.T) {
+	const password = "a password of this test"
+	adminauth.SetTestHashCost(bcrypt.MinCost)
+	t.Cleanup(func() { adminauth.SetTestHashCost(0) })
+	r := cloudcopy.NewRig(t)
+	r.ToActive()
+	c := newConsole(t, r.Job, func(cfg *config.Config, deps *admin.Deps) {
+		cfg.Deployment.Mode, cfg.Deployment.AdminTLSTerminatedByProxy = "public", true
+		cfg.Autocert.Domain = "bridge.example.com"
+		store, err := adminauth.OpenStore(filepath.Join(t.TempDir(), "adminauth.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.MintInitial("admin"); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.ResetPassword("admin", password, adminauth.KeepSessions); err != nil {
+			t.Fatal(err)
+		}
+		limiter := adminauth.NewRateLimiter()
+		t.Cleanup(limiter.Stop)
+		deps.AdminAuth, deps.LoginLimiter = store, limiter
+	})
+	c.origin = "https://bridge.example.com"
+	for _, route := range []string{"status", "sign-in", "sign-out"} {
+		method := map[bool]string{true: http.MethodGet, false: http.MethodPost}[route == "status"]
+		if code, _, data := c.send(method, "/api/cloud-copy/"+route, "", ""); code != http.StatusUnauthorized || strings.Contains(data, cloudcopy.RecordedLibrary) {
+			t.Errorf("%s with no session: %d %s, want 401 and nothing of the sign-in", route, code, data)
+		}
+	}
+	r.Is(cloudcopy.StateSignedIn, "")
+
+	code, header, data := c.send(http.MethodPost, "/login", "application/json", `{"username":"admin","password":"`+password+`"}`)
+	if code != http.StatusOK {
+		t.Fatalf("the login: %d %s", code, data)
+	}
+	c.cookie, _, _ = strings.Cut(header.Get("Set-Cookie"), ";")
+	c.says("status", "", http.StatusOK, cloudcopy.StateSignedIn)
+	c.says("sign-in", "", http.StatusConflict, "cloud_copy_taken")
+	r.Script.Answer("revoke")
+	if code, _, data := c.send(http.MethodPost, "/api/cloud-copy/sign-out", "", ""); code != http.StatusOK && code != http.StatusAccepted {
+		t.Errorf("the sign-out with a session: %d %s", code, data)
+	}
+	r.Rests()
+	c.says("status", "", http.StatusOK, cloudcopy.StateSignedOut)
+	r.Asks("revoke")
+}
+
+// TestTheConsoleSaysWhyTheSignInIsOff: a bridge that does not hold the lock of
+// its data directory tells its owner, and refuses every press.
+func TestTheConsoleSaysWhyTheSignInIsOff(t *testing.T) {
+	c := newConsole(t, cloudcopy.WithoutLock(), nil)
+	st := c.says("status", "", http.StatusOK, cloudcopy.StateUnavailable)
+	for _, route := range []string{"sign-in", "sign-out"} {
+		got := c.says(route, "", http.StatusServiceUnavailable, "cloud_copy_unavailable")
+		if got["message"] != st["message"].(string)+" "+st["next"].(string) {
+			t.Errorf("%s says %q, want what the status says: %v", route, got["message"], st)
+		}
+	}
+}
