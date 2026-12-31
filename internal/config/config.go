@@ -4585,6 +4585,25 @@ func (c *Config) CheckUploadReceiverProof(chosen ...string) error {
 	return nil
 }
 
+// CheckFiledReceiverProof refuses a folder about to join the library that holds
+// the upload.receiverProofFile the config file at path names now, whatever a
+// variable of this process says: a save leaves that one in the file
+// (filedEnvValues, KeepFiledSwitches), and a start without the variable would not
+// come up on it. A file that cannot be read or decoded refuses nothing here: the
+// save refuses it itself.
+func (c *Config) CheckFiledReceiverProof(path, chosen string) error {
+	var own Config
+	raw, err := readConfigFile(path)
+	if err != nil || DecodeFile(raw, &own) != nil {
+		return nil
+	}
+	file := own.Upload.ReceiverProofFile
+	if (own.Upload.Receiver || c.Upload.Receiver) && filepath.IsAbs(file) && fsutil.IsUnderAny(filepath.Dir(file), []string{chosen}) != "" {
+		return errors.New("upload.receiverProofFile as the config file has it: it must not lie in a library folder")
+	}
+	return nil
+}
+
 // maxCustomEndpointHostLen caps the per-entry hostname at the RFC 1035
 // maximum FQDN length. Each accepted hostname is added to the
 // generated TLS certificate's SAN list (via internal/advertise's

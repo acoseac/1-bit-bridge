@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -2047,8 +2048,11 @@ func (s *Server) apiRootsAdd(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "overlaps-upload-staging", err.Error())
 		return
 	}
-	// A root that holds the receiver's proof document (backlog B2023).
-	if err := s.deps.CfgHolder.Load().CheckUploadReceiverProof(abs); err != nil {
+	// A root that holds the receiver's proof document, be it the one this run
+	// reads or the file's own, which the save keeps (backlog B2023).
+	// applyRootAddition asks for the file's again in the save's turn.
+	cfg := s.deps.CfgHolder.Load()
+	if err := cmp.Or(cfg.CheckUploadReceiverProof(abs), cfg.CheckFiledReceiverProof(s.deps.CfgPath, abs)); err != nil {
 		writeError(w, http.StatusConflict, "holds-receiver-proof", err.Error())
 		return
 	}
@@ -2126,6 +2130,9 @@ func (s *Server) applyRootAddition(w http.ResponseWriter, r *http.Request, abs s
 	err := s.deps.CfgHolder.UpdateChecked(s.deps.CfgPath, func(next *config.Config, check func() error) error {
 		if err := next.CheckAddedRoot(s.deps.CfgPath, abs); err != nil {
 			return &cfgAbort{status: http.StatusConflict, code: "holds-output-folder", msg: err.Error()}
+		}
+		if err := next.CheckFiledReceiverProof(s.deps.CfgPath, abs); err != nil {
+			return &cfgAbort{status: http.StatusConflict, code: "holds-receiver-proof", msg: err.Error()}
 		}
 		next.LibraryRoots = newList
 		if willTransition {

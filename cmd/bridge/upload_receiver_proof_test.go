@@ -2,12 +2,15 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/acoseac/1-bit-bridge/internal/manifest"
 	"github.com/acoseac/1-bit-bridge/internal/updater"
 )
 
@@ -100,5 +103,49 @@ func TestLibraryAddKeepsTheProofOutOfTheLibrary(t *testing.T) {
 	}
 	if code, out = runCLI(t, "library", "add", "--config", cfg, beside); code != 0 {
 		t.Errorf("the folder beside it = %d, %q, want 0", code, out)
+	}
+}
+
+// TestLibraryAddAsksForTheProofTheFileNames: the settings file names one proof document,
+// and a variable of this shell another. The save keeps the file's, so a folder that holds
+// it is refused too, in the setting's name, with the settings and the index byte for byte
+// as they were. The folder beside it is taken, and the file goes on naming its own.
+func TestLibraryAddAsksForTheProofTheFileNames(t *testing.T) {
+	top := t.TempDir()
+	holds, beside, own := filepath.Join(top, "state"), filepath.Join(top, "More"), filepath.Join(top, "state", "proof.json")
+	for _, dir := range []string{holds, beside} {
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg, dataDir := lockTestConfig(t, []string{libraryDir(t, "Music")},
+		"upload:\n  receiver: true\n  stagingDir: uploads\n  receiverProofFile: '"+own+"'\n")
+	store, err := manifest.OpenStore(manifest.DefaultDBPath(dataDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = store.UpsertTrack(t.Context(), &manifest.Track{Path: "01.flac", Size: 1, ModTime: time.Unix(0, 0).UTC()})
+	if err := cmp.Or(err, store.Close()); err != nil {
+		t.Fatal(err)
+	}
+
+	settings, index := readFileBytes(t, cfg), readFileBytes(t, manifest.DefaultDBPath(dataDir))
+	t.Setenv("BRIDGE_UPLOAD_RECEIVER_PROOF_FILE", filepath.Join(t.TempDir(), "elsewhere.json"))
+	code, out := runLibraryCapture(libraryEnv{}, "add", "--config", cfg, holds)
+	if code != 1 || !strings.Contains(out, "upload.receiverProofFile") {
+		t.Errorf("the folder that holds the file's = %d, %q, want 1 and the setting's name", code, out)
+	}
+	if after := readFileBytes(t, cfg); !bytes.Equal(after, settings) {
+		t.Errorf("the refusal changes the settings:\n%s", after)
+	}
+	if !bytes.Equal(readFileBytes(t, manifest.DefaultDBPath(dataDir)), index) {
+		t.Error("the refusal changes the index")
+	}
+	if code, out = runLibraryCapture(libraryEnv{}, "add", "--config", cfg, beside); code != 0 {
+		t.Errorf("the folder beside it = %d, %q, want 0", code, out)
+	}
+	block, _ := topLevelInFile(t, cfg, "upload")
+	if keys, _ := block.(map[string]any); keys["receiverProofFile"] != own {
+		t.Errorf("the file names %v after that, want its own %s", keys["receiverProofFile"], own)
 	}
 }

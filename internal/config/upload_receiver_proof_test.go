@@ -155,3 +155,54 @@ func TestAReceiverProofFileThatCannotBeUsedIsRefused(t *testing.T) {
 		})
 	}
 }
+
+// TestAnAddedFolderIsAskedForTheProofTheFileNames: the settings file's own proof document
+// may not lie in the folder, whatever the config in force names, and whichever of the two
+// has the bridge receive music. A file that says nothing of it, or that cannot be read as
+// one, refuses nothing here.
+func TestAnAddedFolderIsAskedForTheProofTheFileNames(t *testing.T) {
+	top := t.TempDir()
+	chosen := filepath.Join(top, "state")
+	if err := os.Mkdir(chosen, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	names := func(receiver, proof string) string {
+		return "upload:\n  receiver: " + receiver + "\n  receiverProofFile: " + yamlStr(proof) + "\n"
+	}
+	holds := filepath.Join(chosen, "deep", "proof.json")
+	type asked struct {
+		name, file string
+		receives   bool // the config in force
+		refused    bool
+	}
+	cases := []asked{
+		{name: "both receive", file: names("true", holds), receives: true, refused: true},
+		{name: "the file receives", file: names("true", holds), refused: true},
+		{name: "this run receives", file: names("false", holds), receives: true, refused: true},
+		{name: "neither receives", file: names("false", holds)},
+		{name: "a folder beside it", file: names("true", filepath.Join(top, "state2", "proof.json")), receives: true},
+		{name: "a relative one", file: names("true", "state/proof.json"), receives: true},
+		{name: "none", file: "upload:\n  receiver: true\n", receives: true},
+		{name: "no settings", receives: true},
+		{name: "a key nobody knows", file: names("true", holds) + "  more: 1\n", receives: true},
+	}
+	if link := filepath.Join(top, "link"); os.Symlink(chosen, link) == nil {
+		cases = append(cases, asked{name: "through a link", file: names("true", filepath.Join(link, "proof.json")), refused: true})
+	}
+	at := filepath.Join(top, "bridge.yaml")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(at, []byte(tc.file), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg := &Config{Upload: UploadConfig{Receiver: tc.receives, ReceiverProofFile: filepath.Join(top, "apart", "proof.json")}}
+			err := cfg.CheckFiledReceiverProof(at, chosen)
+			if refused := err != nil; refused != tc.refused {
+				t.Errorf("CheckFiledReceiverProof says %v, want a refusal: %v", err, tc.refused)
+			}
+		})
+	}
+	if err := (&Config{}).CheckFiledReceiverProof(filepath.Join(top, "none.yaml"), chosen); err != nil {
+		t.Errorf("a file that is not there refuses: %v", err)
+	}
+}
