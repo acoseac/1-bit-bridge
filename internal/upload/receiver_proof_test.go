@@ -576,6 +576,26 @@ func TestAClaimCountsAtEveryStart(t *testing.T) {
 	}
 }
 
+// TestAStagingFolderThatCannotBeListedKeepsNoCommit: a session in the library itself needs
+// nothing of the staging folder. Without the setting it ends as ever while that cannot be
+// listed, and only a file that it did not place itself is not called stored then. With the
+// setting nothing is answered, since a claim there is not seen.
+func TestAStagingFolderThatCannotBeListedKeepsNoCommit(t *testing.T) {
+	f, g := upFile{"Album/01.flac", pattern(1, 3000)}, upFile{"Album/02.flac", pattern(2, 3000)}
+	b := newReceivingBridge(t, false)
+	s := b.send(t, sender, f, g)
+	putFile(t, b.at(g.path), g.body)
+	b.staging = t.TempDir()
+	b.begin()
+	must(t, os.WriteFile(b.places(b.root)[0].dir, nil, 0o600))
+	wantLines(t, "the commit", b.commit(t, s.ID), []string{stored(f), "exists " + g.path + ": a file is there already"})
+
+	m := mounted(t, b)
+	if got := m.check(t, f); len(got) != 1 || !strings.HasPrefix(got[0], "error: ") {
+		t.Errorf("a check with the setting: %q, want an error", got)
+	}
+}
+
 // TestAFileInOtherLettersIsNotCalledStored: storage can find a file under its name in
 // other letters too, where the database knows it by one of them alone. While anything
 // waits for the document in a library folder, a file there that the database does not know

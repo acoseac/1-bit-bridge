@@ -212,7 +212,8 @@ func (m *Manager) ready(ctx context.Context, root string) error {
 // bringBack goes through the sessions of root (leftBy), and tells whether all they have
 // left could be read. What keeps one of them from it is no fault of the others, but for a
 // library that is away and a database that does not answer. In the library itself lies
-// nothing that was received for the document, and only with all set is it gone through.
+// nothing that was received for the document, and only with all set is it gone through:
+// then a staging folder that cannot be listed is an error too.
 func (m *Manager) bringBack(ctx context.Context, root string, all bool) (whole bool, err error) {
 	whole = true
 	for _, at := range m.places(root) {
@@ -221,7 +222,11 @@ func (m *Manager) bringBack(ctx context.Context, root string, all bool) (whole b
 		}
 		entries, err := os.ReadDir(at.dir)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return false, classifyStagingError("", err)
+			if all && !at.inside {
+				return false, classifyStagingError("", err)
+			}
+			whole = false
+			logger.Warn("what received sessions have left could not be listed", "dir", at.dir, "err", fsutil.ErrorWithoutPath(err))
 		}
 		for _, e := range entries {
 			if !e.IsDir() || !isID(e.Name()) {
