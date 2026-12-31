@@ -7,10 +7,10 @@ import (
 	"maps"
 	"net/http"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -140,16 +140,8 @@ func TestACancelAtAnyMoment(t *testing.T) {
 			if was := s.was(); len(was) != 0 {
 				t.Errorf("after a restart the library is asked %q", was)
 			}
-			all := st.Left.Count == 0 && len(h.Files(cloudcopy.OutcomeReceived)) == 0
-			if err := h.Job.StartCopy(t.Context(), h.Here(), st.PlanID); all != errors.Is(err, cloudcopy.ErrNothingToCopy) || !all && err != nil {
+			if err := h.Job.StartCopy(t.Context(), h.Here(), st.PlanID); err != nil {
 				t.Fatalf("with %d files left, the same copy is answered %v", st.Left.Count, err)
-			}
-			if all {
-				fates, _ := h.Fates(h.Copy())
-				if !reflect.DeepEqual(fates, s.want) {
-					t.Errorf("the cancelled copy came to %v", fates)
-				}
-				return
 			}
 			h.Finishes(s.want)
 			maps.Copy(s.had, s.sent)
@@ -158,6 +150,48 @@ func TestACancelAtAnyMoment(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestACancelInTheLaterTry, when nothing is left but that: the copy can be begun again all
+// the same, and the file gets its later try then, once. A copy that has come to its end
+// cannot.
+func TestACancelInTheLaterTry(t *testing.T) {
+	s := pair2(t)
+	h, one := s.home, "Music/A/1.flac"
+	h.Move(one, "aside.flac")
+	h.Begin()
+	h.Finishes(cloudcopy.Fates{cloudcopy.OutcomeCopied: {"Music/A/2.flac"}, cloudcopy.OutcomeUnreadable: {one}})
+	if err := h.Job.StartCopy(t.Context(), h.Here(), h.Copy().PlanID); !errors.Is(err, cloudcopy.ErrNothingToCopy) {
+		t.Errorf("a copy that has come to its end is answered %v", err)
+	}
+
+	s = pair2(t)
+	h = s.home
+	h.Move(one, "aside.flac")
+	s.on(func(w http.ResponseWriter, r *http.Request, library http.Handler) {
+		if asking(r) == "check" && s.about("A/1.flac") == 2 {
+			h.Move("aside.flac", one)
+		}
+		library.ServeHTTP(w, r)
+	})
+	in, held := make(chan struct{}), atomic.Bool{}
+	h.On(func(step string) {
+		if step == cloudcopy.StepAsked && s.last() == "chunk" && s.about("A/1.flac") == 2 && !held.Swap(true) {
+			close(in)
+			for h.Job.CopyStatus().State == cloudcopy.CopyRunning {
+				time.Sleep(time.Millisecond)
+			}
+		}
+	})
+	h.Begin()
+	cloudcopy.Within(t, in, "the later try")
+	press(t, func() error { return h.Job.CancelCopy(t.Context()) })
+	if st := h.Comes(cloudcopy.CopyCancelled); st.Left.Count != 0 || len(h.Files(cloudcopy.OutcomeUnreadable)) != 1 {
+		t.Fatalf("cancelled in the later try, the copy is %s with %d files left", brief(st), st.Left.Count)
+	}
+	h.Leaves()
+	press(t, func() error { return h.Job.StartCopy(t.Context(), h.Here(), h.Copy().PlanID) })
+	h.Finishes(s.want)
 }
 
 // TestTheBridgeCanDieInACancel, before and after its write, before and after its record is
@@ -256,12 +290,13 @@ func TestASignOutAtAnyMoment(t *testing.T) {
 			h.Hands.Free(nil)
 			h.Enter(s.token)
 			passing(h)
+			s.back()
 			h.Plan("Music")
 			h.Ready()
 			h.Begin()
 			h.Finishes(cloudcopy.Fates{
 				cloudcopy.OutcomeCopied: {"Music/A/1 long.flac", "Music/A/2.flac", "Music/A/3 late.flac", "Music/B/changed.flac", "Music/B/same.flac",
-					"Music/C/4.flac", "Music/C/gone.flac", "Music/D/5.flac"},
+					"Music/C/4.flac", "Music/C/gone.flac", "Music/D/5.flac", "Music/" + comesBack},
 				cloudcopy.OutcomeOther: {"Music/B/other.flac"},
 			})
 		})

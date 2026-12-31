@@ -1,8 +1,12 @@
 package cloudcopy_test
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
+	"net/http"
+	"os"
 	"runtime"
 	"slices"
 	"strings"
@@ -21,10 +25,26 @@ type scene struct {
 	want cloudcopy.Fates
 	sent map[string]string // what the library gets, by its names there
 	had  map[string]string // and what it had before
+
+	slow   []string // what it says it has received, and stores no earlier than at stored
+	stored time.Time
 }
 
-// scenes is a scene with its files in the library folder Music. One of them, late, is
-// received at first and stored only four minutes after the plan.
+// comesBack is a file of a scene that is away until its later try.
+const comesBack = "D/back.flac"
+
+// back puts comesBack in its place again, where it is not there and its folder is.
+func (s *scene) back() {
+	err := os.Link(s.home.At("back.flac"), s.home.At("Music/"+comesBack))
+	if err != nil && !errors.Is(err, fs.ErrExist) && !errors.Is(err, fs.ErrNotExist) {
+		s.t.Error(err)
+	}
+}
+
+// scenes is a scene with its files in the library folder Music. The library has received
+// two of them, one from the copy and one before it, and stores them only four minutes after
+// the plan. Two are gone from the disk, and one of these is back once the library is asked
+// about the files that get their later try.
 func scenes(t *testing.T) *scene {
 	t.Helper()
 	c := newCloud(t)
@@ -34,6 +54,7 @@ func scenes(t *testing.T) *scene {
 	h := c.home()
 	s := &scene{cloud: c, home: h, sent: map[string]string{
 		"A/1 long.flac": music("long", 2*aChunk+7), "A/2.flac": "a short song", "A/3 late.flac": "a late song", "C/4.flac": music("4", aChunk), "D/5.flac": "the last one",
+		comesBack: "a song that was away",
 	}}
 	for name, body := range map[string]string{"B/changed.flac": "a song", "B/other.flac": "of an equal size", "B/same.flac": "sent by a bridge",
 		"C/gone.flac": "sent by a bridge", "C/size.flac": "of an equal size", "C/taken.flac": "a song", "D/away.flac": "a song"} {
@@ -46,16 +67,17 @@ func scenes(t *testing.T) *scene {
 	h.Plan("Music")
 	h.Holds(cloudcopy.Files{
 		cloudcopy.GroupToSend: {"Music/A/1 long.flac", "Music/A/2.flac", "Music/A/3 late.flac", "Music/B/changed.flac", "Music/C/4.flac",
-			"Music/C/size.flac", "Music/C/taken.flac", "Music/D/5.flac", "Music/D/away.flac"},
+			"Music/C/size.flac", "Music/C/taken.flac", "Music/D/5.flac", "Music/D/away.flac", "Music/" + comesBack},
 		cloudcopy.GroupThere: {"Music/B/other.flac", "Music/B/same.flac", "Music/C/gone.flac"},
 	})
 	h.Put("Music/B/changed.flac", "another song")
 	h.Remove("Music/D/away.flac")
+	h.Move("Music/"+comesBack, "back.flac")
 	c.loses("C/gone.flac")
 	c.has("C/size.flac", "there meanwhile!")
 	c.has("C/taken.flac", "another song that came meanwhile")
 	s.want = cloudcopy.Fates{
-		cloudcopy.OutcomeCopied:     {"Music/A/1 long.flac", "Music/A/2.flac", "Music/A/3 late.flac", "Music/B/same.flac", "Music/C/4.flac", "Music/D/5.flac"},
+		cloudcopy.OutcomeCopied:     {"Music/A/1 long.flac", "Music/A/2.flac", "Music/A/3 late.flac", "Music/B/same.flac", "Music/C/4.flac", "Music/D/5.flac", "Music/" + comesBack},
 		cloudcopy.OutcomeOther:      {"Music/B/other.flac", "Music/C/taken.flac"},
 		cloudcopy.OutcomeChanged:    {"Music/B/changed.flac"},
 		cloudcopy.OutcomeGone:       {"Music/C/gone.flac"},
@@ -63,8 +85,16 @@ func scenes(t *testing.T) *scene {
 		cloudcopy.OutcomeUnreadable: {"Music/D/away.flac"},
 	}
 	s.had = c.files()
-	stored := h.Hands.Now().Add(4 * time.Minute)
-	c.late(func(name string) bool { return name == "A/3 late.flac" && h.Hands.Now().Before(stored) })
+	s.slow, s.stored = []string{"A/3 late.flac", "B/same.flac"}, h.Hands.Now().Add(4*time.Minute)
+	c.late(func(name string) bool { return slices.Contains(s.slow, name) && h.Hands.Now().Before(s.stored) })
+	stores := c.wire
+	c.on(func(w http.ResponseWriter, r *http.Request, library http.Handler) {
+		if all := c.checks(); asking(r) == "check" && len(all) > 0 &&
+			!slices.ContainsFunc(all[len(all)-1], func(f asked) bool { return f.Path != comesBack && f.Path != "D/away.flac" }) {
+			s.back()
+		}
+		stores(w, r, library)
+	})
 	c.was()
 	h.Batches(3, 1<<20)
 	h.Pressed(time.Hour) // no press is answered but once it is done
@@ -86,11 +116,17 @@ func (s *scene) ends(lost map[string]time.Time) {
 }
 
 // arrives requires that the copy comes to its end as it does undisturbed: every file has
-// its outcome, the library has what was to be sent and no more, and no session is left.
-// Of these the files called lost are gone from the library since.
+// its outcome, none is called copied from before it was stored, the library has what was to
+// be sent and no more, and no session is left. Of these the files called lost are gone from
+// the library since.
 func (s *scene) arrives(lost map[string]time.Time) {
 	s.t.Helper()
 	_, files := s.home.Finishes(s.want)
+	for _, name := range s.slow {
+		if at := files["Music/"+name].At; at.Before(s.stored) {
+			s.t.Errorf("%s was stored at %v, and is called copied at %v", name, s.stored, at)
+		}
+	}
 	for name, at := range lost {
 		if f := files["Music/"+name]; !f.At.Equal(at) {
 			s.t.Errorf("%s was copied at %v by what the disk had, and now at %v", name, at, f.At)
@@ -156,6 +192,37 @@ func stepOf(t *testing.T, what string) int {
 		t.Fatalf("the library is never asked for %s", what)
 	}
 	return at
+}
+
+// TestTheDiskKeepsEachWord: what it calls copied it goes on calling so from one step of the
+// copy to the next, by the same time. And it has what became of a file in one place, the
+// record of the batch under way or the file's own row: the step from the one to the other
+// is one, before which the batch is done again and after which it is over.
+func TestTheDiskKeepsEachWord(t *testing.T) {
+	s := scenes(t)
+	var before cloudcopy.Disk
+	all := 0
+	s.home.On(func(step string) {
+		now, err := s.home.Kept()
+		if err != nil {
+			t.Errorf("at step %d the disk cannot be read: %v", all+1, err)
+		}
+		for name, at := range before.Copied {
+			if !now.Copied[name].Equal(at) {
+				t.Errorf("at step %d (%s) the disk said that %s was copied at %v, and says %v", all+1, step, name, at, now.Copied[name])
+			}
+		}
+		if len(now.Twice) != 0 {
+			t.Errorf("at step %d (%s) the disk has the outcome of %q in the record of their batch and beside them", all+1, step, now.Twice)
+		}
+		before, all = now, all+1
+		s.home.Hands.Move(time.Millisecond) // so that a later try is dated after the first
+	})
+	s.begins()
+	s.ends(nil)
+	if s.home.Stop(); all < 80 || len(before.Copied) < 6 {
+		t.Errorf("after %d steps the disk calls %d files copied", all, len(before.Copied))
+	}
 }
 
 // TestTheBridgeCanDieAnywhereInACopy: before and after each write of the copy and each

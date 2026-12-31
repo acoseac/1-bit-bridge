@@ -40,13 +40,14 @@ func atCall(h *cloudcopy.Home, n int, what func()) {
 }
 
 // judged requires that the copy has said nothing of a file but what it says of it when
-// nothing disturbs it, though it is not at its end.
+// nothing disturbs it, though it is not at its end: one can be received still, and the one
+// that comes back be away.
 func (s *scene) judged(st cloudcopy.CopyStatus) {
 	s.t.Helper()
 	fates, _ := s.home.Fates(st)
 	for outcome, names := range fates {
 		for _, name := range names {
-			if !slices.Contains(s.want[outcome], name) && outcome != cloudcopy.OutcomeReceived {
+			if !slices.Contains(s.want[outcome], name) && outcome != cloudcopy.OutcomeReceived && (outcome != cloudcopy.OutcomeUnreadable || name != "Music/"+comesBack) {
 				s.t.Errorf("%s is called %s", name, outcome)
 			}
 		}

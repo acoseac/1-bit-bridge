@@ -1,11 +1,14 @@
 package cloudcopy
 
 import (
+	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
 	"testing"
+	"time"
 )
 
 // planDB is the database of plans in a directory of its own.
@@ -96,6 +99,47 @@ func TestAFileIsInAPlanOnce(t *testing.T) {
 	got, err := s.page(t.Context(), 1, GroupToSend, "", 0, 10)
 	if err != nil || len(got) != 2 || got[0].size != 5 || got[0].song != "" || got[1].size != 7 || got[1].song != "a.wv" {
 		t.Errorf("the plan holds %+v (%v)", got, err)
+	}
+}
+
+// TestWhatCannotBeMadeAgainIsOnTheDisk when its write returns: the copy, whose record says
+// what was sent, and the plan that is ready. Both are written by a connection that syncs
+// each commit, and by no other; the parts of a plan go by one that does not.
+func TestWhatCannotBeMadeAgainIsOnTheDisk(t *testing.T) {
+	s := planDB(t)
+	plan := &planHead{State: PlanMaking}
+	if err := s.begin(t.Context(), plan); err != nil {
+		t.Fatal(err)
+	}
+	only, err := s.sure.Conn(t.Context()) // the one that it has
+	if err != nil {
+		t.Fatal(err)
+	}
+	const normal, full = 1, 2 // SQLite's numbers for them
+	var sure, fullfsync, parts int
+	if err := errors.Join(only.QueryRowContext(t.Context(), `PRAGMA synchronous`).Scan(&sure),
+		only.QueryRowContext(t.Context(), `PRAGMA fullfsync`).Scan(&fullfsync),
+		s.db.QueryRowContext(t.Context(), `PRAGMA synchronous`).Scan(&parts)); err != nil || sure != full || fullfsync != 1 || parts != normal {
+		t.Errorf("the connections sync at %d, with fullfsync at %d, and at %d (%v), want %d, 1 and %d", sure, fullfsync, parts, err, full, normal)
+	}
+	writes := map[string]func(context.Context) error{
+		"the copy": func(ctx context.Context) error { return s.keep(ctx, &copyHead{plan: plan, State: CopyRunning}, nil) },
+		"the plan": func(ctx context.Context) error { return s.finish(ctx, plan) },
+	}
+	for what, write := range writes {
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+		if err := write(ctx); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("%s is written by another connection (%v)", what, err)
+		}
+		cancel()
+	}
+	if err := only.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for what, write := range writes {
+		if err := write(t.Context()); err != nil {
+			t.Errorf("%s is not written: %v", what, err)
+		}
 	}
 }
 

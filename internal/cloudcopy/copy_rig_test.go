@@ -153,6 +153,7 @@ type Disk struct {
 	State   string               // "" for no copy
 	Session string               // the one under way that it knows by its id, "" for none
 	Copied  map[string]time.Time // when each file that it calls copied was said to be, by the name in the library
+	Twice   []string             // the files whose outcome is in the record of the batch under way and in their row
 }
 
 // Kept is what the disk has of the copy now, for any goroutine: between two steps of the
@@ -177,11 +178,15 @@ func (h *Home) Kept() (d Disk, err error) {
 	for _, f := range files {
 		d.Copied[f.name] = time.Unix(0, f.said).UTC()
 	}
-	if c.record != nil {
+	if c.record != nil && err == nil {
 		d.Session = c.record.Session
-		for _, f := range c.record.Files {
+		files, err = db.these(ctx, c.plan.id, c.batch)
+		for i, f := range c.record.Files {
 			if f.Outcome == OutcomeCopied {
 				d.Copied[f.Name] = f.At
+			}
+			if err == nil && f.Outcome != "" && files[i].outcome == f.Outcome && files[i].said == f.At.UnixNano() {
+				d.Twice = append(d.Twice, f.Name)
 			}
 		}
 	}

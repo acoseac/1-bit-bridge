@@ -95,10 +95,15 @@ func (j *Job) StartCopy(ctx context.Context, here Here, id string) error {
 		}
 		h := &copyHead{plan: plan, State: CopyRunning, Began: now, Moved: now, Outcomes: map[Outcome]tally{},
 			Left: map[string]tally{GroupToSend: plan.Groups[GroupToSend], GroupThere: plan.Groups[GroupThere]}}
-		if before := p.copy; before != nil && before.plan.ID == id { // cancelled, and begun again
+		again := int64(0)
+		if before := p.copy; before != nil && before.plan.ID == id {
 			h.Left, h.Outcomes = before.Left, before.Outcomes
+			again = h.Outcomes[OutcomeReceived].Count
+			if before.State == CopyCancelled { // and may owe these their later try
+				again += h.Outcomes[OutcomeUnreadable].Count + h.Outcomes[OutcomeUnknown].Count
+			}
 		}
-		if h.left().Count+h.Outcomes[OutcomeReceived].Count == 0 {
+		if h.left().Count+again == 0 {
 			return nil, ErrNothingToCopy
 		}
 		return h, nil
