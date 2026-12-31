@@ -304,6 +304,8 @@ func (m *Manager) lookAfter(ctx context.Context, doc sessionDoc, sid string, c c
 		}
 	} else if err != nil && !fsutil.NotThere(err) {
 		return err
+	} else if err := m.stands(doc.Root, clean); err != nil {
+		return err
 	}
 	if last {
 		return m.unclaim(doc, sid, dest, c)

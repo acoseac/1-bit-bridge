@@ -72,6 +72,7 @@ type Receipts interface {
 	MarkUploadStored(ctx context.Context, r manifest.UploadReceipt, at time.Time) (bool, error)
 	UploadReceipts(ctx context.Context, root string, paths []string) (map[string]manifest.UploadReceipt, error)
 	UnstoredUploadReceipts(ctx context.Context, root, after string, limit int) ([]manifest.UploadReceipt, error)
+	UnprovenUploads(ctx context.Context, root string) (bytes, oldest int64, err error)
 }
 
 // WithReceipts names where the receipts are kept, which a Receiver needs.
@@ -332,10 +333,10 @@ type FileAnswer struct {
 // file would read as absent.
 func (r *Receiver) Check(ctx context.Context, files []FileQuery) ([]FileAnswer, error) {
 	m := r.m
-	if err := m.ready(ctx); err != nil {
-		return nil, err
-	}
 	root, err := m.resolveRoot("")
+	if err == nil {
+		err = m.ready(ctx, root)
+	}
 	if err != nil {
 		return nil, err
 	}

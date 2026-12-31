@@ -12,6 +12,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -76,10 +77,11 @@ type proving struct {
 	waiting WaitingReceipts
 	most    int // how many files the list of what waits names
 
-	starting sync.Mutex // held while ready brings back what the last start left
-	root     string     // the library folder it has done so for
+	starting *keyedLocks // held while ready brings back what the last start left in a library folder
 
-	waits   sync.Mutex        // held over a question about the backlog and what follows from it
+	waits   sync.Mutex        // held over a question about the backlog and what follows from it, and over the rest here
+	root    string            // the library folder ready has had wait for the document
+	whole   map[string]bool   // the folders it has gone through, and whether all that lay there could be read
 	placing map[string]int64  // the bytes of each file on its way to its place, by its session's and its own id
 	claims  map[string]string // who has claimed a place in the library, by those ids, and by its path
 
@@ -163,74 +165,109 @@ func (m *Manager) waits(rec manifest.UploadReceipt) bool {
 	return rec.SHA256 != "" && rec.StoredAt == 0 && m.byProof(rec)
 }
 
-// ready brings back what the last start left, once, before anything is answered that
-// rests on it: receipts from before the setting wait for the document from now on, and
-// what claims and finished lists say has its receipts again. It is asked by everything
-// that reads the backlog or places a file. Another first library folder is a start of
-// its own.
-func (m *Manager) ready(ctx context.Context) error {
+// ready brings back what the last start left of the library folder root, once, before
+// anything is answered that rests on it: what claims and finished lists say has its
+// receipts again. How a file is proved is a claim's own, as a receipt's, so that is done
+// under any settings, for each folder a session can still commit to. Where the document
+// speaks for the folder, receipts from before the setting wait for it from now on, and a
+// folder that comes first again begins anew. It is asked by everything that reads the
+// backlog, places a file or meets one.
+func (m *Manager) ready(ctx context.Context, root string) error {
+	if m.receipts == nil {
+		return nil // no other bridge sends anything here
+	}
 	p := &m.proof
-	if p.file == "" {
+	defer p.starting.lock(root)()
+	by := m.proves(root)
+	p.waits.Lock()
+	_, done := p.whole[root]
+	done = done && (!by || p.root == root)
+	p.waits.Unlock()
+	if done {
 		return nil
 	}
-	root, err := m.resolveRoot("")
-	if err != nil {
+	if by {
+		if err := m.stands(root); err != nil {
+			return err
+		}
+		if _, err := p.waiting.ProveUploadsByDocument(ctx, root); err != nil {
+			return fmt.Errorf("%w: %w", errIndex, err)
+		}
+	}
+	whole, err := m.bringBack(ctx, root, by)
+	if err := cmp.Or(ctx.Err(), err); err != nil {
 		return err
 	}
-	p.starting.Lock()
-	defer p.starting.Unlock()
-	if p.root == root {
-		return nil
+	if by {
+		m.sayInside(root)
 	}
-	if err := m.stands(root); err != nil {
-		return err
+	p.waits.Lock()
+	defer p.waits.Unlock()
+	if p.whole[root] = whole; by {
+		p.root = root
 	}
-	if _, err := m.proof.waiting.ProveUploadsByDocument(ctx, root); err != nil {
-		return fmt.Errorf("%w: %w", errIndex, err)
-	}
-	if err := m.findClaims(ctx, root); err != nil {
-		return err
-	}
-	m.regainReceipts(ctx, map[string]bool{})
-	if err := cmp.Or(ctx.Err(), m.stands(root)); err != nil {
-		return err
-	}
-	m.sayInside(root)
-	p.root = root
 	return nil
 }
 
-// findClaims looks after every claim in the sessions of root (lookAfter), and has their
-// paths known as claimed. What keeps one of them from it is no fault of the others,
-// but for a library that is away and a database that does not answer.
-func (m *Manager) findClaims(ctx context.Context, root string) error {
-	at := m.places(root)[0]
-	if at.inside {
-		return nil
-	}
-	entries, err := os.ReadDir(at.dir)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return classifyStagingError("", err)
-	}
-	for _, e := range entries {
-		if !e.IsDir() || !isID(e.Name()) {
+// bringBack goes through the sessions of root (leftBy), and tells whether all they have
+// left could be read. What keeps one of them from it is no fault of the others, but for a
+// library that is away and a database that does not answer. In the library itself lies
+// nothing that was received for the document, and only with all set is it gone through.
+func (m *Manager) bringBack(ctx context.Context, root string, all bool) (whole bool, err error) {
+	whole = true
+	for _, at := range m.places(root) {
+		if at.inside && !all {
 			continue
 		}
-		doc := sessionDoc{Root: root, dir: filepath.Join(at.dir, e.Name())}
-		claims, err := claimsOf(doc)
-		for _, c := range claims {
-			m.proof.claimed(filepath.Join(root, filepath.FromSlash(c.Path)), e.Name()+"/"+c.FileID)
-			why := m.lookAfter(ctx, doc, e.Name(), c, false)
-			if ctx.Err() != nil || errors.Is(why, errIndex) || errors.Is(why, manifest.ErrRootNotMounted) {
-				return cmp.Or(ctx.Err(), why)
-			}
-			err = cmp.Or(err, why)
+		entries, err := os.ReadDir(at.dir)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return false, classifyStagingError("", err)
 		}
-		if err != nil {
-			logger.Warn("the claims of an upload could not all be looked after", "session", e.Name(), "err", pathless(err))
+		for _, e := range entries {
+			if !e.IsDir() || !isID(e.Name()) {
+				continue
+			}
+			err := m.leftBy(ctx, sessionDoc{Root: root, dir: filepath.Join(at.dir, e.Name())}, e.Name(), all)
+			if ctx.Err() != nil || errors.Is(err, errIndex) || errors.Is(err, manifest.ErrRootNotMounted) {
+				return false, cmp.Or(ctx.Err(), err)
+			} else if err != nil {
+				whole = false
+				logger.Warn("what a received session has left could not all be read", "session", e.Name(), "err", pathless(err))
+			}
 		}
 	}
-	return nil
+	return whole, nil
+}
+
+// leftBy looks after every claim of a session (lookAfter), and has their paths known as
+// claimed. Of one that has ended it brings back what its finished list names (regain),
+// where the document has to prove any of it, and with all set in any case.
+func (m *Manager) leftBy(ctx context.Context, doc sessionDoc, sid string, all bool) error {
+	claims, err := claimsOf(doc)
+	for _, c := range claims {
+		m.proof.claimed(filepath.Join(doc.Root, filepath.FromSlash(c.Path)), sid+"/"+c.FileID)
+		why := m.lookAfter(ctx, doc, sid, c, false)
+		if ctx.Err() != nil || errors.Is(why, errIndex) || errors.Is(why, manifest.ErrRootNotMounted) {
+			return why
+		}
+		err = cmp.Or(err, why)
+	}
+	var list endedList
+	if why := readJSONFile(doc.path(endedName), &list); errors.Is(why, fs.ErrNotExist) {
+		return err
+	} else if why != nil {
+		return why
+	}
+	if !all && !slices.ContainsFunc(list.Files, func(f endedFile) bool { return f.Proof == manifest.ProofDocument }) {
+		return nil
+	}
+	var is sessionDoc
+	if err := readJSONFile(doc.path("manifest.json"), &is); err != nil {
+		return err
+	}
+	is.Root, is.dir = doc.Root, doc.dir
+	_, _, err = m.regain(ctx, is, sid, list)
+	return cmp.Or(err, m.stands(doc.Root)) // so that its looks were at the library
 }
 
 // sayInside logs how many sessions of other bridges lie in the library itself, begun
@@ -276,6 +313,18 @@ func (p *proving) claimant(dest string) string {
 	p.waits.Lock()
 	defer p.waits.Unlock()
 	return p.claims[dest]
+}
+
+// doubts is whether a file at dest that the database does not know can be one that the
+// document has to prove, whatever the settings are now: something waits for that in its
+// library folder, root, where it can be the same file under its name in other letters, or
+// its path is claimed, or not all that the last start left there could be read.
+func (m *Manager) doubts(ctx context.Context, root, dest string) bool {
+	_, oldest, err := m.receipts.UnprovenUploads(ctx, root)
+	p := &m.proof
+	p.waits.Lock()
+	defer p.waits.Unlock()
+	return err != nil || oldest != 0 || p.claims[dest] != "" || !p.whole[root]
 }
 
 // backlog is how many bytes wait for the storage's word: those of the receipts that do,
@@ -340,10 +389,10 @@ func (r *Receiver) Backlog(ctx context.Context) (*int64, error) {
 	if m.proof.file == "" {
 		return nil, nil
 	}
-	if err := m.ready(ctx); err != nil {
-		return nil, err
-	}
 	root, err := m.resolveRoot("")
+	if err == nil {
+		err = m.ready(ctx, root)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -471,7 +520,7 @@ func (m *Manager) provePass(ctx context.Context) {
 	defer m.proof.pass.Unlock()
 	m.turnTo(root)
 	proof, why := m.readProof()
-	ready := m.ready(ctx)
+	ready := m.ready(ctx, root)
 	if _, oldest, err := m.proof.waiting.UnprovenUploads(ctx, root); ready == nil && err == nil && oldest != 0 && m.stands(root) == nil {
 		m.sayProof(why)
 		if why == nil {

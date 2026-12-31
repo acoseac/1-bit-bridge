@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -501,12 +502,170 @@ func TestAListKeepsHowItsFilesAreProved(t *testing.T) {
 	wantLines(t, "the commit once the storage has shown it", b.commit(t, s.ID), []string{stored(f)})
 }
 
+// wantWaiting holds the database to a receipt of f that waits for the document.
+func (b *mountedBridge) wantWaiting(t *testing.T, f upFile) {
+	t.Helper()
+	if rec, ok := b.receiptOf(t, f.path); !ok || rec.Proof != manifest.ProofDocument || rec.StoredAt != 0 {
+		t.Errorf("the receipt of %s is %+v (%v), want one that waits for the document", f.path, rec, ok)
+	}
+}
+
+// competing is a bridge with two sessions that bring the same file: older was begun before
+// the setting came, and lands after it. For the older one it can have another name.
+func competing(t *testing.T, f upFile, named ...string) (b *mountedBridge, older, lands string) {
+	t.Helper()
+	on, was := newReceivingBridge(t, true), f
+	for _, was.path = range named {
+	}
+	older = on.send(t, sender, was).ID
+	b = mounted(t, on)
+	return b, older, b.send(t, sender, f).ID
+}
+
+// whatIsLeft is how a file can be in the library with nothing in the database that says
+// how it is proved, as the bridge starts: its commit stopped before the receipt was
+// written, and only its claim tells of it, or the session has ended, and a power cut
+// took the receipt.
+var whatIsLeft = map[string]func(t *testing.T, b *mountedBridge, sid string){
+	"a claim": func(t *testing.T, b *mountedBridge, sid string) { b.stop(t, sid, "folders synced", 1) },
+	"a finished list": func(t *testing.T, b *mountedBridge, sid string) {
+		if got := b.commit(t, sid); len(got) != 1 || !strings.HasPrefix(got[0], "received ") {
+			t.Fatalf("the commit that lands the file: %q", got)
+		}
+		b.newIndex(t)
+		b.again()
+	},
+}
+
+// TestAClaimCountsAtEveryStart: what a claim says of a file, and a finished list, holds
+// under any settings, and in a library folder too that is not the first any more. The
+// file waits for the document, for the session that landed it and for a check, whoever
+// asks first. For an older session of the same file, whose own files a sync would have
+// called stored, it is there and no more.
+func TestAClaimCountsAtEveryStart(t *testing.T) {
+	other := t.TempDir()
+	f := upFile{"Album/01.flac", pattern(1, 3000)}
+	for what, change := range map[string]struct {
+		make  func(b *mountedBridge)
+		check []string // which speaks of the first folder
+	}{
+		"without the setting":       {func(b *mountedBridge) { b.without = true }, waitingLines(f)},
+		"with another folder first": {func(b *mountedBridge) { b.folders = []string{other, b.root} }, []string{"absent " + f.path}},
+	} {
+		for left, leave := range whatIsLeft {
+			for first := range 3 {
+				t.Run(fmt.Sprintf("%s/%s/%d", what, left, first), func(t *testing.T) {
+					b, older, lands := competing(t, f)
+					change.make(b)
+					leave(t, b, lands)
+					asks := []func(){
+						func() {
+							wantLines(t, "the older session's commit", b.commit(t, older), []string{"exists " + f.path + ": a file is there already"})
+						},
+						func() { wantLines(t, "the commit of the one that landed it", b.commit(t, lands), waitingLines(f)) },
+						func() { wantLines(t, "a check", b.check(t, f), change.check) },
+					}
+					for i := range asks {
+						asks[(first+i)%len(asks)]()
+					}
+					must(t, b.pass(t))
+					b.wantWaiting(t, f)
+				})
+			}
+		}
+	}
+}
+
+// TestAFileInOtherLettersIsNotCalledStored: storage can find a file under its name in
+// other letters too, where the database knows it by one of them alone. While anything
+// waits for the document in a library folder, a file there that the database does not know
+// is not taken for one that a sync can prove.
+func TestAFileInOtherLettersIsNotCalledStored(t *testing.T) {
+	f := upFile{"Album/01.flac", pattern(1, 3000)}
+	for left, leave := range whatIsLeft {
+		t.Run(left, func(t *testing.T) {
+			b, older, lands := competing(t, f, "album/01.flac")
+			b.without = true
+			leave(t, b, lands)
+			must(t, os.MkdirAll(b.at("album"), 0o755))
+			if err := os.Link(b.at(f.path), b.at("album/01.flac")); err != nil && !errors.Is(err, fs.ErrExist) {
+				t.Skipf("no second name can be made here: %v", err)
+			}
+			wantLines(t, "the older session's commit", b.commit(t, older), []string{"exists album/01.flac: a file is there already"})
+			if rec, ok := b.receiptOf(t, "album/01.flac"); ok {
+				t.Errorf("the receipt of the other name is %+v, want none", rec)
+			}
+		})
+	}
+}
+
+// TestWhatCannotBeReadAtAStartLeavesADoubt: a claim or a finished list that cannot be read
+// may be about any file, and one whose file cannot be looked at tells nothing of it now. So
+// the bridge reads no file any more that it has no receipt of: it is there, and a sync
+// says nothing of it. A database that does not answer fails the commit.
+func TestWhatCannotBeReadAtAStartLeavesADoubt(t *testing.T) {
+	f := upFile{"Album/01.flac", pattern(1, 3000)}
+	there := []string{"exists " + f.path + ": a file is there already"}
+	for what, c := range map[string]struct{ left, damaged string }{
+		"a claim":                    {"a claim", "*" + claimSuffix},
+		"a finished list":            {"a finished list", endedName},
+		"whose the finished list is": {"a finished list", "manifest.json"},
+	} {
+		t.Run(what, func(t *testing.T) {
+			b, older, lands := competing(t, f)
+			b.without = true
+			whatIsLeft[c.left](t, b, lands)
+			names, err := filepath.Glob(filepath.Join(b.places(b.root)[0].dir, lands, c.damaged))
+			must(t, err)
+			if len(names) != 1 {
+				t.Fatalf("the records are %q, want one", names)
+			}
+			must(t, os.WriteFile(names[0], []byte("{"), 0o600))
+			wantLines(t, "the older session's commit", b.commit(t, older), there)
+		})
+	}
+	for left, leave := range whatIsLeft {
+		t.Run("a look at the file of "+left, func(t *testing.T) {
+			if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+				t.Skip("every folder can be read here")
+			}
+			b, older, lands := competing(t, f)
+			b.without = true
+			leave(t, b, lands)
+			folder := filepath.Dir(b.at(f.path))
+			must(t, os.Chmod(folder, 0))
+			t.Cleanup(func() { _ = os.Chmod(folder, 0o755) })
+			if got := b.check(t, f); len(got) != 1 || !strings.HasPrefix(got[0], "error: ") {
+				t.Errorf("a check of a folder that cannot be read: %q", got)
+			}
+			must(t, os.Chmod(folder, 0o755))
+			wantLines(t, "the older session's commit", b.commit(t, older), there)
+		})
+		t.Run("a database that takes nothing, with "+left, func(t *testing.T) {
+			b, older, lands := competing(t, f)
+			b.without = true
+			leave(t, b, lands)
+			why := errors.New("disk I/O error")
+			b.keeps.refuse.Store(&why)
+			for range 2 {
+				if got := b.commit(t, older); len(got) != 1 || !strings.HasPrefix(got[0], "error: "+errIndex.Error()) {
+					t.Errorf("the older session's commit: %q, want the database's error", got)
+				}
+			}
+			b.keeps.refuse.Store(nil)
+			wantLines(t, "its commit once the database writes again", b.commit(t, older), there)
+			b.wantWaiting(t, f)
+		})
+	}
+}
+
 // TestASessionBegunWithTheSettingCallsNothingStoredByASync: two sessions bring the same
 // file. The first one has placed it as its commit stops at the limit, and the database
 // loses the receipt. The next start is one without the setting, or has another library
 // folder first, and the second session meets the file. No sync says anything of it
-// there, so it is not read and gets no receipt. The first session has its claim still,
-// and what it brings now waits for the document too.
+// there, so it is not read, and what the database has of it is what the first one's claim
+// says. That session has the claim still, and what it brings now waits for the document
+// too.
 func TestASessionBegunWithTheSettingCallsNothingStoredByASync(t *testing.T) {
 	other := t.TempDir()
 	for what, change := range map[string]func(b *mountedBridge){
@@ -524,9 +683,7 @@ func TestASessionBegunWithTheSettingCallsNothingStoredByASync(t *testing.T) {
 			change(b)
 			b.again()
 			wantLines(t, "the second commit", b.commit(t, second.ID), []string{"exists " + f.path + ": a file is there already"})
-			if rec, ok := b.receiptOf(t, f.path); ok {
-				t.Errorf("the receipt is %+v, want none", rec)
-			}
+			b.wantWaiting(t, f)
 			cannot := "failed " + g.path + ": the library's storage cannot place a file without the risk of replacing one"
 			wantLines(t, "the first commit, asked again", b.commit(t, first.ID), []string{waits(f), cannot})
 			b.recv.rename = fsutil.RenameNoReplace

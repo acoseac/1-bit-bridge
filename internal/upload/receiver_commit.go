@@ -97,7 +97,7 @@ func (r *Receiver) Commit(ctx context.Context, sid string) (*Received, error) {
 	} else if err != nil {
 		return nil, err
 	}
-	if err := m.ready(ctx); err != nil {
+	if err := m.ready(ctx, doc.Root); err != nil {
 		return nil, err
 	}
 	res, done, err := m.receiveAll(ctx, doc, sid)
@@ -257,7 +257,8 @@ func wasThere(fd fileDoc, why string) (FileAnswer, manifest.UploadReceipt) {
 // that landed as the bridge stopped, before its receipt was written. Where the
 // proof document speaks for the library, or did as the session began, the claim of
 // the file, mine, says which one that is, and since when it can have come to the
-// storage. Without a claim nothing is read there.
+// storage. Without a claim nothing is read there, nor in any library where the
+// file can be one that another session brought for the document to prove (doubts).
 func (m *Manager) meet(ctx context.Context, doc sessionDoc, sid string, fd fileDoc, st fileState, whole bool, info fs.FileInfo, mine *claim) (FileAnswer, manifest.UploadReceipt) {
 	receipts, err := m.receipts.UploadReceipts(ctx, doc.Root, []string{fd.RelPath})
 	if err != nil {
@@ -271,7 +272,8 @@ func (m *Manager) meet(ctx context.Context, doc sessionDoc, sid string, fd fileD
 	if mine != nil && mine.landed(info) {
 		return m.landed(ctx, doc, sid, fd, st, mine.receipt(doc.Root, sid), true)
 	}
-	byProof := m.proofKind(doc.Root, doc.Proof) == manifest.ProofDocument
+	byProof := m.proofKind(doc.Root, doc.Proof) == manifest.ProofDocument ||
+		m.doubts(ctx, doc.Root, filepath.Join(doc.Root, filepath.FromSlash(fd.RelPath)))
 	if byProof && info.Size() == 0 && !(known && isOf(rec, info)) {
 		sayEmpty(sid, fd.RelPath)
 		return wasThere(fd, reasonEmpty)
@@ -713,32 +715,60 @@ func (m *Manager) regain(ctx context.Context, doc sessionDoc, sid string, list e
 	}
 	receipts, err := m.receipts.UploadReceipts(ctx, doc.Root, paths)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("%w: %w", errIndex, err)
 	}
 	for _, f := range list.Files {
+		if f.SHA256 == "" {
+			continue // it was never this session's
+		}
 		rec := manifest.UploadReceipt{Root: doc.Root, Path: f.Path, Size: f.Size, ModTimeNS: f.ModTimeNS,
 			SHA256: f.SHA256, Owner: doc.Owner, Session: sid, ReceivedAt: f.ReceivedAt, Proof: m.proofKind(doc.Root, f.Proof)}
 		have, ok := receipts[f.Path]
 		if ok && have.Size == rec.Size && have.ModTimeNS == rec.ModTimeNS && have.SHA256 == rec.SHA256 {
 			continue // nothing was lost, and a look at storage far away takes its time
 		}
-		if ok && stillOf(have) || !stillFits(rec) {
+		if ok && stillOf(have) {
+			continue
+		} else if there, err := stillThere(rec); err != nil {
+			return nil, nil, err
+		} else if !there {
 			continue
 		}
-		// Asked again under the lock a commit places a file under, which writes
-		// a receipt of its own.
-		unlock := m.destLocks.lock(destLockKey(fileOf(rec)))
-		now, err := m.receipts.UploadReceipts(ctx, doc.Root, []string{f.Path})
-		if have, ok := now[f.Path]; ok && stillOf(have) {
-			rec = have
-		} else if err == nil && stillFits(rec) {
-			err = m.receipts.PutUploadReceipt(ctx, rec)
-		}
-		unlock()
-		if err != nil {
+		if receipts[f.Path], err = m.regainOne(ctx, rec); err != nil {
 			return nil, nil, err
 		}
-		receipts[f.Path] = rec
 	}
 	return receipts, paths, nil
+}
+
+// regainOne writes rec, and answers it, or the receipt its file has by now: that is asked
+// again under the lock a commit places a file under, which writes one of its own.
+func (m *Manager) regainOne(ctx context.Context, rec manifest.UploadReceipt) (manifest.UploadReceipt, error) {
+	defer m.destLocks.lock(destLockKey(fileOf(rec)))()
+	now, err := m.receipts.UploadReceipts(ctx, rec.Root, []string{rec.Path})
+	if have, ok := now[rec.Path]; ok && stillOf(have) {
+		return have, nil
+	}
+	if err == nil {
+		var there bool
+		if there, err = stillThere(rec); err != nil || !there {
+			return rec, err
+		}
+		err = m.receipts.PutUploadReceipt(ctx, rec)
+	}
+	if err != nil {
+		err = fmt.Errorf("%w: %w", errIndex, err)
+	}
+	return rec, err
+}
+
+// stillThere is stillFits, but for a look that fails at a file the proof document has to
+// prove. Taken for one that is not there, it would leave the file without its receipt, and
+// then a sync could have it called stored.
+func stillThere(rec manifest.UploadReceipt) (bool, error) {
+	there, err := isThere(rec)
+	if err != nil && rec.Proof == manifest.ProofDocument {
+		return false, unreadable(rec.Root, rec.Path, err)
+	}
+	return there, nil
 }

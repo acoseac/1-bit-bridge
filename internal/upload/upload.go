@@ -225,8 +225,9 @@ func NewManager(cfg Config, roots func() []string, opts ...Option) *Manager {
 		oneVolume: transcode.SameVolume,
 		limit:     libraryLimit{read: readLimit, walk: fsutil.WalkConfigured, turn: newKeyedLocks()},
 		recv:      newReceiving(),
-		proof:     proving{most: mostProofFiles, placing: map[string]int64{}, claims: map[string]string{}},
-		now:       time.Now,
+		proof: proving{most: mostProofFiles, starting: newKeyedLocks(), whole: map[string]bool{},
+			placing: map[string]int64{}, claims: map[string]string{}},
+		now: time.Now,
 		// A new file, never one that is there. Its mode is a staged file's
 		// (openStagedFile), and the one it keeps in the library.
 		openCopy: func(name string) (copyFile, error) {
@@ -475,7 +476,7 @@ func (m *Manager) create(decls []FileDecl, opts CreateOptions, owner string) (*S
 		return nil, err
 	}
 	if owner != "" {
-		if err := m.ready(context.Background()); err != nil {
+		if err := m.ready(context.Background(), root); err != nil {
 			return nil, err
 		}
 		if err := m.roomInBacklog(context.Background(), root); err != nil {
