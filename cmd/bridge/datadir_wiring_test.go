@@ -68,6 +68,7 @@ func TestEveryProductionReaderOfALibraryIsGivenTheDataDirectory(t *testing.T) {
 		"cmd/bridge/upscale.go: bridgefs.New",
 		"cmd/bridge/upscale.go: bridgefs.New(cfg.LibraryRoots).WithDataDir(fsutil.DataDir{Dir: cfg.DataDir})",
 		"internal/api/api.go: bridgefs.New",
+		"internal/fs/fs.go: New(r.Roots()).WithDataDir(r.dataDir)",
 		"internal/integrity/library_layout.go: fsutil.IdentifyDataDir(l.DataDir)",
 	}
 	if !slices.Equal(got, want) {

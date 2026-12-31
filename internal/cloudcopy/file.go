@@ -45,6 +45,9 @@ const (
 type Library struct {
 	URL   string
 	Token Secret
+	// Grant names the sign-in and opens nothing: what was made under one is told
+	// from another's by it. Job.Library fills it in, and record.library does not.
+	Grant string
 }
 
 // record is one state of the bridge's one sign-in. A record is replaced and
@@ -81,8 +84,8 @@ func (r record) none(reason string) record {
 	return record{reason: reason, forgotten: r.forgotten}
 }
 
-// fileForm is the file's form, and beside a request's body the one place where
-// a secret's own value is written down.
+// fileForm is the file's form, and beside what a request carries the one place
+// where a secret's own value is written down.
 type fileForm struct {
 	Version      int       `json:"version"`
 	Step         string    `json:"step"`

@@ -129,7 +129,7 @@ func TestAnAnswerOfSomethingInBetween(t *testing.T) {
 		"202 with the library's":  code(202, "rate_limited"),
 	}
 	for _, status := range []int{301, 302, 303, 307, 308} {
-		answers[fmt.Sprint(status)] = said(status, "", "Location", elsewhere.URL+"/v1/uploads/sessions")
+		answers[fmt.Sprint(status)] = said(status, "", "Location", cloudcopy.Named(elsewhere.URL)+"/v1/uploads/sessions")
 	}
 	for name, answer := range answers {
 		t.Run(name, func(t *testing.T) {
@@ -170,8 +170,8 @@ func TestALibraryWithAnotherCertificateIsToldNothing(t *testing.T) {
 	l.asks("list create a@0 commit")
 }
 
-// TestTheTokenGoesOverHTTPSAlone: an address without TLS, or with more in it
-// than a library's has, is not even connected to.
+// TestTheTokenGoesOverHTTPSAlone: an address without TLS, with a number for a
+// name, or with more in it than a library's has, is not even connected to.
 func TestTheTokenGoesOverHTTPSAlone(t *testing.T) {
 	var calls atomic.Int32
 	elsewhere := httptest.NewUnstartedServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
@@ -187,7 +187,7 @@ func TestTheTokenGoesOverHTTPSAlone(t *testing.T) {
 	at := elsewhere.Listener.Addr().String()
 	_, l, h := pair(t)
 	h.write("a.flac", "a")
-	for _, address := range []string{"http://" + at, "HTTP://" + at, "//" + at, at, "https://ada@" + at, "https://" + at + "?a=b", "https://" + at + "#a", ""} {
+	for _, address := range []string{"http://" + at, "HTTP://" + at, "//" + at, at, "https://" + at, "https://ada@" + at, "https://" + at + "?a=b", "https://" + at + "#a", ""} {
 		h.library.URL, h.record = address, nil
 		if why, _ := h.stops(cloudcopy.KindNotUnderstood, h.batch("a.flac")); why.Cause != "the library's address" {
 			t.Errorf("a run to %q ended with %+v", address, *why)
@@ -219,7 +219,7 @@ func TestNothingGoesOutUnderAnotherSignIn(t *testing.T) {
 		"signed in to another account at the same address": {func(h *home) {
 			h.signIn, h.library.Token = "sign-in 2", cloudcopy.NewSecret("the other account's")
 		}, cloudcopy.KindOtherRecord, 2},
-		"signed in to another library": {func(h *home) { h.library.URL = elsewhere.URL }, cloudcopy.KindOtherRecord, 2},
+		"signed in to another library": {func(h *home) { h.library.URL = cloudcopy.Named(elsewhere.URL) }, cloudcopy.KindOtherRecord, 2},
 	} {
 		t.Run(name, func(t *testing.T) {
 			a, l, h := pair(t)

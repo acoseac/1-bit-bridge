@@ -178,7 +178,7 @@ The file holds one whole number and nothing else, for example `500000000000` for
 
 ## Signing in to 1-bit Cloud
 
-A bridge at home can sign in to your account at 1-bit Cloud, so that a later version can copy your music to your library there. **Nothing is copied yet.** This version signs in and out, and its console has no page for that so far, only the requests such a page will make. It is off until you turn it on in `bridge.yaml`, or with the `BRIDGE_CLOUD_COPY_ENABLED` variable (`true`), and restart the bridge:
+A bridge at home can sign in to your account at 1-bit Cloud, so that a later version can copy your music to your library there. **Nothing is copied yet.** This version signs in and out, and shows what a copy would take and whether it fits. Its console has no page for that so far, only the requests such a page will make. It is off until you turn it on in `bridge.yaml`, or with the `BRIDGE_CLOUD_COPY_ENABLED` variable (`true`), and restart the bridge:
 
 ```yaml
 cloudCopy:
@@ -187,6 +187,10 @@ cloudCopy:
 
 - **It asks nobody before you do.** With the switch on, the bridge sends nothing to 1-bit Cloud (`https://cloud.1-bit.app`) until somebody starts a sign-in in its console. A restart goes on with what was started, and starts nothing of its own.
 - **Signing in:** the bridge tells the service its library's name and gets a short code. You approve the code in the 1-bit app, signed in to your account. The bridge then holds a permission that can only add music to that one library.
+- **What a copy would take:** once signed in, the bridge makes a plan when you ask for one: of whole library folders, of albums, of playlists or of mixes. It lists the files, and asks your library in 1-bit Cloud by their names and sizes which of them it has and how much room there is. It sends no file. Whatever would stay behind is counted and named with its reason, for example two files with one name, a kind of file your library does not take, or a song that was not found on the disk.
+- **There is no plan where something cannot be looked at.** If a library folder or a folder in it cannot be listed, for example because its disk is not connected, or if a file cannot be looked at, the bridge names the folder instead. A plan that left music out without a word would look like one of everything. A file that is there but cannot be opened does not stop the plan: it is counted and named, with the reason.
+- **A plan says what was seen while its list was made.** It does not promise that every byte can be read, or that nothing changes afterwards.
+- **The plan is kept in `cloud-copy.db`** in the data directory, until the next one is ready or you sign out. It no longer holds once you change the library folders or restore a backup, and the bridge says so. No backup holds it.
 - **Signing out ends that permission** in your account. While the service cannot be reached, the permission may still exist there: the bridge says so, and tries again until the service confirms that it is over. You can have the bridge forget the sign-in instead. Then remove the bridge in your account yourself: the bridge keeps saying so, after a restart too, until you sign in again.
 - **Sign out before you turn the switch off**, or go back to an older version. The bridge then asks the service nothing, so a permission you leave behind stays in your account.
 - **The permission is kept in `cloud-copy.json`** in the data directory, for the bridge's own user alone. It is the only copy of what can end the permission from here, so don't delete it while the bridge is signed in. No backup holds it: restoring one neither brings an old sign-in back nor changes the one that stands.

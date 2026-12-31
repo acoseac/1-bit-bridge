@@ -14,14 +14,14 @@ import (
 // route answers is its Status, which has no secret in it.
 
 // cloudCopy is the sign-in a route asks, nil once the route is refused. The
-// home-network socket asks for no password, so all three are refused there,
-// whatever the state: a visitor could sign this bridge in to an account of
-// their own, and the owner's music would later go to it.
+// home-network socket asks for no password, so every route of the sign-in and of
+// the plan is refused there, whatever the state: a visitor could sign this bridge
+// in to an account of their own, and the owner's music would later go to it.
 func (s *Server) cloudCopy(w http.ResponseWriter, r *http.Request) *cloudcopy.Job {
 	switch {
 	case onLANSocket(r):
 		writeError(w, http.StatusForbidden, "cloud_copy_not_here",
-			"the console asks for no password on its home-network address, so it offers no sign-in to 1-bit Cloud there: open it on the bridge's own computer")
+			"the console asks for no password on its home-network address, so it offers neither the sign-in to 1-bit Cloud nor a copy there: open it on the bridge's own computer")
 	case s.deps.CloudCopy == nil:
 		writeError(w, http.StatusNotFound, "cloud_copy_disabled",
 			"this bridge does not sign in to 1-bit Cloud: cloudCopy.enabled is off, or it is a demo bridge")

@@ -187,24 +187,29 @@ type limits struct {
 	trust *tls.Config // the certificates to trust, nil for the system's
 	// within gives a request its time, nil for context.WithTimeout.
 	within func(context.Context, time.Duration) (context.Context, context.CancelFunc)
+	// dial makes a connection, nil for the network's, by the system's proxy.
+	dial func(ctx context.Context, network, address string) (net.Conn, error)
 }
 
 // dialing is the transport of one session. Its connections are kept between the
 // requests and closed with life, whatever a request that was given up has left
 // on them. A dead line is found by the pings where the library speaks HTTP/2,
 // and by the request's limit where it does not.
-func dialing(life context.Context, trust *tls.Config) *http.Transport {
-	dialer := &net.Dialer{Timeout: connectLimit}
+func dialing(life context.Context, by limits) *http.Transport {
+	dial, proxy := (&net.Dialer{Timeout: connectLimit}).DialContext, http.ProxyFromEnvironment
+	if by.dial != nil {
+		dial, proxy = by.dial, nil
+	}
 	return &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
+		Proxy: proxy,
 		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-			conn, err := dialer.DialContext(ctx, network, address)
+			conn, err := dial(ctx, network, address)
 			if err == nil {
 				context.AfterFunc(life, func() { _ = conn.Close() })
 			}
 			return conn, err
 		},
-		TLSClientConfig:     trust,
+		TLSClientConfig:     by.trust,
 		TLSHandshakeTimeout: connectLimit,
 		ForceAttemptHTTP2:   true,
 		HTTP2: &http.HTTP2Config{
@@ -238,9 +243,9 @@ func (l *lent) takeBack() {
 	l.rest = nil
 }
 
-// uploadRequest builds every request to a library, and nothing else here
-// reveals its token: it goes to that library's address, over https alone, and
-// in the header alone.
+// uploadRequest builds every request of a session, and nothing else in it
+// reveals the library's token: it goes to that library's address, over https
+// alone, and in the header alone. The plan's own requests are client.do's.
 func uploadRequest(ctx context.Context, to Library, method, path string, body []byte) (*http.Request, *lent, error) {
 	if !libraryAddress(to.URL) {
 		return nil, nil, errors.New("cloudcopy: not an address of a library")

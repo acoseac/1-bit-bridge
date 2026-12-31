@@ -120,7 +120,7 @@ type session struct {
 func Send(ctx context.Context, batch Batch) ([]Result, error) {
 	life, end := context.WithCancel(context.Background())
 	defer end()
-	s := &session{batch: batch, by: dialing(life, batch.limits.trust), buf: make([]byte, maxChunk)}
+	s := &session{batch: batch, by: dialing(life, batch.limits), buf: make([]byte, maxChunk)}
 	defer s.by.CloseIdleConnections()
 	names := map[string]bool{}
 	for i, f := range batch.Files {

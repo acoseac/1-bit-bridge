@@ -63,7 +63,7 @@ func TestTheTokenIsNowhereButInItsHeader(t *testing.T) {
 		"another server": func(_ *line, h *home) {
 			h.trust = &tls.Config{ServerName: "elsewhere.invalid", RootCAs: h.trust.RootCAs}
 		},
-		"nobody there": func(_ *line, h *home) { h.library.URL = "https://127.0.0.1:1" },
+		"nobody there": func(_ *line, h *home) { h.library.URL = cloudcopy.Named("https://127.0.0.1:1") },
 		"no address":   func(_ *line, h *home) { h.library.URL = "http://" + strings.TrimPrefix(h.library.URL, "https://") },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -258,7 +258,7 @@ func TestMemoryDoesNotGrowWithAFile(t *testing.T) {
 	results, err := cloudcopy.Send(t.Context(), cloudcopy.Batch{
 		Files: []cloudcopy.BatchFile{{Name: "big.wav", Seen: seen, Open: open}},
 		Library: func() (cloudcopy.Library, string, bool) {
-			return cloudcopy.Library{URL: srv.URL, Token: cloudcopy.NewSecret("token")}, "sign-in", true
+			return cloudcopy.Library{URL: cloudcopy.Named(srv.URL), Token: cloudcopy.NewSecret("token")}, "sign-in", true
 		},
 		SaveRecord: func(cloudcopy.SessionRecord) error { return nil },
 		Pause:      func(context.Context) { most = max(most, now()); looks++ },

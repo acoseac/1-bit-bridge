@@ -87,6 +87,10 @@ func New(roots []string) *Resolver {
 // WithDataDir keeps the bridge's own data directory out of r, before r is shared.
 func (r *Resolver) WithDataDir(d fsutil.DataDir) *Resolver { r.dataDir = d; return r }
 
+// Snapshot is r with the roots it has now, which a later SetRoots does not reach,
+// for work that may outlive a change of them.
+func (r *Resolver) Snapshot() *Resolver { return New(r.Roots()).WithDataDir(r.dataDir) }
+
 // CheckDataDir is the data directory's Check of abs, a path about to be read.
 func (r *Resolver) CheckDataDir(abs string) error { return r.dataDir.Check(abs, r.Roots()) }
 

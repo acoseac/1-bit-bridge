@@ -46,7 +46,7 @@ func TestEveryCodeOfTheProtocolHasItsKind(t *testing.T) {
 // TestTheTransportOfASession: production trusts the system's certificates alone,
 // keeps its connection, and finds a dead line without counting single bytes.
 func TestTheTransportOfASession(t *testing.T) {
-	by := dialing(t.Context(), Batch{}.limits.trust)
+	by := dialing(t.Context(), Batch{}.limits)
 	defer by.CloseIdleConnections()
 	if by.TLSClientConfig != nil || by.DisableKeepAlives || !by.ForceAttemptHTTP2 || by.TLSHandshakeTimeout != 10*time.Second {
 		t.Errorf("the transport is %+v", by)
@@ -144,7 +144,7 @@ func TestEachAnswerHasItsBound(t *testing.T) {
 // KiB a second are 512 seconds, and fifteen for every other one, which is the
 // time PROTOCOL.md gives its routes.
 func TestEveryRequestHasItsLimit(t *testing.T) {
-	s := asking(dialing(t.Context(), nil), 1)
+	s := asking(dialing(t.Context(), limits{}), 1)
 	for method, want := range map[string]time.Duration{
 		http.MethodPost: 15 * time.Minute, http.MethodGet: 15 * time.Minute, http.MethodDelete: 15 * time.Minute,
 		http.MethodPut: 10 * time.Minute,

@@ -542,7 +542,7 @@ func newHome(t testing.TB, l *line) *home {
 	must(t, err)
 	t.Cleanup(func() { _ = root.Close() })
 	return &home{t: t, dir: dir, root: root, line: l, signIn: "sign-in 1", at: func(string) {},
-		library: cloudcopy.Library{URL: l.srv.URL, Token: cloudcopy.NewSecret(l.attic.token)},
+		library: cloudcopy.Library{URL: cloudcopy.Named(l.srv.URL), Token: cloudcopy.NewSecret(l.attic.token)},
 		trust:   l.srv.Client().Transport.(*http.Transport).TLSClientConfig}
 }
 
