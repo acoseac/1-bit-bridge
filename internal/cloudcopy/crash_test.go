@@ -264,8 +264,11 @@ func TestALostConfirmationIsAskedForUntilItComes(t *testing.T) {
 	for start := r.Hands.Now(); r.Hands.Now().Sub(start) < 5*time.Hour; {
 		wait := Within(t, r.Hands.waits, "the next wait")
 		asked = append(asked, "ack")
+		if got := r.Script.Paths(); !slices.Equal(got, asked) {
+			t.Fatalf("while the service is away the bridge asked %v, want %v", got, asked)
+		}
 		if st := r.Job.Status(); st.State != StateFetching || st.Reason == "" {
-			t.Fatalf("while the service is away: %+v", st)
+			t.Errorf("while the service is away: %+v", st)
 		}
 		if _, ok := r.Job.Library(); ok {
 			t.Fatal("a token is given out without a 204 for it")
