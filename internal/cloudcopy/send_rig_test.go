@@ -540,6 +540,9 @@ type home struct {
 	saves   []cloudcopy.SessionRecord
 	refuses func(cloudcopy.SessionRecord) error // the disk, for a save that fails
 	waits   []time.Duration
+	whys    []string // of each wait, its kind and its cause
+	moved   int      // how often the engine said that something has
+	now     func() time.Time
 	at      func(step string) // told each step of the engine, on its goroutine, before it is taken
 	trust   *tls.Config
 }
@@ -550,7 +553,7 @@ func newHome(t testing.TB, l *line) *home {
 	root, err := os.OpenRoot(dir)
 	must(t, err)
 	t.Cleanup(func() { _ = root.Close() })
-	return &home{t: t, dir: dir, root: root, line: l, signIn: "sign-in 1", at: func(string) {},
+	return &home{t: t, dir: dir, root: root, line: l, signIn: "sign-in 1", at: func(string) {}, now: time.Now,
 		library: cloudcopy.Library{URL: cloudcopy.Named(l.srv.URL), Token: cloudcopy.NewSecret(l.attic.token)},
 		trust:   l.srv.Client().Transport.(*http.Transport).TLSClientConfig}
 }
@@ -674,12 +677,15 @@ func (h *home) send(ctx context.Context, batch []cloudcopy.BatchFile) (results [
 			return nil
 		},
 		Pause: func(context.Context) { h.at("pause") },
-		Sleep: func(_ context.Context, d time.Duration) {
+		Sleep: func(_ context.Context, d time.Duration, why cloudcopy.SessionError) {
 			if h.waits = append(h.waits, d); len(h.waits) > 1000 {
 				h.t.Fatalf("the run waits for ever; it asked %.300s …", h.line.requests())
 			}
+			h.whys = append(h.whys, string(why.Kind)+" "+why.Cause)
 			h.at("sleep")
 		},
+		Moved: func() { h.moved++ },
+		Now:   func() time.Time { return h.now() },
 	}.Tested(h.trust, h.within))
 }
 
@@ -693,8 +699,8 @@ func (h *home) holds(batch []cloudcopy.BatchFile, results []cloudcopy.Result, er
 	h.t.Helper()
 	if err == nil && len(saves) > 0 {
 		for i, f := range saves[len(saves)-1].Files {
-			if f.Outcome != results[i].Outcome || f.Reason != results[i].Reason {
-				h.t.Errorf("the last save says %q (%s) of %s, and the run %+v", f.Outcome, f.Reason, f.Name, results[i])
+			if f.Outcome != results[i].Outcome || f.Reason != results[i].Reason || !f.At.Equal(results[i].At) {
+				h.t.Errorf("the last save says %q (%s) of %s at %s, and the run %+v", f.Outcome, f.Reason, f.Name, f.At, results[i])
 			}
 		}
 	}
@@ -702,6 +708,11 @@ func (h *home) holds(batch []cloudcopy.BatchFile, results []cloudcopy.Result, er
 		h.t.Fatalf("%d results for %d files", len(results), len(batch))
 	}
 	for i, r := range results {
+		// A file without an outcome has no time either, which a run that is done
+		// leaves none of.
+		if r.At.IsZero() && (err == nil || r.Outcome != cloudcopy.OutcomeUnknown) || r.At.After(h.now()) {
+			h.t.Errorf("%s is %s at %s", batch[i].Name, r.Outcome, r.At)
+		}
 		if r.Outcome != cloudcopy.OutcomeCopied {
 			continue
 		}
@@ -725,7 +736,7 @@ func (h *home) holds(batch []cloudcopy.BatchFile, results []cloudcopy.Result, er
 		}
 	}
 	record, _ := json.Marshal(h.saves)
-	if said := fmt.Sprintf("%v %+v %#v %s", err, results, results, record); strings.Contains(said, h.line.attic.token) {
+	if said := fmt.Sprintf("%v %+v %#v %s %q", err, results, results, record, h.whys); strings.Contains(said, h.line.attic.token) {
 		h.t.Errorf("the token is in what the run leaves: %s", said)
 	}
 }

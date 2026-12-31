@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/cloudcopy"
 )
@@ -269,6 +270,77 @@ func TestARunThatHasOnlyItsEndLeft(t *testing.T) {
 		t.Errorf("the record was saved %d times, want 4", len(h.saves))
 	}
 }
+
+// TestTheEndComesBeforeTheReading: a record in which every file has its outcome
+// may have a session to give up, and a library out of reach may be asked for that
+// for hours. No file is read again for a try that fails.
+func TestTheEndComesBeforeTheReading(t *testing.T) {
+	a, l, h := pair(t)
+	batch, want := mixed(a, h, "Album")
+	l.on("chunk", pass, pass, pass, spoiled, spoiled)
+	h.at = nth("saved", 4, func() { panic(died{}) })
+	if _, err := h.send(t.Context(), batch); err != errDied {
+		t.Fatal(err)
+	}
+	reads := 0
+	h.at = func(step string) {
+		if step == "pause" {
+			reads++
+		}
+	}
+	l.on("delete", swallowed, code(http.StatusConflict, "a_new_word"))
+	h.stops(cloudcopy.KindNotReached, batch)
+	h.stops(cloudcopy.KindNotUnderstood, batch)
+	if reads != 0 {
+		t.Errorf("the run stopped %d times to read, before the session was given up", reads)
+	}
+	h.becomes(strings.Replace(want, "copied copied", "copied damaged", 1), batch)
+}
+
+// TestAnOutcomeKeepsItsTime: what the library said is of the moment it said it,
+// however long the run then reads or waits, and a run after a restart hands that
+// time on. What it finds out itself has a time of its own.
+func TestAnOutcomeKeepsItsTime(t *testing.T) {
+	a, l, h := pair(t)
+	batch, want := mixed(a, h, "Album")
+	clock := time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)
+	h.now = func() time.Time { return clock }
+	hour := func(n int) time.Time { return time.Date(2026, 12, 31, 10+n, 0, 0, 0, time.UTC) }
+	is := func(results []cloudcopy.Result, hours ...int) {
+		t.Helper()
+		for i, n := range hours {
+			if !results[i].At.Equal(hour(n)) {
+				t.Errorf("%s is %s at %s, want %s", batch[i].Name, results[i].Outcome, results[i].At, hour(n))
+			}
+		}
+	}
+	l.on("create", meanwhile(func() { clock = hour(1) }))
+	l.on("commit", func(l *leg) { clock = hour(2); pass(l) })
+	later := func(step string) {
+		if step == "save" && clock.Equal(hour(2)) {
+			clock = hour(3) // the run is not over yet, and the answer is an hour old
+		}
+	}
+	h.at = later
+	is(h.becomes(want, batch), 2, 2, 2, 1, 2)
+
+	// The disk has every outcome, and a day later the bridge starts again.
+	clock = hour(24)
+	a.loses("Album/long.flac")
+	h.write("Album/even.flac", music("another", aChunk))
+	h.t = quietly{t} // it says that long.flac is copied, of a time at which it was
+	results, err := h.send(t.Context(), batch)
+	h.t = t
+	if want := strings.Replace(want, "copied copied", "copied changed", 1); err != nil || outcomes(results) != want {
+		t.Fatalf("the run ended with %v and %+v, want %s", err, results, want)
+	}
+	is(results, 2, 24, 2, 1, 2)
+}
+
+// quietly is a test that a helper's complaint about one thing does not fail.
+type quietly struct{ testing.TB }
+
+func (q quietly) Errorf(format string, args ...any) { q.Logf(format, args...) }
 
 // TestARecordWithoutADigestProvesNothing: the digest is what ties the library's
 // word to a file at home. Where the caller's disk has lost it, the file is not

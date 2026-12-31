@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -328,9 +329,10 @@ func TestASessionThatGoesInTheMiddle(t *testing.T) {
 	}
 }
 
-// TestACommitThatFailsAFile: what the library failed is tried once more, and
-// sent again where the library has lost it. What it has whole is not sent
-// again, and neither is a file with any other answer.
+// TestACommitThatFailsAFile: what the library failed is tried again, and sent
+// again where the library has lost it, until two commits in a row have settled
+// nothing. What it has whole is not sent again, and neither is a file with any
+// other answer.
 func TestACommitThatFailsAFile(t *testing.T) {
 	// failing has the library fail a.flac so often as it is about to place it.
 	failing := func(times int) func(*testing.T, *attic) {
@@ -351,8 +353,9 @@ func TestACommitThatFailsAFile(t *testing.T) {
 		want   string
 		asks   string
 	}{
-		"once":      {failing(1), "copied copied", "status commit"},
-		"and again": {failing(2), "failed copied", "status commit status delete"},
+		"once":                {failing(1), "copied copied", "status commit"},
+		"and again":           {failing(2), "copied copied", "status commit status commit"},
+		"and once more after": {failing(3), "failed copied", "status commit status commit status delete"},
 		"since its staged bytes are others now": {func(t *testing.T, a *attic) {
 			should(t, os.WriteFile(a.parts()["a.flac"], []byte(music("x", aChunk+1)), 0o600))
 		}, "copied copied", "status a@0 a@1 commit"},
@@ -374,6 +377,47 @@ func TestACommitThatFailsAFile(t *testing.T) {
 				t.Errorf("the reason is %q", results[0].Reason)
 			}
 		})
+	}
+}
+
+// TestTwoCommitsThatSettleNothing end a session, whichever they are.
+func TestTwoCommitsThatSettleNothing(t *testing.T) {
+	a, l, h := pair(t)
+	h.write("a.flac", music("a", aChunk+1))
+	looks := func(paths []string) error {
+		if len(paths) == 1 && filepath.Base(paths[0]) == "a.flac" {
+			return errors.New("away")
+		}
+		return nil
+	}
+	a.looks.Store(&looks)
+	h.becomes("failed", h.batch("a.flac"))
+	l.asks("create a@0 a@1 commit status commit status delete")
+}
+
+// TestALibraryThatTakesOneFileACommit fails the others each time, as one does that
+// has no more room for files on their way to its storage: every commit has brought
+// one in, so the next one follows, with no byte sent again and no file given up.
+func TestALibraryThatTakesOneFileACommit(t *testing.T) {
+	a, l, h := pair(t)
+	var names []string
+	for i := range 6 {
+		names = append(names, fmt.Sprintf("%d.flac", i))
+		h.write(names[i], music(names[i], aChunk+1))
+	}
+	room := atomic.Int32{}
+	looks := func(paths []string) error {
+		if len(paths) == 1 && strings.HasSuffix(paths[0], ".flac") && room.Add(-1) < 0 {
+			return errors.New("away")
+		}
+		return nil
+	}
+	a.looks.Store(&looks)
+	l.on("commit", slices.Repeat([]trick{before(func() { room.Store(1) })}, len(names))...)
+	h.becomes("copied copied copied copied copied copied", h.batch(names...))
+	l.asks("create 0@0 0@1 1@0 1@1 2@0 2@1 3@0 3@1 4@0 4@1 5@0 5@1" + strings.Repeat(" commit status", 5) + " commit")
+	if h.moved != 12+6 {
+		t.Errorf("the caller was told %d times that something moved, want once a chunk and once a commit", h.moved)
 	}
 }
 
@@ -405,7 +449,9 @@ func TestAWordNobodyKnows(t *testing.T) {
 }
 
 // TestTheLastCommitHasTheLastWord: between two commits of one session somebody
-// takes a file away that the first one had stored. It is not called copied.
+// takes two files away that the first one had stored, and puts another in the place
+// of one. That one is not called copied any more, and the other is once it was sent
+// again.
 func TestTheLastCommitHasTheLastWord(t *testing.T) {
 	a, l, h := pair(t)
 	h.write("a.flac", "a")
@@ -425,8 +471,8 @@ func TestTheLastCommitHasTheLastWord(t *testing.T) {
 		a.loses("c.flac")
 		a.put("c.flac", "another program's")
 	}))
-	h.becomes("copied failed other", h.batch("a.flac", "b.flac", "c.flac"))
-	l.asks("create a@0 b@0 c@0 commit status commit status delete")
+	h.becomes("copied copied other", h.batch("a.flac", "b.flac", "c.flac"))
+	l.asks("create a@0 b@0 c@0 commit status commit status b@0 commit")
 }
 
 // TestAFileThatIsGoneFromAnEndedSession: the commit's answer is lost, and

@@ -56,8 +56,8 @@ func TestTheEngineLogsNothing(t *testing.T) {
 func TestTheTokenIsNowhereButInItsHeader(t *testing.T) {
 	for name, plan := range map[string]func(*line, *home){
 		"no answer":    func(l *line, _ *home) { l.on("create", swallowed); l.on("list", swallowed) },
-		"a refusal":    func(l *line, _ *home) { l.on("create", said(503, `{"error":"space_unknown"}`)) },
-		"a long word":  func(l *line, h *home) { l.on("chunk", said(503, `{"error":"`+h.line.attic.token+`"}`)) },
+		"a refusal":    func(l *line, _ *home) { l.on("create", said(507, `{"error":"insufficient_storage"}`)) },
+		"a long word":  func(l *line, h *home) { l.on("chunk", said(400, `{"error":"`+h.line.attic.token+`"}`)) },
 		"no sense":     func(l *line, h *home) { l.on("commit", said(200, h.line.attic.token)) },
 		"another kind": func(l *line, h *home) { l.on("commit", said(200, `{"files":[{"path":{"`+h.line.attic.token+`":1}}]}`)) },
 		"another server": func(_ *line, h *home) {
@@ -75,6 +75,10 @@ func TestTheTokenIsNowhereButInItsHeader(t *testing.T) {
 			}
 		})
 	}
+	_, l, h := pair(t)
+	h.write("a.flac", "a")
+	l.on("chunk", said(503, `{"error":"`+l.attic.token+`"}`))
+	h.becomes("copied", h.batch("a.flac")) // after a wait, whose reason the caller hears
 }
 
 // TestARunLeavesNothingRunning ends runs in every way, again and again. Each
@@ -263,7 +267,11 @@ func TestMemoryDoesNotGrowWithAFile(t *testing.T) {
 		},
 		SaveRecord: func(cloudcopy.SessionRecord) error { return nil },
 		Pause:      func(context.Context) { most = max(most, now()); looks++ },
-		Sleep:      func(context.Context, time.Duration) { t.Error("there was something to wait for") },
+		Sleep: func(context.Context, time.Duration, cloudcopy.SessionError) {
+			t.Error("there was something to wait for")
+		},
+		Moved: func() {},
+		Now:   time.Now,
 	}.Tested(srv.Client().Transport.(*http.Transport).TLSClientConfig, nil))
 	if err != nil || outcomes(results) != "copied" {
 		t.Fatalf("the run ended with %v and %+v", err, results)

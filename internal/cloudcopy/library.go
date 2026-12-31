@@ -2,6 +2,7 @@ package cloudcopy
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -11,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -280,11 +282,45 @@ func uploadRequest(ctx context.Context, to Library, method, path string, body []
 	return req, buffer, nil
 }
 
-// ask sends one request of the session and has read take its answer, nil where
-// that has no body. It asks for the library first, every time, and never keeps
-// what it is told: somebody can have signed out, and in to another account,
+// patient makes a request, and again while what it ends with is of one of these
+// kinds: after the wait the library asked for, or else after waits that grow. It
+// ends with the caller's context alone. Waiting here is what keeps the session, its
+// record and what was read of the files at home, which a new run reads again.
+func (s *session) patient(ctx context.Context, request func() error, with ...Kind) error {
+	for wait := minWait; ; wait = min(wait*3/2, maxWait) {
+		err := request()
+		why := about(err)
+		if !slices.Contains(with, why.Kind) {
+			return err
+		}
+		s.batch.Sleep(ctx, cmp.Or(why.Wait, wait), why)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+	}
+}
+
+// ask is askOnce for a library that cannot just now: such a refusal is its own
+// word that nothing was done, so the same request is made again (patient). A
+// chunk that its disk failed is counted instead (send).
+func (s *session) ask(ctx context.Context, method, path string, body []byte, want int, read func(*json.Decoder) error) (err error) {
+	waited := s.patient(ctx, func() error {
+		if err = s.askOnce(ctx, method, path, body, want, read); method == http.MethodPut && about(err).Cause == wireInternal {
+			return nil
+		}
+		return err
+	}, KindNotAvailable)
+	if waited != nil {
+		return waited
+	}
+	return err
+}
+
+// askOnce sends one request of the session and has read take its answer, nil
+// where that has no body. It asks for the library first, every time, and never
+// keeps what it is told: somebody can have signed out, and in to another account,
 // while a file was read, and nothing of this session may go there.
-func (s *session) ask(ctx context.Context, method, path string, body []byte, want int, read func(*json.Decoder) error) error {
+func (s *session) askOnce(ctx context.Context, method, path string, body []byte, want int, read func(*json.Decoder) error) error {
 	to, signIn, ok := s.batch.Library()
 	if !ok || to.URL != s.rec.Library || signIn != s.rec.SignIn {
 		return &SessionError{Kind: KindSignedOut}

@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -28,13 +29,12 @@ func (l *line) reach(what string) {
 	}
 }
 
-// TestEachRefusalHasItsKind: what the library cannot do now ends the run with
-// what kind it is and the wait it asked for, within the bounds. The error names
-// the code and never quotes the library, and the next run finishes.
+// TestEachRefusalHasItsKind: what no wait of the run's own would change ends it,
+// with what kind it is and the wait the library asked for, within the bounds. The
+// error names the code and never quotes the library, and the next run finishes.
 func TestEachRefusalHasItsKind(t *testing.T) {
 	const (
 		full  = cloudcopy.KindFull
-		later = cloudcopy.KindNotAvailable
 		never = cloudcopy.KindNotSupported
 		odd   = cloudcopy.KindNotUnderstood
 	)
@@ -46,22 +46,9 @@ func TestEachRefusalHasItsKind(t *testing.T) {
 		kind   cloudcopy.Kind
 		wait   time.Duration
 	}{
-		{"create", 429, "rate_limited", "7", later, 7 * time.Second},
-		{"list", 429, "rate_limited", "0", later, 5 * time.Second},
-		{"status", 429, "rate_limited", "86400", later, 5 * time.Minute},
-		{"commit", 429, "rate_limited", "soon", later, 0},
 		{"create", 507, "insufficient_storage", "", full, 0},
 		{"chunk", 507, "insufficient_storage", "60", full, time.Minute},
 		{"commit", 507, "insufficient_storage", "", full, 0},
-		{"create", 503, "space_unknown", "", later, 0},
-		{"chunk", 503, "space_unknown", "", later, 0},
-		{"create", 409, "root_not_mounted", "", later, 0},
-		{"commit", 409, "root_not_mounted", "", later, 0},
-		{"create", 503, "library_unreadable", "", later, 0},
-		{"create", 503, "library_read_only", "", later, 0},
-		{"commit", 503, "storage_unavailable", "", later, 0},
-		{"status", 503, "upload_tokens_unreadable", "", later, 0},
-		{"create", 500, "internal", "", later, 0},
 		{"create", 409, "no_replace_unsupported", "", never, 0},
 		{"create", 409, "storage_not_durable", "", never, 0},
 		{"create", 404, "not_found", "", never, 0},
@@ -69,11 +56,8 @@ func TestEachRefusalHasItsKind(t *testing.T) {
 		{"create", 400, "bad_request", "", odd, 0},
 		{"create", 413, "too_large", "", odd, 0},
 		{"chunk", 413, "too_large", "", odd, 0},
-		{"create", 500, "a_new_word", "", later, 0},
 		{"chunk", 418, "a_new_word", "", odd, 0},
-		// It settles files, and only where it is what the protocol has it be.
-		{"create", 403, "invalid_request", "", odd, 0},
-		{"create", 500, "invalid_request", "", later, 0},
+		{"create", 403, "invalid_request", "", odd, 0}, // it settles files with the status 400 alone
 	} {
 		t.Run(strings.Join(strings.Fields(fmt.Sprintf("%s %d %s %s", c.at, c.status, c.code, c.after)), " "), func(t *testing.T) {
 			_, l, h := pair(t)
@@ -93,6 +77,72 @@ func TestEachRefusalHasItsKind(t *testing.T) {
 				t.Errorf("the outcomes are %s", outcomes(results))
 			}
 			h.becomes("copied", batch)
+		})
+	}
+}
+
+// TestALibraryThatCannotJustNow is asked the same thing again, for as long as the
+// caller waits: after the wait it names, within the bounds, or else after waits
+// that grow. The caller is told why each time. No byte is sent twice, no file is
+// read again at home, and the session and its record stay the ones they were.
+func TestALibraryThatCannotJustNow(t *testing.T) {
+	for _, c := range []struct {
+		at     string
+		status int
+		code   string
+		after  string // its Retry-After
+		waits  string
+	}{
+		{"create", 429, "rate_limited", "7", "7s 7s"},
+		{"list", 429, "rate_limited", "0", "5s 5s"},
+		{"status", 429, "rate_limited", "86400", "5m0s 5m0s"},
+		{"commit", 429, "rate_limited", "soon", "5s 7.5s"},
+		{"create", 503, "storage_unavailable", "60", "1m0s 1m0s"},
+		{"commit", 503, "storage_unavailable", "60", "1m0s 1m0s"},
+		{"commit", 503, "storage_unavailable", "", "5s 7.5s"},
+		{"chunk", 503, "storage_unavailable", "60", "1m0s 1m0s"},
+		{"create", 503, "space_unknown", "", "5s 7.5s"},
+		{"chunk", 503, "space_unknown", "", "5s 7.5s"},
+		{"create", 409, "root_not_mounted", "", "5s 7.5s"},
+		{"commit", 409, "root_not_mounted", "", "5s 7.5s"},
+		{"create", 503, "library_unreadable", "", "5s 7.5s"},
+		{"create", 503, "library_read_only", "", "5s 7.5s"},
+		{"status", 503, "upload_tokens_unreadable", "", "5s 7.5s"},
+		{"create", 500, "internal", "", "5s 7.5s"},
+		{"commit", 500, "internal", "", "5s 7.5s"},
+		{"create", 500, "a_new_word", "", "5s 7.5s"},
+		{"create", 500, "invalid_request", "", "5s 7.5s"}, // it settles files with the status 400 alone
+	} {
+		t.Run(strings.Join(strings.Fields(fmt.Sprintf("%s %d %s %s", c.at, c.status, c.code, c.after)), " "), func(t *testing.T) {
+			// A run with that request in it and no refusal, for what it asks and how
+			// often it reads.
+			run := func(tricks ...trick) (asked []string, read, saves int, h *home) {
+				_, l, h := pair(t)
+				h.write("a.flac", music("a", 2*aChunk+1))
+				l.reach(c.at)
+				l.on(c.at, tricks...)
+				h.at = func(step string) {
+					if step == "pause" {
+						read++
+					}
+				}
+				h.becomes("copied", h.batch("a.flac"))
+				return strings.Fields(l.requests()), read, len(h.saves), h
+			}
+			want, readOnce, savedOnce, _ := run()
+			no := code(c.status, c.code, "Retry-After", c.after)
+			got, read, saves, h := run(no, no)
+			if len(got) != len(want)+2 || !slices.Equal(slices.Compact(got), slices.Compact(want)) || read != readOnce || saves != savedOnce {
+				t.Errorf("the bridge asked %v and stopped %d times to read, with %d saves; without the refusal %v, %d and %d",
+					got, read, saves, want, readOnce, savedOnce)
+			}
+			cause := c.code
+			if cause == "a_new_word" || cause == "invalid_request" {
+				cause = "an unknown code"
+			}
+			if why := "not-available " + cause; spelled(h.waits) != c.waits || !slices.Equal(h.whys, []string{why, why}) {
+				t.Errorf("the waits were %s for %q, want %s for %q", spelled(h.waits), h.whys, c.waits, why)
+			}
 		})
 	}
 }
