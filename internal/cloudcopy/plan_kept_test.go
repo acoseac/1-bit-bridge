@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -162,6 +163,20 @@ func TestAPlanOfAnotherSignInIsNone(t *testing.T) {
 	}
 }
 
+// ofVersion makes a database at the path at with a plan in it, as a release has
+// it whose tables have this version.
+func ofVersion(t *testing.T, at string, version int) {
+	t.Helper()
+	db, err := sql.Open("sqlite", dsn.File(at, "_pragma=journal_mode(WAL)"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(fmt.Sprintf(`CREATE TABLE plans (id INTEGER, head TEXT); INSERT INTO plans VALUES (1, '{"state":"ready"}'); PRAGMA user_version = %d`, version)); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestAnotherFileInThePlansPlace is neither read as a plan nor written over: the
 // feature says that it cannot use its own file, at the start and at a press, and
 // a sign-out takes it away. What a link there leads to stays as it is.
@@ -186,16 +201,8 @@ func TestAnotherFileInThePlansPlace(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
-		"a later release's": func(t *testing.T, at string) {
-			db, err := sql.Open("sqlite", dsn.File(at, "_pragma=journal_mode(WAL)"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer db.Close()
-			if _, err := db.Exec(`CREATE TABLE plans (id INTEGER, head TEXT); INSERT INTO plans VALUES (1, 'new'); PRAGMA user_version = 2`); err != nil {
-				t.Fatal(err)
-			}
-		},
+		"a later release's":               func(t *testing.T, at string) { ofVersion(t, at, 3) },
+		"version 1, which no release had": func(t *testing.T, at string) { ofVersion(t, at, 1) },
 	} {
 		t.Run(what, func(t *testing.T) {
 			h := newCloud(t).home()

@@ -2,6 +2,7 @@ package cloudcopy
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"io/fs"
 	"path/filepath"
@@ -57,7 +58,8 @@ type Choice struct {
 // planHead is a plan but for its files. It holds for one library, one sign-in,
 // the library folders of the press and one epoch of the index (stale).
 type planHead struct {
-	id      int64
+	id      int64            // the row's, whose files are the plan's; a later database gives it again
+	ID      string           `json:"id"` // random, and no other plan's: what it is called outside
 	State   string           `json:"state"`
 	Reason  string           `json:"reason,omitempty"`
 	Folder  string           `json:"folder,omitempty"` // the one that Reason is about
@@ -267,7 +269,7 @@ func (j *Job) Plan(here Here, choice Choice) error {
 	lib, _ := j.library()
 	p := j.plans
 	p.pressed()
-	p.last = &planHead{State: PlanMaking, Made: j.clock.now().UTC(), Kind: choice.Kind, IDs: choice.IDs, Names: choice.Names,
+	p.last = &planHead{ID: rand.Text(), State: PlanMaking, Made: j.clock.now().UTC(), Kind: choice.Kind, IDs: choice.IDs, Names: choice.Names,
 		Library: lib.URL, Grant: lib.Grant}
 	p.files, p.asked = 0, 0
 	p.order = &making{planner: p, seams: p.seams, press: p.press, here: here, choice: choice, head: *p.last,

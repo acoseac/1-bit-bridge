@@ -168,16 +168,23 @@ func NewHome(t testing.TB, s Setup) *Home {
 	h.Open()
 	h.Start()
 	h.Rests()
+	h.Enter(s.Token)
+	return h
+}
+
+// Enter signs h in, from no sign-in at all, with token for its library.
+func (h *Home) Enter(token string) {
+	h.t.Helper()
+	h.Script.Forget()
 	h.Script.Answer("ask", "ack")
 	redeemed := h.Script.need("redeem, approved")
-	h.Script.On(PathRedeem, Raw(redeemed.Status, redeemed.Headers, strings.Replace(redeemed.Response, RecordedToken, s.Token, 1)))
+	h.Script.On(PathRedeem, Raw(redeemed.Status, redeemed.Headers, strings.Replace(redeemed.Response, RecordedToken, token, 1)))
 	h.SignIn()
 	h.Waits(5 * time.Second)
 	h.Pass(5 * time.Second)
 	h.Rests()
 	h.Asks("upload-grants", "redeem", "ack")
 	h.Is(StateSignedIn, "")
-	return h
 }
 
 // Open opens the index and what reads it, as a bridge's start does.
@@ -426,8 +433,8 @@ func (h *Home) Ready() (PlanStatus, Files) {
 		h.t.Fatalf("the plan is %q for %q about %q, want ready: %+v", st.State, st.Reason, st.Folder, st)
 	}
 	groups := st.Groups
-	if len(groups) != len(planGroups) {
-		h.t.Errorf("the status names %d groups, want all %d", len(groups), len(planGroups))
+	if len(groups) != len(planGroups) || st.ID == "" {
+		h.t.Errorf("the status of the plan %q names %d groups, want all %d", st.ID, len(groups), len(planGroups))
 	}
 	if st.MayNotBothFit != nil {
 		groups = append(slices.Clone(groups), *st.MayNotBothFit)

@@ -171,9 +171,11 @@ func TestTheConsoleShowsWhatACopyWouldTake(t *testing.T) {
 }
 
 // TestThePagesOfAGroup are of one plan: the place behind one is none in the next
-// plan, and none at all in words of somebody's own.
+// plan, and none at all in words of somebody's own. That holds for the first plan
+// of a new sign-in too, whose database numbers its plans and files from the start.
 func TestThePagesOfAGroup(t *testing.T) {
-	h := newCloud(t).home()
+	there := newCloud(t)
+	h := there.home()
 	for n := range 401 {
 		h.Put(fmt.Sprintf("Music/%03d.flac", n), "a song")
 	}
@@ -191,6 +193,33 @@ func TestThePagesOfAGroup(t *testing.T) {
 	c.plans(cloudcopy.ChoiceSources, "Music")
 	h.Ready()
 	c.asks(http.MethodGet, "plan/files?group=to-send&after="+page.Next, "", http.StatusConflict, "cloud_copy_no_plan")
+
+	signOut(t, h)
+	h.Enter(there.token)
+	c.plans(cloudcopy.ChoiceSources, "Music")
+	h.Ready()
+	c.asks(http.MethodGet, "plan/files?group=to-send&after="+page.Next, "", http.StatusConflict, "cloud_copy_no_plan")
+}
+
+// TestEachPlanHasANameOfItsOwn, which the console tells: two of the same choice,
+// made at one reading of the clock, are two all the same.
+func TestEachPlanHasANameOfItsOwn(t *testing.T) {
+	h := newCloud(t).home()
+	h.Songs("Music/1.flac")
+	c := consoleOf(t, h)
+	c.plans(cloudcopy.ChoiceSources, "Music")
+	h.Ready()
+	one := c.asks(http.MethodGet, "plan", "", http.StatusOK, cloudcopy.PlanReady)
+	c.plans(cloudcopy.ChoiceSources, "Music")
+	h.Ready()
+	two := c.asks(http.MethodGet, "plan", "", http.StatusOK, cloudcopy.PlanReady)
+	if one["madeAt"] == nil || one["madeAt"] != two["madeAt"] {
+		t.Fatalf("the clock went on between %v and %v", one["madeAt"], two["madeAt"])
+	}
+	name, _ := one["id"].(string)
+	if another, _ := two["id"].(string); len(name) < 20 || len(another) < 20 || name == another {
+		t.Errorf("the plans are called %q and %q", name, another)
+	}
 }
 
 // TestAPlanOfAnAlbum takes the album's songs and, of a folder that is theirs

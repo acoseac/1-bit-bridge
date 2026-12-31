@@ -24,8 +24,8 @@ import (
 const PlanFileName = "cloud-copy.db"
 
 // planVersion is the version of planTables. A database of any other is another
-// release's, and is left as it is.
-const planVersion = 1
+// release's, and is left as it is; no release has had 1.
+const planVersion = 2
 
 const planTables = `
 	CREATE TABLE plans (
@@ -51,7 +51,7 @@ const planTables = `
 	CREATE INDEX files_by_name ON files (plan, name);
 	CREATE INDEX files_by_fold ON files (plan, fold);
 	CREATE INDEX files_twins ON files (plan, name) WHERE twin = 1;
-	PRAGMA user_version = 1;`
+	PRAGMA user_version = 2;`
 
 // tidyPart is how many files of a plan that is over go in one transaction.
 const tidyPart = 5000

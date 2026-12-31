@@ -175,7 +175,8 @@ func TestAPlanThatIsOverIsTidiedAwayInParts(t *testing.T) {
 	if err != nil || len(heads) != 2 || heads[0].id != ready || heads[1].id != last {
 		t.Errorf("the heads that are left are %+v (%v)", heads, err)
 	}
-	// A plan's number is never given to another: a page is asked for by it.
+	// A plan's number is never given to another: its files go by it, and those of
+	// the one before may still be there.
 	h := planHead{}
 	if _, err := s.tidy(t.Context(), 0, 0); err != nil {
 		t.Fatal(err)
