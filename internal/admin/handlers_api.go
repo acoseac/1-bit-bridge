@@ -2047,6 +2047,11 @@ func (s *Server) apiRootsAdd(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "overlaps-upload-staging", err.Error())
 		return
 	}
+	// A root that holds the receiver's proof document (backlog B2023).
+	if err := s.deps.CfgHolder.Load().CheckUploadReceiverProof(abs); err != nil {
+		writeError(w, http.StatusConflict, "holds-receiver-proof", err.Error())
+		return
+	}
 
 	// 1 → N flips the stored path form. The wipe, the save and SetRoots
 	// run only after a scan that already read the previous roots has
