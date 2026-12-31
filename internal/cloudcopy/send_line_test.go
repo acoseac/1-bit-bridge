@@ -484,7 +484,7 @@ func TestARefusalBeforeTheChunkIsRead(t *testing.T) {
 			batch := h.batch("a.flac")
 			l.on("create", altered(func(in map[string]any) { in["chunkBytes"] = 4 << 20 }))
 			l.on("chunk", func(l *leg) {
-				l.give(reply{status: http.StatusInsufficientStorage, body: []byte(`{"error":"insufficient_storage"}`)}, -1)
+				l.give(reply{http.StatusInsufficientStorage, http.Header{versionHeader: {"1"}}, []byte(`{"error":"insufficient_storage"}`)}, -1)
 			})
 			h.stops(cloudcopy.KindFull, batch)
 			l.asks("create a@0")

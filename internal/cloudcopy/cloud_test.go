@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -201,7 +202,8 @@ func (c *cloud) changes(change func([]answered) []answered) {
 			c.t.Errorf("the library answers %d %s", seen.Code, seen.Body)
 		}
 		body.Files = change(body.Files)
-		w.Header().Set("Content-Type", "application/json")
+		maps.Copy(w.Header(), seen.Header())
+		w.Header().Del("Content-Length")
 		_ = json.NewEncoder(w).Encode(body)
 	})
 }
@@ -318,13 +320,20 @@ func (c *cloud) home(folders ...string) *cloudcopy.Home {
 	return cloudcopy.NewHome(c.t, cloudcopy.Setup{Token: c.token, Reach: c.reach, Folders: folders})
 }
 
-// refusal is an answer as the bridge's API writes one that is no 200.
-func refusal(status int, code string, headers ...string) http.HandlerFunc {
-	h := map[string]string{"Content-Type": "application/json"}
+// wrote is an answer with the header that a bridge's API gives each of its own,
+// whatever is in it. One that a test writes without it (cloudcopy.Raw) is
+// somebody else's.
+func wrote(status int, body string, headers ...string) http.HandlerFunc {
+	h := map[string]string{"Content-Type": "application/json", versionHeader: "1"}
 	for i := 0; i+1 < len(headers); i += 2 {
 		h[headers[i]] = headers[i+1]
 	}
-	return cloudcopy.Raw(status, h, fmt.Sprintf(`{"error":%q,"message":"words of the library's"}`, code))
+	return cloudcopy.Raw(status, h, body)
+}
+
+// refusal is an answer as the bridge's API writes one that is no 200.
+func refusal(status int, code string, headers ...string) http.HandlerFunc {
+	return wrote(status, fmt.Sprintf(`{"error":%q,"message":"words of the library's"}`, code), headers...)
 }
 
 // consoleOf is the console of h over HTTP, with h's settings on the disk, and what

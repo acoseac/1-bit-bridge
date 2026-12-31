@@ -71,6 +71,9 @@ func TestEachRefusalHasItsKind(t *testing.T) {
 		{"chunk", 413, "too_large", "", odd, 0},
 		{"create", 500, "a_new_word", "", later, 0},
 		{"chunk", 418, "a_new_word", "", odd, 0},
+		// It settles files, and only where it is what the protocol has it be.
+		{"create", 403, "invalid_request", "", odd, 0},
+		{"create", 500, "invalid_request", "", later, 0},
 	} {
 		t.Run(strings.Join(strings.Fields(fmt.Sprintf("%s %d %s %s", c.at, c.status, c.code, c.after)), " "), func(t *testing.T) {
 			_, l, h := pair(t)
@@ -80,7 +83,7 @@ func TestEachRefusalHasItsKind(t *testing.T) {
 			l.on(c.at, code(c.status, c.code, "Retry-After", c.after))
 			why, results := h.stops(c.kind, batch)
 			want := c.code
-			if want == "a_new_word" {
+			if want == "a_new_word" || want == "invalid_request" {
 				want = "an unknown code"
 			}
 			if why.Wait != c.wait || why.Cause != want || strings.Contains(fmt.Sprintf("%+v %v", *why, why), "in words") {
@@ -110,8 +113,9 @@ func TestOnlyTheLibrarysOwnWordSignsOut(t *testing.T) {
 
 // TestAnAnswerOfSomethingInBetween: a proxy's or a portal's answer says nothing
 // of the library, a 401 of theirs nothing of the sign-in, and a redirect takes
-// the token nowhere. Each kind of request gets one, and the batch arrives all
-// the same.
+// the token nowhere. Nor does one that says what the library would, without the
+// header that every answer of a bridge has. Each kind of request gets one, and
+// the batch arrives all the same.
 func TestAnAnswerOfSomethingInBetween(t *testing.T) {
 	elsewhere := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		t.Errorf("somebody else was asked %s %s, with %d bytes of a token", r.Method, r.URL.Path, len(r.Header.Get("Authorization")))
@@ -127,6 +131,13 @@ func TestAnAnswerOfSomethingInBetween(t *testing.T) {
 		"502 of a proxy's":        said(502, "<html>"),
 		"202, which is never one": said(202, "{}"),
 		"202 with the library's":  code(202, "rate_limited"),
+
+		"400 without the header":              nameless(code(400, "invalid_request")),
+		"401 without the header":              nameless(code(401, "unauthorized")),
+		"404 without the header":              nameless(code(404, "not_found")),
+		"409 without the header":              nameless(code(409, "storage_not_durable")),
+		"507 without the header":              nameless(code(507, "insufficient_storage")),
+		"the right status without the header": nameless(said(0, "")),
 	}
 	for _, status := range []int{301, 302, 303, 307, 308} {
 		answers[fmt.Sprint(status)] = said(status, "", "Location", cloudcopy.Named(elsewhere.URL)+"/v1/uploads/sessions")
@@ -151,6 +162,27 @@ func TestAnAnswerOfSomethingInBetween(t *testing.T) {
 			l.asks("create list list create a@0 status status a@0 a@1 commit commit delete delete")
 		})
 	}
+}
+
+// TestTheLibrarysAnswerWithoutItsHeader: whoever passes the library's own answer
+// on without the header is not believed either, though the library did what it was
+// asked. The run asks for what became of that, and sends no byte again.
+func TestTheLibrarysAnswerWithoutItsHeader(t *testing.T) {
+	_, l, h := pair(t)
+	h.write("a.flac", music("a", aChunk+1))
+	h.write("b.flac", "b")
+	batch := h.batch("a.flac", "b.flac")
+	h.at = nth("save", 2, func() { h.write("b.flac", "another") }) // so that there is a DELETE
+	for what := range well {
+		l.on(what, nameless(pass))
+	}
+	for _, want := range []string{"unknown unknown", "unknown unknown", "copied changed"} {
+		if _, results := h.stops(cloudcopy.KindNotReached, batch); outcomes(results) != want {
+			t.Errorf("after %s the outcomes are %s, want %s", l.requests(), outcomes(results), want)
+		}
+	}
+	h.becomes("copied changed", batch)
+	l.asks("create list list a@0 status status a@1 commit commit delete delete")
 }
 
 // TestALibraryWithAnotherCertificateIsToldNothing: the connection ends before

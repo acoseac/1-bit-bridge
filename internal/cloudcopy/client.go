@@ -53,11 +53,12 @@ const (
 
 // client asks one server: the account service, or the owner's library.
 type client struct {
-	base  string
-	token Secret // the library's, shown with every request; the service is shown none
-	http  *http.Client
-	limit time.Duration // for one request
-	body  int64         // for its answer's length
+	base   string
+	token  Secret // the library's, shown with every request; the service is shown none
+	bridge bool   // it asks a library, whose answers all have versionHeader
+	http   *http.Client
+	limit  time.Duration // for one request
+	body   int64         // for its answer's length
 }
 
 // transport opens a connection for each request, with ordinary certificate
@@ -79,7 +80,7 @@ func newClient(base string, by http.RoundTripper) *client {
 // library asks l, address and token of one answer of Job.Library, by the same
 // connections and the same rule for a redirect.
 func (c *client) library(l Library) *client {
-	return &client{base: strings.TrimSuffix(l.URL, "/"), token: l.Token, limit: libraryLimit, body: libraryBody, http: c.http}
+	return &client{base: strings.TrimSuffix(l.URL, "/"), token: l.Token, bridge: true, limit: libraryLimit, body: libraryBody, http: c.http}
 }
 
 // answer is what one request brought: the status, with a refusal's code where
@@ -125,6 +126,9 @@ func (c *client) do(ctx context.Context, method, path string, body []byte, out a
 		return answer{cause: causeOf(err)}
 	}
 	defer resp.Body.Close()
+	if c.bridge && resp.Header.Get(versionHeader) == "" {
+		return answer{cause: causeNotTheirs}
+	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, c.body+1))
 	switch {
 	case err != nil:
@@ -165,6 +169,7 @@ const (
 	causeCertificate = "certificate"
 	causeForm        = "not the form of an answer"
 	causeLength      = "too long an answer"
+	causeNotTheirs   = "not the library's answer"
 )
 
 // causeOf names what kind of failure err is, and nothing it says.

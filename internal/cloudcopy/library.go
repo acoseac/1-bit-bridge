@@ -30,6 +30,10 @@ const (
 
 	fileBound = 8 << 10  // what an answer says of one file, a name in escapes included
 	listBound = 64 << 20 // the list of every session of this token, read one at a time
+
+	// versionHeader is on every answer of a bridge, its refusals included. One
+	// without it is somebody else's, a proxy's or a cache's, whatever it says.
+	versionHeader = "X-Bridge-Protocol"
 )
 
 // Kind says what ended a session early.
@@ -133,15 +137,23 @@ var kinds = map[string]Kind{
 	wireLost:         KindNotUnderstood,
 }
 
+// notTheirs is for an answer that somebody else gave in the library's place:
+// whether the library ever heard the request is open.
+func notTheirs(wait time.Duration) error {
+	return &SessionError{Kind: KindNotReached, Wait: wait, Cause: causeNotTheirs}
+}
+
 // refusal reads an answer that is not the one asked for. One without a code is
-// not the library's: a proxy, a portal or a redirect answered in its place,
-// and whether the library ever heard the request is open. So is a 401 without
-// the library's own word for it, which would end a sign-in that is good.
+// not the library's: a proxy, a portal or a redirect answered in its place. So is
+// a 401 without the library's own word for it, which would end a sign-in that is
+// good. The one code that settles files, all of a create's, does so with its own
+// status alone.
 func refusal(status int, code string, wait time.Duration) error {
 	kind, known := kinds[code]
+	known = known && (code != wireInvalid || status == http.StatusBadRequest)
 	switch {
 	case code == "" || status < http.StatusBadRequest || (status == http.StatusUnauthorized) != (code == wireUnauthorized):
-		return &SessionError{Kind: KindNotReached, Wait: wait, Cause: "not the library's answer"}
+		return notTheirs(wait)
 	case known:
 		return &SessionError{Kind: kind, Wait: wait, Cause: code}
 	case status >= http.StatusInternalServerError:
@@ -296,6 +308,10 @@ func (s *session) ask(ctx context.Context, method, path string, body []byte, wan
 		return &SessionError{Kind: KindNotReached, Cause: causeOf(err)}
 	}
 	defer resp.Body.Close()
+	wait := retryAfter(resp.Header.Get("Retry-After"))
+	if resp.Header.Get(versionHeader) == "" {
+		return notTheirs(wait)
+	}
 	bound := int64(bodyLimit)
 	switch {
 	case resp.StatusCode != want || method == http.MethodPut:
@@ -313,7 +329,7 @@ func (s *session) ask(ctx context.Context, method, path string, body []byte, wan
 		if path != "" && resp.StatusCode == http.StatusNotFound && said.Error == wireNotFound {
 			return errGone
 		}
-		return refusal(resp.StatusCode, said.Error, retryAfter(resp.Header.Get("Retry-After")))
+		return refusal(resp.StatusCode, said.Error, wait)
 	}
 	if read == nil {
 		return nil

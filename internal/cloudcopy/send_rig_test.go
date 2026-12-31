@@ -40,6 +40,9 @@ import (
 
 const aChunk = 64 << 10 // the library's, and the least this bridge sends at a time
 
+// versionHeader is on every answer of a bridge, whatever it says.
+const versionHeader = "X-Bridge-Protocol"
+
 // must ends the test over an error, which only the test's own goroutine can.
 func must(t testing.TB, err error) {
 	t.Helper()
@@ -221,10 +224,11 @@ type line struct {
 // leg is one request on that line, and a trick is what becomes of it.
 type leg struct {
 	*line
-	what string
-	w    http.ResponseWriter
-	r    *http.Request
-	body []byte
+	what     string
+	w        http.ResponseWriter
+	r        *http.Request
+	body     []byte
+	nameless bool // its answer loses versionHeader
 }
 
 type trick func(*leg)
@@ -337,8 +341,8 @@ func (l *leg) learn(got reply) {
 // give answers the sender with the first n bytes of r, all of them where n is
 // negative; the length it says is always the whole one's.
 func (l *leg) give(r reply, n int) {
-	for _, k := range []string{"Content-Type", "Retry-After", "Location"} {
-		if v := r.header.Get(k); v != "" {
+	for _, k := range []string{"Content-Type", "Retry-After", "Location", versionHeader} {
+		if v := r.header.Get(k); v != "" && !(l.nameless && k == versionHeader) {
 			l.w.Header().Set(k, v)
 		}
 	}
@@ -421,13 +425,13 @@ func meanwhile(f func()) trick {
 // well is the status of each request that the library did as it was asked.
 var well = map[string]int{"create": 201, "list": 200, "status": 200, "chunk": 200, "commit": 200, "delete": 204}
 
-// said is somebody's answer in the library's place, status 0 being the one of
-// a request that went well.
+// said is an answer in the library's place, status 0 being the one of a request
+// that went well. It has a bridge's header, whatever else is wrong with it.
 func said(status int, body string, headers ...string) trick {
 	return func(l *leg) {
 		l.whole()
 		status := cmp.Or(status, well[l.what])
-		h := http.Header{"Content-Type": {"application/json"}}
+		h := http.Header{"Content-Type": {"application/json"}, versionHeader: {"1"}}
 		for i := 0; i+1 < len(headers); i += 2 {
 			h.Set(headers[i], headers[i+1])
 		}
@@ -439,6 +443,10 @@ func said(status int, body string, headers ...string) trick {
 func code(status int, word string, headers ...string) trick {
 	return said(status, `{"error":"`+word+`","message":"in words"}`, headers...)
 }
+
+// nameless is what do answers, without the header: somebody on the way wrote it,
+// or passed it on with parts of it left out.
+func nameless(do trick) trick { return func(l *leg) { l.nameless = true; do(l) } }
 
 // altered passes the library's answer on as change has left it: an object, or
 // the first one of a list.
@@ -477,6 +485,7 @@ func endless(start, more string) trick {
 	return func(l *leg) {
 		l.whole()
 		l.w.Header().Set("Content-Type", "application/json")
+		l.w.Header().Set(versionHeader, "1")
 		l.w.WriteHeader(well[l.what])
 		_, err := io.WriteString(l.w, start)
 		for part := strings.Repeat(more, 1+64<<10/len(more)); err == nil; {
