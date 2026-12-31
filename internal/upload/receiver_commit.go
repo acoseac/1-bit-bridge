@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,7 +15,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/acoseac/1-bit-bridge/internal/atomicwrite"
 	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 	"github.com/acoseac/1-bit-bridge/internal/manifest"
 )
@@ -44,6 +42,7 @@ type endedFile struct {
 	SHA256     string `json:"sha256,omitempty"`
 	ModTimeNS  int64  `json:"mtimeNs,omitempty"`
 	ReceivedAt int64  `json:"receivedAt,omitempty"`
+	Proof      int    `json:"proof,omitempty"` // manifest.UploadReceipt.Proof
 }
 
 // Received is what a receiver's commit answers.
@@ -95,11 +94,18 @@ func (r *Receiver) Commit(ctx context.Context, sid string) (*Received, error) {
 	} else if err != nil {
 		return nil, err
 	}
-	res, done, err := m.receiveAll(ctx, doc, sid)
-	if err != nil || len(done) < len(doc.Files) {
-		return res, err
+	if err := m.ready(ctx); err != nil {
+		return nil, err
 	}
-	return res, m.end(doc, sid, done)
+	res, done, err := m.receiveAll(ctx, doc, sid)
+	if err != nil {
+		return nil, err
+	}
+	if len(done) == len(doc.Files) {
+		err = m.end(doc, sid, done)
+	}
+	m.listWaiting(ctx, doc.Root)
+	return res, err
 }
 
 // receiveAll is a commit's part in the library: the answers, and for the finished list
@@ -119,26 +125,39 @@ func (m *Manager) receiveAll(ctx context.Context, doc sessionDoc, sid string) (*
 	if err := m.mayCommit(doc); err != nil {
 		return nil, nil, err
 	}
+	if err := m.roomInBacklog(ctx, doc.Root); err != nil {
+		return nil, nil, err
+	}
 	m.limit.moved(doc.Files)
 	defer m.limit.moved(nil)
 
 	res := &Received{Root: doc.Root}
 	done := make([]endedFile, 0, len(doc.Files))
+	stopped := 0 // by the limit on what waits for the proof document
 	for _, fd := range doc.Files {
 		a, rec := m.receiveOne(ctx, doc, sid, fd)
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err // the bridge stops; what landed is found again
 		}
-		if a.State == StateFailed || a.State == StateReceived {
+		switch {
+		case a.Reason == errNotProved.Error(): // as every file does there
+		case a.Reason == errTooMuch.Error():
+			stopped++
+		case a.State == StateFailed || a.State == StateReceived:
 			logger.Warn("a received file is not stored", "session", sid, "path", a.Path, "state", a.State, "reason", a.Reason)
 		}
 		if a.State != StateFailed {
-			done = append(done, endedFile{Path: a.Path, Size: a.Size, SHA256: a.SHA256, ModTimeNS: rec.ModTimeNS, ReceivedAt: rec.ReceivedAt})
+			done = append(done, endedFile{Path: a.Path, Size: a.Size, SHA256: a.SHA256, ModTimeNS: rec.ModTimeNS, ReceivedAt: rec.ReceivedAt, Proof: rec.Proof})
 		}
 		if dir := path.Dir(a.Path); rec.Path != "" && !slices.Contains(res.ScanDirs, dir) {
 			res.ScanDirs = append(res.ScanDirs, dir)
 		}
 		res.Files = append(res.Files, a)
+	}
+	if stopped == len(doc.Files) {
+		return nil, nil, ErrBacklogFull
+	} else if stopped > 0 {
+		logger.Info("a commit has stopped where too much waits for the storage to confirm it", "session", sid, "filesLeft", stopped)
 	}
 	slices.Sort(res.ScanDirs)
 	return res, done, nil
@@ -177,7 +196,12 @@ func (m *Manager) receiveOne(ctx context.Context, doc sessionDoc, sid string, fd
 	defer m.destLocks.lock(destLockKey(dest))()
 
 	whole := fileRecordedComplete(st.Offset, fd.Size, st.SHA256)
+	mine, err := claimOf(doc, fd.ID)
+	if err != nil {
+		return notReceived(fd, err)
+	}
 	info, what, err := look(doc.Root, clean, map[string]bool{})
+	marked := err == nil && what == regular && mine != nil && mine.marks(info)
 	switch {
 	case err != nil:
 		return notReceived(fd, err)
@@ -185,12 +209,34 @@ func (m *Manager) receiveOne(ctx context.Context, doc sessionDoc, sid string, fd
 		return notReceived(fd, errBlocked)
 	case what == other:
 		return wasThere(fd, what.String())
-	case what == regular:
-		return m.meet(ctx, doc, sid, fd, st, whole, info)
-	case !whole:
+	case what == regular && !marked:
+		return m.meet(ctx, doc, sid, fd, st, whole, info, mine)
+	}
+	if why, err := m.taken(ctx, doc.Root, clean, dest, sid+"/"+fd.ID); err != nil {
+		return notReceived(fd, err)
+	} else if why != "" {
+		return wasThere(fd, why)
+	}
+	if !whole {
 		return notReceived(fd, errIncomplete)
 	}
-	return m.place(ctx, doc, sid, fd, st, dest)
+	// The empty file of this upload's own claim is taken again for the file it was made
+	// for, and else removed. A claim that has nothing at its path is made anew.
+	if marked && (mine.SHA256 != st.SHA256 || !m.proves(doc.Root)) {
+		if err := m.unclaim(doc, sid, dest, *mine); err != nil {
+			return notReceived(fd, err)
+		}
+		marked = false
+	}
+	if !marked {
+		mine = nil
+	}
+	leave, err := m.enter(ctx, doc.Root, sid+"/"+fd.ID, fd.Size)
+	if err != nil {
+		return notReceived(fd, err)
+	}
+	defer leave()
+	return m.place(ctx, doc, sid, fd, st, dest, mine)
 }
 
 func notReceived(fd fileDoc, why error) (FileAnswer, manifest.UploadReceipt) {
@@ -206,7 +252,7 @@ func wasThere(fd fileDoc, why string) (FileAnswer, manifest.UploadReceipt) {
 // its receipt. And where the database knows nothing of the file, while the session
 // has a whole file of that size, the file is read and compared once: that finds one
 // that landed as the bridge stopped, before its receipt was written.
-func (m *Manager) meet(ctx context.Context, doc sessionDoc, sid string, fd fileDoc, st fileState, whole bool, info fs.FileInfo) (FileAnswer, manifest.UploadReceipt) {
+func (m *Manager) meet(ctx context.Context, doc sessionDoc, sid string, fd fileDoc, st fileState, whole bool, info fs.FileInfo, mine *claim) (FileAnswer, manifest.UploadReceipt) {
 	receipts, err := m.receipts.UploadReceipts(ctx, doc.Root, []string{fd.RelPath})
 	if err != nil {
 		logger.Error("the receipts cannot be read", "session", sid, "path", fd.RelPath, "err", err)
@@ -216,7 +262,14 @@ func (m *Manager) meet(ctx context.Context, doc sessionDoc, sid string, fd fileD
 	if known && rec.Session == sid && fits(rec, info) {
 		return m.byReceipt(ctx, rec, nil), rec
 	}
-	if known && isOf(rec, info) || !whole || info.Size() != fd.Size {
+	if mine != nil && mine.landed(info) {
+		return m.landed(ctx, doc, sid, fd, st, mine.receipt(doc.Root, sid), true)
+	}
+	if m.proves(doc.Root) && info.Size() == 0 && !(known && isOf(rec, info)) {
+		sayEmpty(sid, fd.RelPath)
+		return wasThere(fd, reasonEmpty)
+	}
+	if known && isOf(rec, info) || !whole || info.Size() != fd.Size || m.proves(doc.Root) {
 		return wasThere(fd, regular.String())
 	}
 	return m.landed(ctx, doc, sid, fd, st, m.receiptFor(doc, sid, fd, st), true)
@@ -255,7 +308,7 @@ func (m *Manager) landed(ctx context.Context, doc sessionDoc, sid string, fd fil
 // asked of the file itself.
 func (m *Manager) receiptFor(doc sessionDoc, sid string, fd fileDoc, st fileState) manifest.UploadReceipt {
 	return manifest.UploadReceipt{Root: doc.Root, Path: fd.RelPath, SHA256: st.SHA256, Size: st.Offset,
-		Owner: doc.Owner, Session: sid, ReceivedAt: m.now().UnixNano()}
+		Owner: doc.Owner, Session: sid, ReceivedAt: m.now().UnixNano(), Proof: m.proofKind(doc.Root, manifest.ProofSync)}
 }
 
 // syncThere syncs the file that is at a receipt's path, and answers nil only for the
@@ -277,7 +330,12 @@ func (m *Manager) receiptFor(doc sessionDoc, sid string, fd fileDoc, st fileStat
 // for it: a power cut that takes the row takes that memory too, and what is read
 // then is what the disk holds. Where it refuses the row, this process remembers the
 // file (lost), and the session has it no more (startOver).
+//
+// A file that waits for the proof document is looked at alone (lookThere).
 func (m *Manager) syncThere(ctx context.Context, rec *manifest.UploadReceipt, read bool) error {
+	if m.byProof(*rec) {
+		return m.lookThere(ctx, *rec, read)
+	}
 	name := fileOf(*rec)
 	f, err := m.recv.open(name)
 	if err != nil {
@@ -345,12 +403,8 @@ func (m *Manager) readAndSync(ctx context.Context, f *os.File, rec manifest.Uplo
 		return nil, errPartChanged
 	}
 	if read {
-		h := sha256.New()
-		if _, err := io.CopyBuffer(h, readerUntil{ctx, f}, make([]byte, 1<<20)); err != nil {
+		if err := sameBytes(ctx, f, rec); err != nil {
 			return nil, err
-		}
-		if hex.EncodeToString(h.Sum(nil)) != rec.SHA256 {
-			return nil, errPartChanged
 		}
 	}
 	if err := m.recv.syncFile(f); err != nil {
@@ -362,6 +416,18 @@ func (m *Manager) readAndSync(ctx context.Context, f *os.File, rec manifest.Uplo
 		err = errPartChanged
 	}
 	return after, err
+}
+
+// sameBytes reads f, and answers nil for the bytes the receipt names alone.
+func sameBytes(ctx context.Context, f io.Reader, rec manifest.UploadReceipt) error {
+	h := sha256.New()
+	if _, err := io.CopyBuffer(h, readerUntil{ctx, f}, make([]byte, 1<<20)); err != nil {
+		return err
+	}
+	if hex.EncodeToString(h.Sum(nil)) != rec.SHA256 {
+		return errPartChanged
+	}
+	return nil
 }
 
 // readerUntil is r until ctx ends, so that a bridge that stops does not wait for
@@ -384,7 +450,12 @@ func (r readerUntil) Read(p []byte) (int, error) {
 // (copyIn). The size and the time of its receipt are the staged file's, which a
 // rename keeps, and never the destination's, where another program can have put
 // a file of its own by then.
-func (m *Manager) place(ctx context.Context, doc sessionDoc, sid string, fd fileDoc, st fileState, dest string) (FileAnswer, manifest.UploadReceipt) {
+//
+// On a mount of remote storage no rename replaces nothing, and the time of a file that
+// was just written can still move. There the copy is given its time, and its name by
+// takePath, with all that is slow behind it. Mine is the claim of the file whose empty
+// file is at the path, and nil without one.
+func (m *Manager) place(ctx context.Context, doc sessionDoc, sid string, fd fileDoc, st fileState, dest string, mine *claim) (FileAnswer, manifest.UploadReceipt) {
 	part := doc.path(fd.ID + PartSuffix)
 	from, rec := part, m.receiptFor(doc, sid, fd, st)
 	_, gone, err := doc.stagedFile(fd.ID)
@@ -421,6 +492,14 @@ func (m *Manager) place(ctx context.Context, doc sessionDoc, sid string, fd file
 			m.recv.lost.Delete(lostFile{at: part})
 		}
 	}
+	if err == nil && m.byProof(rec) {
+		at := landingTime(time.Unix(0, rec.ModTimeNS))
+		if mine != nil {
+			at = time.Unix(0, mine.ModTimeNS)
+		}
+		rec.ModTimeNS = at.UnixNano()
+		err = m.giveTime(from, at)
+	}
 	// Reading takes long enough for the library to go away.
 	if err == nil {
 		err = m.stillThere(doc, dest)
@@ -432,8 +511,13 @@ func (m *Manager) place(ctx context.Context, doc sessionDoc, sid string, fd file
 		return notReceived(fd, err)
 	}
 	m.recv.step("folders made")
-	rec.ReceivedAt = m.now().UnixNano()
-	switch err := m.recv.rename(from, dest); {
+	if m.byProof(rec) {
+		err = m.takePath(doc, sid, fd, &rec, from, dest, mine)
+	} else {
+		rec.ReceivedAt = m.now().UnixNano()
+		err = m.recv.rename(from, dest)
+	}
+	switch {
 	case errors.Is(err, fs.ErrExist):
 		return wasThere(fd, "a file came to this path meanwhile")
 	case errors.Is(err, fsutil.ErrNoReplaceUnsupported):
@@ -510,18 +594,8 @@ func (m *Manager) writeDown(ctx context.Context, fd fileDoc, rec manifest.Upload
 
 // end writes the finished list, to last a power cut, and the session has ended.
 // Where it cannot be written the session has not, and its commit is asked again.
-// On a platform that syncs no folder the file alone is synced.
 func (m *Manager) end(doc sessionDoc, sid string, files []endedFile) error {
-	name := doc.path(endedName)
-	b, err := json.Marshal(endedList{EndedAt: m.now().UTC(), Files: files})
-	if err == nil {
-		err = m.recv.durable(m.top(doc), name, b, ".ended-")
-	}
-	if errors.Is(err, atomicwrite.ErrNoDirectoryBarrier) {
-		err = atomicwrite.WriteBytesInExisting(name, b, ".ended-")
-	}
-	if err != nil {
-		_ = os.Remove(name) // one that landed and was not synced is no list
+	if err := m.keep(doc, endedName, ".ended-", endedList{EndedAt: m.now().UTC(), Files: files}); err != nil {
 		logger.Error("the finished list of a received session could not be written", "session", sid, "err", err)
 		return ErrNotEnded
 	}
@@ -566,7 +640,7 @@ func (m *Manager) dropParts(doc sessionDoc, sid string) (all bool) {
 			all = false
 			continue
 		}
-		for _, name := range []string{fd.ID + PartSuffix, fd.ID + ".meta"} {
+		for _, name := range []string{fd.ID + PartSuffix, fd.ID + ".meta", fd.ID + claimSuffix} {
 			if err := os.Remove(doc.path(name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				all = false
 			}
@@ -574,6 +648,7 @@ func (m *Manager) dropParts(doc sessionDoc, sid string) (all bool) {
 		unlock()
 	}
 	m.locks.forgetPrefix(sid + "/")
+	m.proof.unclaimed(sid + "/")
 	return all
 }
 
@@ -618,8 +693,9 @@ func (m *Manager) receivedAgain(ctx context.Context, doc sessionDoc, sid string)
 // database has not, and answers those of all its files, by their paths. The last
 // rows can go with a power cut, which the list outlasts. It asks for the library
 // first, and only a file that still has the list's size and time gets its
-// receipt back, as received: its folders are synced again before it is stored. What
-// the database has of the file as it is now stays, a failed sync too (syncThere).
+// receipt back, as received and proved as the list says: before it is stored its
+// folders are synced again, or the proof document names it. What the database has of
+// the file as it is now stays, a failed sync too (syncThere).
 func (m *Manager) regain(ctx context.Context, doc sessionDoc, sid string, list endedList) (map[string]manifest.UploadReceipt, []string, error) {
 	paths := make([]string, len(list.Files))
 	for i, f := range list.Files {
@@ -634,8 +710,12 @@ func (m *Manager) regain(ctx context.Context, doc sessionDoc, sid string, list e
 	}
 	for _, f := range list.Files {
 		rec := manifest.UploadReceipt{Root: doc.Root, Path: f.Path, Size: f.Size, ModTimeNS: f.ModTimeNS,
-			SHA256: f.SHA256, Owner: doc.Owner, Session: sid, ReceivedAt: f.ReceivedAt}
-		if have, ok := receipts[f.Path]; ok && stillOf(have) || !stillFits(rec) {
+			SHA256: f.SHA256, Owner: doc.Owner, Session: sid, ReceivedAt: f.ReceivedAt, Proof: m.proofKind(doc.Root, f.Proof)}
+		have, ok := receipts[f.Path]
+		if ok && have.Size == rec.Size && have.ModTimeNS == rec.ModTimeNS && have.SHA256 == rec.SHA256 {
+			continue // nothing was lost, and a look at storage far away takes its time
+		}
+		if ok && stillOf(have) || !stillFits(rec) {
 			continue
 		}
 		// Asked again under the lock a commit places a file under, which writes

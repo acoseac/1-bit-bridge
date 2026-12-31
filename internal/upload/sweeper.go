@@ -1,6 +1,7 @@
 package upload
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -178,6 +179,14 @@ func (m *Manager) RunSweeper(ctx interface{ Done() <-chan struct{} }, every time
 	}
 	if m.stagingDir != "" {
 		m.logStaging()
+	}
+	// Before a session can be swept that has made a claim. Who asks next tries again.
+	run, ok := ctx.(context.Context)
+	if !ok {
+		run = context.Background()
+	}
+	if err := m.ready(run); err != nil {
+		logger.Warn("what the last start left of received files could not be brought back yet", "err", pathless(err))
 	}
 	if _, err := m.Sweep(); err != nil {
 		logger.Warn("upload sweep (startup)", "err", err)

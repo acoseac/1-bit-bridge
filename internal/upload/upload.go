@@ -2,6 +2,7 @@ package upload
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -168,6 +169,7 @@ type Manager struct {
 
 	receipts Receipts  // of the files other bridges sent (WithReceipts)
 	recv     receiving // how those files reach the disk
+	proof    proving   // what says that one is stored (WithReceiverProof)
 
 	now func() time.Time
 }
@@ -222,6 +224,7 @@ func NewManager(cfg Config, roots func() []string, opts ...Option) *Manager {
 		oneVolume: transcode.SameVolume,
 		limit:     libraryLimit{read: readLimit, walk: fsutil.WalkConfigured, turn: newKeyedLocks()},
 		recv:      newReceiving(),
+		proof:     proving{most: mostProofFiles, placing: map[string]int64{}, claims: map[string]string{}},
 		now:       time.Now,
 		// A new file, never one that is there. Its mode is a staged file's
 		// (openStagedFile), and the one it keeps in the library.
@@ -232,6 +235,7 @@ func NewManager(cfg Config, roots func() []string, opts ...Option) *Manager {
 	for _, o := range opts {
 		o(m)
 	}
+	m.proof.since = m.now()
 	return m
 }
 
@@ -469,6 +473,14 @@ func (m *Manager) create(decls []FileDecl, opts CreateOptions, owner string) (*S
 	if err := m.checkLimit(doc); err != nil {
 		return nil, err
 	}
+	if owner != "" {
+		if err := m.ready(context.Background()); err != nil {
+			return nil, err
+		}
+		if err := m.roomInBacklog(context.Background(), root); err != nil {
+			return nil, err
+		}
+	}
 
 	// With the setting this folder is made and taken back, so that a library
 	// the bridge may not write to is told here, as it is without the setting,
@@ -484,7 +496,11 @@ func (m *Manager) create(decls []FileDecl, opts CreateOptions, owner string) (*S
 		return nil, classifyStagingError(root, err)
 	}
 	if owner != "" {
-		err := m.proveNoReplace(root, dir)
+		prove := m.proveNoReplace
+		if m.proves(root) {
+			prove = m.proveClaim
+		}
+		err := prove(root, dir)
 		if err == nil {
 			err = m.proveDurable(root, dir)
 		}
@@ -645,6 +661,9 @@ func (m *Manager) findOwned(sid, owner string) (sessionDoc, error) {
 	}
 	missing := ErrNotFound
 	for _, p := range m.places(m.roots()...) {
+		if owner != "" && p.inside && m.proves(p.root) {
+			continue // begun before the proof document was named (sayInside)
+		}
 		var doc sessionDoc
 		err := readJSONFile(filepath.Join(p.dir, sid, "manifest.json"), &doc)
 		if err == nil && doc.Owner != owner {
@@ -767,6 +786,9 @@ func (m *Manager) List() ([]*Session, error) { return m.list("") }
 func (m *Manager) list(owner string) ([]*Session, error) {
 	var out []*Session
 	for _, p := range m.places(m.roots()...) {
+		if owner != "" && p.inside && m.proves(p.root) {
+			continue // as in findOwned
+		}
 		entries, err := os.ReadDir(p.dir)
 		if err != nil {
 			if os.IsNotExist(err) {
@@ -1075,8 +1097,16 @@ func (m *Manager) abandon(sid, owner string) error {
 // removeSession removes the session's folder and then its mark, which a session
 // that is still there needs. A folder in the library takes none with it: a
 // create that could not take back the one it tried there (Create) leaves one of
-// a staged session's name.
+// a staged session's name. What the session has claimed is given up first, and while
+// that cannot be done, as with the library away, the session stays.
 func (m *Manager) removeSession(doc sessionDoc, sid string) error {
+	claims, err := claimsOf(doc)
+	for _, c := range claims {
+		err = cmp.Or(err, m.lookAfter(context.Background(), doc, sid, c, true))
+	}
+	if err != nil {
+		return err
+	}
 	if err := os.RemoveAll(doc.dir); err != nil {
 		return err
 	}
@@ -1084,6 +1114,7 @@ func (m *Manager) removeSession(doc sessionDoc, sid string) error {
 		_ = os.Remove(doc.mark())
 	}
 	m.locks.forgetPrefix(sid + "/")
+	m.proof.unclaimed(sid + "/")
 	return nil
 }
 

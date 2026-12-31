@@ -1,0 +1,716 @@
+package upload
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"golang.org/x/text/unicode/norm"
+
+	"github.com/acoseac/1-bit-bridge/internal/atomicwrite"
+	"github.com/acoseac/1-bit-bridge/internal/fsutil"
+	"github.com/acoseac/1-bit-bridge/internal/manifest"
+)
+
+// This file is how a bridge says that a file is stored where its library lies on a
+// mount of remote storage (WithReceiverProof, backlog B2023). A sync proves nothing
+// there: the mount answers it with success, and brings the file to the storage later.
+// So a program beside the bridge lists what the storage itself shows, in the proof
+// document, and that alone makes a received file a stored one. For that program the
+// bridge writes down what still waits (unprovenName). How a receipt is proved is the
+// receipt's own (manifest.UploadReceipt.Proof): a start without the setting makes
+// nothing stored that was received with it.
+
+const (
+	// unprovenName is the list of what waits, in the bridge's data directory.
+	unprovenName = "unproven.json"
+
+	mostProofFiles = 5000    // that either document names
+	mostProofBytes = 4 << 20 // of the proof document
+	mostListBytes  = 3 << 20 // of the list, whose entries are shorter than the proof's
+
+	proveEvery = time.Minute
+	proofAhead = 2 * time.Minute // of this clock, at most, for a proof that counts
+	proofAge   = 24 * time.Hour  // at most
+	goneFor    = 24 * time.Hour  // how long a receipt waits on without its file
+
+	defaultMaxBacklog int64 = 20 << 30
+)
+
+var (
+	// ErrBacklogFull refuses a session or a commit while too much of what came before
+	// waits for the storage's word. Nothing has failed, and it lifts by itself.
+	ErrBacklogFull = errors.New("upload: too much of what was received waits for the storage to confirm it")
+
+	// errNotProved is why a file that waits for the storage's word is not stored.
+	errNotProved = errors.New("the storage has not confirmed it yet")
+	// errTooMuch is ErrBacklogFull for one file of a commit that has begun.
+	errTooMuch = errors.New("too much of what came before still waits for the storage to confirm it; commit again later")
+)
+
+// proving is what a Manager keeps for the proof document.
+type proving struct {
+	file  string // the document, empty without the setting
+	limit int64  // how many bytes may wait before no more is taken
+	most  int    // how many files the list of what waits names
+
+	starting sync.Mutex // held while ready brings back what the last start left
+	root     string     // the library folder it has done so for
+
+	waits   sync.Mutex        // held over a question about the backlog and what follows from it
+	placing map[string]int64  // the bytes of each file on its way to its place, by its session's and its own id
+	claims  map[string]string // whose claim a path has, by those ids and by the key of the destination's lock
+
+	unasked atomic.Bool // it was said that receipts wait here for a document nobody reads
+
+	pass     sync.Mutex           // held while the document is read and the list written, over all that follows
+	of       string               // the library folder the rest is about
+	since    time.Time            // a document from before can speak of another library
+	said     string               // why the document does not count, as it was logged last
+	failed   string               // why the list could not be written, likewise
+	wrote    []byte               // the list as it was written last
+	gone     map[string]time.Time // since when a receipt that waits has no file, by its path
+	from, to listPlace            // the list names what comes after from, up to to
+	more     bool                 // and more waits after that
+	begun    time.Time            // when it was first written from there
+	last     time.Time            // when the last document was listed that counted
+	idle     int                  // how many of them in a row, since begun, stored no file of the list
+}
+
+// listPlace is a place in the row of what waits, the longest first. The zero one is
+// before all of it.
+type listPlace struct {
+	receivedAt int64
+	path       string
+}
+
+func placeOf(rec manifest.UploadReceipt) listPlace { return listPlace{rec.ReceivedAt, rec.Path} }
+
+func (a listPlace) before(b listPlace) bool {
+	return cmp.Or(cmp.Compare(a.receivedAt, b.receivedAt), strings.Compare(a.path, b.path)) < 0
+}
+
+// WithReceiverProof has what other bridges send to the first library folder called
+// stored on the word of the document at file alone (upload.receiverProofFile), and has
+// it placed by a claim and a plain rename. Once maxBacklog bytes wait for that word no
+// more is taken; 0 or less is 20 GiB. An empty file changes nothing. WithStagingDir
+// belongs to it: a claim has to lie on a disk whose sync is one.
+func WithReceiverProof(file string, maxBacklog int64) Option {
+	return func(m *Manager) {
+		if maxBacklog <= 0 {
+			maxBacklog = defaultMaxBacklog
+		}
+		m.proof.file, m.proof.limit = file, maxBacklog
+	}
+}
+
+// proves is whether the proof document speaks for the library folder root. It speaks
+// for one, the first.
+func (m *Manager) proves(root string) bool {
+	if m.proof.file == "" {
+		return false
+	}
+	first, err := m.resolveRoot("")
+	return err == nil && first == root
+}
+
+// proofKind is how a receipt of root is proved that was written as had says. It is
+// the one place that decides, and every caller asks it: one that waits for the
+// document does so under any settings, and one of the library the document speaks for
+// does so from now on.
+func (m *Manager) proofKind(root string, had int) int {
+	if had == manifest.ProofDocument || m.proves(root) {
+		return manifest.ProofDocument
+	}
+	return manifest.ProofSync
+}
+
+// byProof is whether the proof document alone can have rec called stored.
+func (m *Manager) byProof(rec manifest.UploadReceipt) bool {
+	return m.proofKind(rec.Root, rec.Proof) == manifest.ProofDocument
+}
+
+// waits is whether rec still waits for that.
+func (m *Manager) waits(rec manifest.UploadReceipt) bool {
+	return rec.SHA256 != "" && rec.StoredAt == 0 && m.byProof(rec)
+}
+
+// ready brings back what the last start left, once, before anything is answered that
+// rests on it: receipts from before the setting wait for the document from now on, and
+// what claims and finished lists say has its receipts again. It is asked by everything
+// that reads the backlog or places a file. Another first library folder is a start of
+// its own.
+func (m *Manager) ready(ctx context.Context) error {
+	p := &m.proof
+	if p.file == "" {
+		return nil
+	}
+	root, err := m.resolveRoot("")
+	if err != nil {
+		return err
+	}
+	p.starting.Lock()
+	defer p.starting.Unlock()
+	if p.root == root {
+		return nil
+	}
+	if err := m.stands(root); err != nil {
+		return err
+	}
+	if _, err := m.receipts.ProveUploadsByDocument(ctx, root); err != nil {
+		return fmt.Errorf("%w: %w", errIndex, err)
+	}
+	if err := m.findClaims(ctx, root); err != nil {
+		return err
+	}
+	m.regainReceipts(ctx, map[string]bool{})
+	if err := cmp.Or(ctx.Err(), m.stands(root)); err != nil {
+		return err
+	}
+	m.sayInside(root)
+	p.root = root
+	return nil
+}
+
+// findClaims looks after every claim in the sessions of root (lookAfter), and has their
+// paths known as claimed. What keeps one of them from it is no fault of the others,
+// but for a library that is away and a database that does not answer.
+func (m *Manager) findClaims(ctx context.Context, root string) error {
+	at := m.places(root)[0]
+	if at.inside {
+		return nil
+	}
+	entries, err := os.ReadDir(at.dir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return classifyStagingError("", err)
+	}
+	for _, e := range entries {
+		if !e.IsDir() || !isID(e.Name()) {
+			continue
+		}
+		doc := sessionDoc{Root: root, dir: filepath.Join(at.dir, e.Name())}
+		claims, err := claimsOf(doc)
+		for _, c := range claims {
+			m.proof.claimed(filepath.Join(root, filepath.FromSlash(c.Path)), e.Name()+"/"+c.FileID)
+			why := m.lookAfter(ctx, doc, e.Name(), c, false)
+			if ctx.Err() != nil || errors.Is(why, errIndex) || errors.Is(why, manifest.ErrRootNotMounted) {
+				return cmp.Or(ctx.Err(), why)
+			}
+			err = cmp.Or(err, why)
+		}
+		if err != nil {
+			logger.Warn("the claims of an upload could not all be looked after", "session", e.Name(), "err", pathless(err))
+		}
+	}
+	return nil
+}
+
+// sayInside logs how many sessions of other bridges lie in the library itself, begun
+// before the setting. A claim there would be on the mount, whose sync says nothing, so
+// they are not there for their senders (findOwned), who begin again.
+func (m *Manager) sayInside(root string) {
+	n := 0
+	for _, p := range m.places(root) {
+		names, _ := fs.Glob(os.DirFS(p.dir), "*/manifest.json")
+		for _, name := range names {
+			doc := sessionDoc{}
+			if p.inside && readJSONFile(filepath.Join(p.dir, filepath.FromSlash(name)), &doc) == nil && doc.Owner != "" {
+				n++
+			}
+		}
+	}
+	if n > 0 {
+		logger.Info("sessions that other bridges began in the library itself are not there for them any more; the sweep removes them", "sessions", n)
+	}
+}
+
+// claimed has a path known as claimed by who, a session's and a file's id.
+func (p *proving) claimed(dest, who string) {
+	p.waits.Lock()
+	defer p.waits.Unlock()
+	p.claims[destLockKey(dest)] = who
+}
+
+// unclaimed forgets the claim of who, or those of a whole session where who is its id
+// and a slash.
+func (p *proving) unclaimed(who string) {
+	p.waits.Lock()
+	defer p.waits.Unlock()
+	maps.DeleteFunc(p.claims, func(_, by string) bool {
+		return by == who || strings.HasSuffix(who, "/") && strings.HasPrefix(by, who)
+	})
+}
+
+// claimant is who has claimed a path, empty where nobody has.
+func (p *proving) claimant(dest string) string {
+	p.waits.Lock()
+	defer p.waits.Unlock()
+	return p.claims[destLockKey(dest)]
+}
+
+// backlog is how many bytes wait for the storage's word: those of the receipts that do,
+// and of the files on their way there. No total is kept, so nothing that writes a
+// receipt has to count, and nothing is counted twice for good. The caller holds waits.
+func (m *Manager) backlog(ctx context.Context, root string) (int64, error) {
+	sum, _, err := m.receipts.UnprovenUploads(ctx, root)
+	if err != nil {
+		return 0, fmt.Errorf("%w: %w", errIndex, err)
+	}
+	for _, n := range m.proof.placing {
+		sum = addCapped(sum, n)
+	}
+	return sum, nil
+}
+
+// roomInBacklog is ErrBacklogFull at the limit, for a session or a commit that would
+// begin.
+func (m *Manager) roomInBacklog(ctx context.Context, root string) error {
+	if !m.proves(root) {
+		return nil
+	}
+	m.proof.waits.Lock()
+	defer m.proof.waits.Unlock()
+	sum, err := m.backlog(ctx, root)
+	if err == nil && sum >= m.proof.limit {
+		err = ErrBacklogFull
+	}
+	return err
+}
+
+// enter counts a file of n bytes that is about to be placed, by who, its session's and
+// its own id, until it is let go, or answers errTooMuch at the limit. The question and
+// the entry are one step, so that commits beside each other pass the limit by one file
+// between them.
+func (m *Manager) enter(ctx context.Context, root, who string, n int64) (leave func(), err error) {
+	if !m.proves(root) {
+		return func() {}, nil
+	}
+	p := &m.proof
+	p.waits.Lock()
+	defer p.waits.Unlock()
+	sum, err := m.backlog(ctx, root)
+	if err == nil && sum >= p.limit {
+		err = errTooMuch
+	}
+	if err != nil {
+		return nil, err
+	}
+	p.placing[who] = n
+	return func() {
+		p.waits.Lock()
+		defer p.waits.Unlock()
+		delete(p.placing, who)
+	}, nil
+}
+
+// Backlog is how many bytes of what was received wait for the storage's word, and nil
+// where no proof document is asked for one.
+func (r *Receiver) Backlog(ctx context.Context) (*int64, error) {
+	m := r.m
+	if m.proof.file == "" {
+		return nil, nil
+	}
+	if err := m.ready(ctx); err != nil {
+		return nil, err
+	}
+	root, err := m.resolveRoot("")
+	if err != nil {
+		return nil, err
+	}
+	m.proof.waits.Lock()
+	defer m.proof.waits.Unlock()
+	sum, err := m.backlog(ctx, root)
+	if err != nil {
+		return nil, err
+	}
+	return &sum, nil
+}
+
+// proofDocument is what the storage was seen to hold, as another program wrote it down.
+type proofDocument struct {
+	listed time.Time
+	files  []provedFile
+}
+
+type provedFile struct {
+	path   string
+	size   int64
+	stored time.Time // when it came there
+}
+
+// Why a proof document does not count, in words that stay the same while it does so.
+var (
+	errProofLarge  = errors.New("it is larger than 4 MiB")
+	errProofForm   = errors.New("it is not a document of the form this bridge reads")
+	errProofFile   = errors.New("it names a file without a path, a size and a time that this bridge takes, or one twice")
+	errProofAhead  = errors.New("its listedAt lies in the future")
+	errProofOld    = errors.New("its listedAt is more than a day ago")
+	errProofBefore = errors.New("it was listed before this bridge started")
+)
+
+// readProof reads the proof document, whole or not at all. It is somebody else's file,
+// replaced as they like: no link is followed at its name, nothing but a regular file is
+// read, and never more than a document can hold.
+func (m *Manager) readProof() (proofDocument, error) {
+	var out proofDocument
+	f, err := fsutil.OpenLockFileNoFollow(filepath.Dir(m.proof.file), filepath.Base(m.proof.file), "", 0, false)
+	if err != nil {
+		return out, errors.New(fsutil.ErrorWithoutPath(err))
+	}
+	defer func() { _ = f.Close() }()
+	b, err := io.ReadAll(io.LimitReader(f, mostProofBytes+1))
+	if err != nil {
+		return out, errors.New(fsutil.ErrorWithoutPath(err))
+	} else if len(b) > mostProofBytes {
+		return out, errProofLarge
+	}
+	var doc struct {
+		SchemaVersion int        `json:"schemaVersion"`
+		ListedAt      *time.Time `json:"listedAt"`
+		Files         *[]struct {
+			Path     string     `json:"path"`
+			Size     *int64     `json:"size"`
+			StoredAt *time.Time `json:"storedAt"`
+		} `json:"files"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&doc) != nil || dec.Decode(&struct{}{}) != io.EOF ||
+		doc.SchemaVersion != 1 || doc.ListedAt == nil || doc.Files == nil || len(*doc.Files) > mostProofFiles {
+		return out, errProofForm
+	}
+	named := make(map[string]bool, len(*doc.Files))
+	for _, f := range *doc.Files {
+		clean, err := ValidateRelPath(f.Path)
+		if err != nil || clean != f.Path || !norm.NFC.IsNormalString(clean) || named[clean] || f.Size == nil || *f.Size < 0 || f.StoredAt == nil {
+			return out, errProofFile
+		}
+		named[clean] = true
+		out.files = append(out.files, provedFile{clean, *f.Size, *f.StoredAt})
+	}
+	out.listed = *doc.ListedAt
+	switch now := m.now(); {
+	case out.listed.After(now.Add(proofAhead)):
+		return out, errProofAhead
+	case out.listed.Before(now.Add(-proofAge)):
+		return out, errProofOld
+	case out.listed.Before(m.proof.since):
+		return out, errProofBefore
+	}
+	return out, nil
+}
+
+// sayProof logs why the document does not count, or that it does again, once for each
+// change.
+func (m *Manager) sayProof(why error) {
+	said := ""
+	if why != nil {
+		said = why.Error()
+	}
+	switch {
+	case said == m.proof.said:
+	case said == "":
+		logger.Info("the proof document counts again")
+	default:
+		logger.Warn("the proof document says nothing: what was received waits", "why", said)
+	}
+	m.proof.said = said
+}
+
+// provePass is the look of every minute: it has what the proof document shows called
+// stored, and writes down what still waits. The document is read only while something
+// does.
+func (m *Manager) provePass(ctx context.Context) {
+	if m.proof.file == "" {
+		return
+	}
+	ready := m.ready(ctx)
+	root, err := m.resolveRoot("")
+	if err != nil {
+		return
+	}
+	m.proof.pass.Lock()
+	defer m.proof.pass.Unlock()
+	m.turnTo(root)
+	if _, oldest, err := m.receipts.UnprovenUploads(ctx, root); ready == nil && err == nil && oldest != 0 && m.stands(root) == nil {
+		proof, why := m.readProof()
+		m.sayProof(why)
+		if why == nil {
+			err = m.settleProved(ctx, root, proof)
+		}
+		if err != nil && ctx.Err() == nil {
+			logger.Warn("what the proof document shows could not all be written down", "err", pathless(err))
+		}
+	}
+	m.sayList(ctx, m.writeWaiting(ctx, root))
+}
+
+// listWaiting writes down what waits, after a commit that may have left something.
+func (m *Manager) listWaiting(ctx context.Context, root string) {
+	if !m.proves(root) {
+		return
+	}
+	m.proof.pass.Lock()
+	defer m.proof.pass.Unlock()
+	m.turnTo(root)
+	m.sayList(ctx, m.writeWaiting(ctx, root))
+}
+
+// turnTo has the pass be about root. A document listed while another library folder was
+// the first one can be about that. The caller holds pass, as for all below.
+func (m *Manager) turnTo(root string) {
+	p := &m.proof
+	if p.of == root {
+		return
+	}
+	if p.of != "" {
+		p.since = m.now()
+	}
+	p.of, p.wrote, p.gone = root, nil, map[string]time.Time{}
+	p.from, p.to, p.more, p.idle = listPlace{}, listPlace{}, false, 0
+}
+
+// shows is whether a file the document names is the one of a receipt: as large, and come
+// to the storage since the receipt was made, by a document that was listed after both.
+// There is no tolerance between the clocks: one that is behind leaves a file received.
+func (f provedFile) shows(rec manifest.UploadReceipt, listed time.Time) bool {
+	received := time.Unix(0, rec.ReceivedAt)
+	return f.size == rec.Size && !f.stored.Before(received) && !f.stored.After(listed) && !listed.Before(received)
+}
+
+// settleProved has every receipt called stored whose file the document shows, and which
+// is still the one that is here. And it notes whether the document stored any file of
+// the list, by which that moves on (writeWaiting).
+func (m *Manager) settleProved(ctx context.Context, root string, proof proofDocument) error {
+	p := &m.proof
+	paths := make([]string, len(proof.files))
+	for i, f := range proof.files {
+		paths[i] = f.path
+	}
+	receipts, err := m.receipts.UploadReceipts(ctx, root, paths)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errIndex, err)
+	}
+	var shown []manifest.UploadReceipt
+	for _, f := range proof.files {
+		if rec, ok := receipts[f.path]; ok && m.waits(rec) && f.shows(rec, proof.listed) && stillFits(rec) {
+			shown = append(shown, rec)
+		}
+	}
+	if err := m.stands(root); err != nil { // so that those looks were at the library
+		return err
+	}
+	stored, listed := 0, false
+	for _, rec := range shown {
+		done, err := m.receipts.MarkUploadStored(ctx, rec, m.now())
+		if err != nil {
+			return fmt.Errorf("%w: %w", errIndex, err)
+		} else if done {
+			stored++
+			listed = listed || p.from.before(placeOf(rec)) && !p.to.before(placeOf(rec))
+		}
+	}
+	if stored > 0 {
+		logger.Info("the storage has confirmed received files", "files", stored)
+	}
+	if listed {
+		p.idle = 0
+	} else if proof.listed.After(p.begun) && !proof.listed.Equal(p.last) {
+		p.idle++
+	}
+	p.last = proof.listed
+	return nil
+}
+
+// sayList logs that the list of what waits could not be written, once for each reason.
+func (m *Manager) sayList(ctx context.Context, err error) {
+	if ctx.Err() != nil {
+		return
+	}
+	failed := ""
+	if err != nil {
+		failed = pathless(err)
+	}
+	if failed != "" && failed != m.proof.failed {
+		logger.Warn("the list of what waits for the storage could not be written; it is tried again", "err", failed)
+	}
+	m.proof.failed = failed
+}
+
+// writeWaiting writes the list of what waits for the storage's word, the longest first,
+// where it is another than the last one written.
+//
+// No file may keep others from being asked about. So where more waits than the list
+// names, and two documents in a row that were listed since it was first written stored
+// none of its files, the next list begins after it, and after the last of them all at
+// the front again.
+func (m *Manager) writeWaiting(ctx context.Context, root string) error {
+	p := &m.proof
+	if m.dataDir.Dir == "" {
+		return nil
+	}
+	_, oldest, err := m.receipts.UnprovenUploads(ctx, root)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errIndex, err)
+	}
+	anew := !p.more && p.from == listPlace{} // the last list named all there was
+	if !anew && p.idle >= 2 {
+		p.from, anew = p.to, true
+	}
+	files, err := m.waitingFrom(ctx, root)
+	if err == nil && len(files) == 0 && p.from != (listPlace{}) {
+		p.from, anew = listPlace{}, true
+		files, err = m.waitingFrom(ctx, root)
+	}
+	if err != nil {
+		return err
+	}
+	if anew {
+		p.begun, p.idle = m.now(), 0
+	}
+	list := struct {
+		SchemaVersion    int               `json:"schemaVersion"`
+		OldestReceivedAt string            `json:"oldestReceivedAt,omitempty"`
+		Files            []json.RawMessage `json:"files"`
+	}{SchemaVersion: 1, Files: files}
+	if oldest != 0 {
+		list.OldestReceivedAt = time.Unix(0, oldest).UTC().Format("2006-01-02T15:04:05.000000000Z07:00")
+	}
+	b, err := json.Marshal(list)
+	if err != nil || bytes.Equal(b, p.wrote) {
+		return err
+	}
+	if err := atomicwrite.WriteBytesInExisting(filepath.Join(m.dataDir.Dir, unprovenName), b, ".unproven-"); err != nil {
+		return err
+	}
+	p.wrote = b
+	return nil
+}
+
+// waitingFrom is the list's entries from its place on, up to its bounds. A receipt whose
+// file is gone, or is another now, is left out, and dropped a day after that was first
+// seen. A look that fails counts for nothing, and with the library away no look counts.
+func (m *Manager) waitingFrom(ctx context.Context, root string) ([]json.RawMessage, error) {
+	looks := m.stands(root) == nil
+	files, gone, err := m.walkWaiting(ctx, root, looks)
+	if err == nil && looks && m.stands(root) != nil {
+		files, gone, err = m.walkWaiting(ctx, root, false)
+	}
+	if err != nil {
+		return nil, err
+	}
+	dropped := 0
+	for _, rec := range gone {
+		if since, ok := m.proof.gone[rec.Path]; !ok {
+			m.proof.gone[rec.Path] = m.now()
+		} else if m.now().Sub(since) >= goneFor && m.dropGone(ctx, rec) {
+			delete(m.proof.gone, rec.Path)
+			dropped++
+		}
+	}
+	if dropped > 0 {
+		logger.Info("received files that were gone for a day before the storage confirmed them are waited for no longer", "files", dropped)
+	}
+	return files, nil
+}
+
+// walkWaiting goes through the receipts that wait, from the list's place on, until the
+// list is full, and with looks set looks at the file of each.
+func (m *Manager) walkWaiting(ctx context.Context, root string, looks bool) (files []json.RawMessage, gone []manifest.UploadReceipt, err error) {
+	p := &m.proof
+	files, p.to, p.more = []json.RawMessage{}, p.from, false
+	size := len(`{"schemaVersion":1,"oldestReceivedAt":"2006-01-02T15:04:05.000000000Z","files":[]}`)
+	for at := p.from; ; {
+		page, err := m.receipts.UnprovenUploadReceipts(ctx, root, at.receivedAt, at.path, receiptsPage)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%w: %w", errIndex, err)
+		}
+		for _, rec := range page {
+			at = placeOf(rec)
+			if looks {
+				if there, err := isThere(rec); err == nil && !there {
+					gone = append(gone, rec)
+					continue
+				} else if there {
+					delete(p.gone, rec.Path)
+				}
+			}
+			entry, err := json.Marshal(struct {
+				Path string `json:"path"`
+				Size int64  `json:"size"`
+			}{rec.Path, rec.Size})
+			if err != nil {
+				return nil, nil, err
+			}
+			if size += len(entry) + 1; len(files) == p.most || size > mostListBytes {
+				p.more = true
+				return files, gone, nil
+			}
+			files, p.to = append(files, entry), at
+		}
+		if len(page) < receiptsPage {
+			return files, gone, nil
+		}
+	}
+}
+
+// isThere is whether the file of a receipt is at its path, and an error where a look
+// does not tell.
+func isThere(rec manifest.UploadReceipt) (bool, error) {
+	info, err := os.Lstat(fileOf(rec))
+	if fsutil.NotThere(err) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	return info.Mode().IsRegular() && fits(rec, info), nil
+}
+
+// dropGone drops a receipt that still waits and whose file is gone, which frees its path.
+// It looks once more, with the lock held that a commit places a file under; while one
+// does, the next pass comes back to it.
+func (m *Manager) dropGone(ctx context.Context, rec manifest.UploadReceipt) bool {
+	release := m.destLocks.take(destLockKey(fileOf(rec)), false)
+	if release == nil {
+		return false
+	}
+	defer release()
+	if there, err := isThere(rec); there || err != nil || m.stands(rec.Root, rec.Path) != nil {
+		return false
+	}
+	dropped, err := m.receipts.DropUploadReceipt(ctx, rec)
+	return err == nil && dropped
+}
+
+// lookThere is syncThere for a file the proof document alone can have called stored: it
+// answers nil while the receipt's file is at its path, and syncs nothing, since on a
+// mount that says nothing. With read set its bytes are compared.
+func (m *Manager) lookThere(ctx context.Context, rec manifest.UploadReceipt, read bool) error {
+	if read {
+		f, _, err := fsutil.OpenAsFile(fileOf(rec))
+		if err != nil {
+			return err
+		}
+		defer func() { _ = f.Close() }()
+		if err := sameBytes(ctx, f, rec); err != nil {
+			return err
+		}
+	}
+	there, err := isThere(rec)
+	if err == nil && !there {
+		err = errPartChanged
+	}
+	return err
+}

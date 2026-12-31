@@ -1,0 +1,676 @@
+package upload
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/acoseac/1-bit-bridge/internal/fsutil"
+	"github.com/acoseac/1-bit-bridge/internal/logging/loggingtest"
+	"github.com/acoseac/1-bit-bridge/internal/manifest"
+)
+
+// mountedBridge is a receivingBridge whose library lies on a mount of remote
+// storage, which answers as one of rclone 1.76 with a full cache was measured to: no
+// rename that replaces nothing, success for every sync, and a rename that moves the
+// file's time by 38 µs unless it was set. Uploads are staged on a disk of the
+// bridge's own.
+type mountedBridge struct {
+	*receivingBridge
+	data    string   // the bridge's data directory
+	doc     string   // where the proof document is
+	limit   int64    // upload.receiverMaxBacklogBytes
+	without bool     // whether the next start is one without upload.receiverProofFile
+	folders []string // the library folders of the next start
+	timed   sync.Map // the files whose time was set, by path
+}
+
+func newMountedBridge(t *testing.T) *mountedBridge {
+	t.Helper()
+	return mounted(t, newReceivingBridge(t, true))
+}
+
+// mounted has the library of a bridge lie on such a mount from its next start on,
+// which it makes.
+func mounted(t *testing.T, on *receivingBridge) *mountedBridge {
+	t.Helper()
+	b := &mountedBridge{receivingBridge: on, data: t.TempDir(), folders: []string{on.root}}
+	b.doc = filepath.Join(t.TempDir(), "stored.json")
+	b.again()
+	return b
+}
+
+// again starts the bridge anew over the same folders and the same database.
+func (b *mountedBridge) again() {
+	folders := b.folders
+	b.opts = []Option{WithDataDir(fsutil.DataDir{Dir: b.data}), func(m *Manager) { m.roots = func() []string { return folders } }}
+	if !b.without {
+		b.opts = append(b.opts, WithReceiverProof(b.doc, b.limit))
+	}
+	b.begin()
+	b.recv.syncFile, b.recv.syncDir = func(*os.File) error { return nil }, func(string) error { return nil }
+	b.recv.rename = func(_, to string) error {
+		if _, err := os.Lstat(to); err == nil {
+			return fs.ErrExist
+		}
+		return fsutil.ErrNoReplaceUnsupported
+	}
+	b.recv.setTime = func(name string, at time.Time) error {
+		b.timed.Store(name, true)
+		return os.Chtimes(name, at, at)
+	}
+	b.recv.replace = func(from, to string) error {
+		info, err := os.Lstat(from)
+		if err == nil {
+			err = os.Rename(from, to)
+		}
+		if _, set := b.timed.LoadAndDelete(from); err == nil && !set {
+			moved := info.ModTime().Add(38 * time.Microsecond)
+			err = os.Chtimes(to, moved, moved)
+		}
+		return err
+	}
+}
+
+// stop is stopAt for a mount: the bridge stops where a commit of sender's comes to
+// step for the nth time, and is started again an hour later.
+func (b *mountedBridge) stop(t *testing.T, sid, step string, nth int32) {
+	t.Helper()
+	held, free := b.holdAt(t, step, nth)
+	comesFirst(t, "coming to "+step, held, b.commitBeside(t, sid, free).ended)
+	b.later(time.Hour)
+	b.again()
+}
+
+// lines is one line a file, as said gives them. What this disk has synced says
+// nothing of storage behind a mount, so it is not asked.
+func lines(files []FileAnswer) (out []string) {
+	for _, f := range files {
+		line := f.State + " " + f.Path
+		if f.SHA256 != "" {
+			line += " " + f.SHA256[:8]
+		}
+		if f.Reason != "" {
+			line += ": " + f.Reason
+		}
+		out = append(out, line)
+	}
+	return out
+}
+
+func (b *mountedBridge) commit(t *testing.T, sid string) []string {
+	t.Helper()
+	res, err := b.Receiver(sender).Commit(t.Context(), sid)
+	if err != nil {
+		return []string{"error: " + err.Error()}
+	}
+	return lines(res.Files)
+}
+
+func (b *mountedBridge) check(t *testing.T, files ...upFile) []string {
+	t.Helper()
+	var ask []FileQuery
+	for _, f := range files {
+		ask = append(ask, FileQuery{Path: f.path, Size: int64(len(f.body))})
+	}
+	got, err := b.Receiver(stranger).Check(t.Context(), ask)
+	if err != nil {
+		return []string{"error: " + err.Error()}
+	}
+	return lines(got)
+}
+
+// waits is the line of a file the storage has not shown yet.
+func waits(f upFile) string {
+	return "received " + f.path + " " + sumOf(f.body)[:8] + ": the storage has not confirmed it yet"
+}
+
+func waitingLines(files ...upFile) (out []string) {
+	for _, f := range files {
+		out = append(out, waits(f))
+	}
+	return out
+}
+
+// land sends files and commits them, each a moment after the one before.
+func (b *mountedBridge) land(t *testing.T, files ...upFile) {
+	t.Helper()
+	for _, f := range files {
+		b.later(time.Second)
+		wantLines(t, "the commit of "+f.path, b.commit(t, b.send(t, sender, f).ID), waitingLines(f))
+	}
+}
+
+// shown is a file of a proof document.
+type shown struct {
+	Path     string    `json:"path"`
+	Size     int64     `json:"size"`
+	StoredAt time.Time `json:"storedAt"`
+}
+
+// proofOf is the document that lists files at the time listed.
+func proofOf(t *testing.T, listed time.Time, files ...shown) []byte {
+	t.Helper()
+	if files == nil {
+		files = []shown{}
+	}
+	out, err := json.Marshal(map[string]any{"schemaVersion": 1, "listedAt": listed, "files": files})
+	must(t, err)
+	return out
+}
+
+// put has the proof document hold body, and is the pass after it.
+func (b *mountedBridge) put(t *testing.T, body []byte) {
+	t.Helper()
+	must(t, os.RemoveAll(b.doc))
+	must(t, os.WriteFile(b.doc, body, 0o600))
+	b.provePass(t.Context())
+}
+
+// confirm has the storage show files, each stored just now, and is the pass after it.
+func (b *mountedBridge) confirm(t *testing.T, files ...upFile) {
+	t.Helper()
+	b.later(time.Second)
+	var out []shown
+	for _, f := range files {
+		out = append(out, shown{f.path, int64(len(f.body)), b.now()})
+	}
+	b.put(t, proofOf(t, b.now(), out...))
+}
+
+// asked is what the bridge asks the storage about, one line a file, and since when
+// the oldest of all that wait has.
+func (b *mountedBridge) asked(t *testing.T) (files []string, oldest string) {
+	t.Helper()
+	body, err := os.ReadFile(filepath.Join(b.data, "unproven.json"))
+	must(t, err)
+	var got struct {
+		SchemaVersion    int
+		OldestReceivedAt string
+		Files            []struct {
+			Path string
+			Size int64
+		}
+	}
+	must(t, json.Unmarshal(body, &got))
+	for _, f := range got.Files {
+		files = append(files, fmt.Sprint(f.Path, " ", f.Size))
+	}
+	return files, got.OldestReceivedAt
+}
+
+func (b *mountedBridge) wantAsked(t *testing.T, when string, want ...upFile) {
+	t.Helper()
+	var out []string
+	for _, f := range want {
+		out = append(out, fmt.Sprint(f.path, " ", len(f.body)))
+	}
+	got, _ := b.asked(t)
+	wantLines(t, "what is asked about "+when, got, out)
+}
+
+// TestAFileOnAMountIsStoredByTheProofAlone: every sync succeeds on the mount and
+// says nothing. A file is received at the commit, at a check, at a pass, at the
+// commit asked again and after a start, until the proof document names it.
+func TestAFileOnAMountIsStoredByTheProofAlone(t *testing.T) {
+	b := newMountedBridge(t)
+	f, empty := upFile{"Album/CD 2/01.flac", pattern(1, 70_000)}, upFile{"Album/cover.jpg", nil}
+	s := b.send(t, sender, f, empty)
+	want := waitingLines(f, empty)
+	res, err := b.Receiver(sender).Commit(t.Context(), s.ID)
+	must(t, err)
+	wantLines(t, "the commit", lines(res.Files), want)
+	wantLines(t, "the folders to scan", res.ScanDirs, []string{"Album", "Album/CD 2"})
+	wantFile(t, b.at(f.path), f.body)
+	wantFile(t, b.at(empty.path), nil)
+	wantLines(t, "the library", b.music(t), []string{"Album", "Album/CD 2", "Album/CD 2/01.flac", "Album/cover.jpg"})
+	if rec, ok := b.receiptOf(t, f.path); !ok || rec.Proof != manifest.ProofDocument || !stillFits(rec) {
+		t.Errorf("the receipt is %+v (%v), want one of the proof document's that the file still fits", rec, ok)
+	}
+	must(t, b.pass(t))
+	b.provePass(t.Context())
+	wantLines(t, "a check", b.check(t, f, empty), want)
+	wantLines(t, "the commit asked again", b.commit(t, s.ID), want)
+	b.again()
+	must(t, b.pass(t))
+	wantLines(t, "a check after a start", b.check(t, f, empty), want)
+
+	b.confirm(t, f)
+	wantLines(t, "a check once the proof names one", b.check(t, f, empty), []string{stored(f), waits(empty)})
+	b.confirm(t, empty)
+	wantLines(t, "the commit once it named both", b.commit(t, s.ID), []string{stored(f), stored(empty)})
+	b.without = true
+	b.again()
+	wantLines(t, "a check without the setting", b.check(t, f, empty), []string{stored(f), stored(empty)})
+}
+
+// TestOnlyAProofThatFitsMakesAFileStored: a document that says something else, or
+// that cannot be trusted in any part of it, leaves the file received. The right one
+// makes it stored in the end, so that nothing but the document was missing.
+func TestOnlyAProofThatFitsMakesAFileStored(t *testing.T) {
+	b := newMountedBridge(t)
+	f := upFile{"Album/01.flac", pattern(1, 3000)}
+	b.land(t, f)
+	rec, _ := b.receiptOf(t, f.path)
+	came := time.Unix(0, rec.ReceivedAt)
+	b.later(49 * time.Hour)
+	now, one := b.now(), shown{f.path, 3000, came}
+	with := func(change func(s *shown)) shown { s := one; change(&s); return s }
+	many := make([]shown, 5001)
+	for i := range many {
+		many[i] = shown{fmt.Sprintf("Many/%d.flac", i), 1, came}
+	}
+	entry := fmt.Sprintf(`{"path":%q,"size":3000,"storedAt":%q}`, f.path, came.Format(time.RFC3339Nano))
+	raw := func(format string) []byte {
+		return []byte(strings.NewReplacer("LISTED", now.Format(time.RFC3339Nano), "ENTRY", entry).Replace(format))
+	}
+	right := proofOf(t, now, one)
+	for what, doc := range map[string][]byte{
+		"another size":              proofOf(t, now, with(func(s *shown) { s.Size++ })),
+		"stored before it came":     proofOf(t, now, with(func(s *shown) { s.StoredAt = came.Add(-1) })),
+		"stored after the list":     proofOf(t, now, with(func(s *shown) { s.StoredAt = now.Add(time.Second) })),
+		"a list from the future":    proofOf(t, now.Add(2*time.Minute+time.Second), one),
+		"a list too old":            proofOf(t, now.Add(-24*time.Hour-time.Second), one),
+		"another file":              proofOf(t, now, with(func(s *shown) { s.Path = "Album/02.flac" })),
+		"no file":                   proofOf(t, now),
+		"one path twice":            proofOf(t, now, one, one),
+		"a path out of the library": proofOf(t, now, one, shown{"../01.flac", 1, came}),
+		"a second spelling":         proofOf(t, now, one, shown{"Zoe\u0308.flac", 1, came}),
+		"a size below nothing":      proofOf(t, now, one, shown{"02.flac", -1, came}),
+		"too many files":            proofOf(t, now, append(many, one)...),
+		"nothing":                   nil,
+		"no JSON":                   []byte("stored"),
+		"half of it":                right[:len(right)-2],
+		"more after it":             append(slices.Clone(right), " {}"...),
+		"larger than 4 MiB":         append(slices.Clone(right), strings.Repeat(" ", 4<<20)...),
+		"an unknown member":         raw(`{"schemaVersion":1,"listedAt":"LISTED","files":[ENTRY],"more":1}`),
+		"another version":           raw(`{"schemaVersion":2,"listedAt":"LISTED","files":[ENTRY]}`),
+		"no version":                raw(`{"listedAt":"LISTED","files":[ENTRY]}`),
+		"no time":                   raw(`{"schemaVersion":1,"files":[ENTRY]}`),
+		"no files":                  raw(`{"schemaVersion":1,"listedAt":"LISTED"}`),
+		"a file without its size":   raw(`{"schemaVersion":1,"listedAt":"LISTED","files":[ENTRY,{"path":"a.flac","storedAt":"LISTED"}]}`),
+		"a file without its time":   raw(`{"schemaVersion":1,"listedAt":"LISTED","files":[ENTRY,{"path":"a.flac","size":1}]}`),
+		"a file without its path":   raw(`{"schemaVersion":1,"listedAt":"LISTED","files":[ENTRY,{"size":1,"storedAt":"LISTED"}]}`),
+	} {
+		b.put(t, doc)
+		wantLines(t, "a check after a proof with "+what, b.check(t, f), waitingLines(f))
+	}
+	elsewhere := b.doc + ".real"
+	must(t, os.WriteFile(elsewhere, right, 0o600))
+	must(t, os.Remove(b.doc))
+	must(t, os.Mkdir(b.doc, 0o700))
+	b.provePass(t.Context())
+	wantLines(t, "a check with a folder in the proof's place", b.check(t, f), waitingLines(f))
+	must(t, os.Remove(b.doc))
+	if err := os.Symlink(elsewhere, b.doc); err == nil {
+		b.provePass(t.Context())
+		wantLines(t, "a check with a link in the proof's place", b.check(t, f), waitingLines(f))
+	}
+	b.again()
+	b.put(t, proofOf(t, now.Add(-1), one))
+	wantLines(t, "a check after a list from before the start", b.check(t, f), waitingLines(f))
+
+	b.put(t, proofOf(t, now.Add(2*time.Minute), one))
+	wantLines(t, "a check after the right proof", b.check(t, f), []string{stored(f)})
+}
+
+// TestAFileThatIsNoLongerTheReceiptsIsNotStored: the storage can still show what
+// was replaced or removed here meanwhile.
+func TestAFileThatIsNoLongerTheReceiptsIsNotStored(t *testing.T) {
+	b := newMountedBridge(t)
+	f, g := upFile{"Album/01.flac", pattern(1, 3000)}, upFile{"Album/02.flac", pattern(2, 3000)}
+	b.land(t, f, g)
+	putFile(t, b.at(f.path), pattern(3, 3000))
+	must(t, os.Remove(b.at(g.path)))
+	b.confirm(t, f, g)
+	for _, h := range []upFile{f, g} {
+		if rec, ok := b.receiptOf(t, h.path); !ok || rec.StoredAt != 0 {
+			t.Errorf("the receipt of %s is %+v (%v), want one that waits", h.path, rec, ok)
+		}
+	}
+	wantLines(t, "a check of the replaced one", b.check(t, f), []string{"present " + f.path})
+}
+
+// TestAReceiptKeepsHowItIsProved: that a file waits for the proof document belongs to
+// its receipt. A commit stops at the limit after its first file, the database is lost
+// and the next start is one without the setting: the claim says how the file is
+// proved, and no sync makes it stored.
+func TestAReceiptKeepsHowItIsProved(t *testing.T) {
+	b := newMountedBridge(t)
+	b.limit = 1000
+	b.again()
+	f, g := upFile{"Album/01.flac", pattern(1, 3000)}, upFile{"Album/02.flac", pattern(2, 3000)}
+	s := b.send(t, sender, f, g)
+	wantLines(t, "the commit", b.commit(t, s.ID), []string{waits(f), "failed " + g.path + ": " + errBacklogStop})
+
+	b.newIndex(t)
+	b.without = true
+	b.again()
+	log := loggingtest.Record(t)
+	cannot := "failed " + g.path + ": the library's storage cannot place a file without the risk of replacing one"
+	wantLines(t, "the commit without the setting", b.commit(t, s.ID), []string{waits(f), cannot})
+	for range 2 {
+		must(t, b.pass(t))
+	}
+	wantLines(t, "a check after two passes", b.check(t, f), waitingLines(f))
+	if rec, ok := b.receiptOf(t, f.path); !ok || rec.Proof != manifest.ProofDocument || rec.StoredAt != 0 {
+		t.Errorf("the receipt is %+v (%v), want one that waits for the document", rec, ok)
+	}
+	if got := log.Lines("received files wait for a proof document, and this bridge reads none for their library folder"); len(got) != 1 {
+		t.Errorf("%d lines say why the file stays received, want 1: %q", len(got), got)
+	}
+}
+
+const errBacklogStop = "too much of what came before still waits for the storage to confirm it; commit again later"
+
+// TestAListKeepsHowItsFilesAreProved: receipts that come back from a finished list,
+// after the database lost them, wait for the document as before.
+func TestAListKeepsHowItsFilesAreProved(t *testing.T) {
+	b := newMountedBridge(t)
+	f := upFile{"Album/01.flac", pattern(1, 3000)}
+	s := b.send(t, sender, f)
+	wantLines(t, "the commit", b.commit(t, s.ID), waitingLines(f))
+	was, _ := b.receiptOf(t, f.path)
+	b.later(time.Hour)
+	b.newIndex(t)
+	b.without = true
+	b.again()
+	must(t, b.pass(t))
+	if rec, ok := b.receiptOf(t, f.path); !ok || rec != was {
+		t.Errorf("the receipt that came back is %+v (%v), want %+v", rec, ok, was)
+	}
+	wantLines(t, "the commit asked again", b.commit(t, s.ID), waitingLines(f))
+	b.without = false
+	b.again()
+	b.confirm(t, f)
+	wantLines(t, "the commit once the storage has shown it", b.commit(t, s.ID), []string{stored(f)})
+}
+
+// TestAnotherLibrarysProofStoresNothing: the document is of the first library folder.
+// With the folders in another order the one that is still there is of another
+// library, and names a path and a size that wait here too.
+func TestAnotherLibrarysProofStoresNothing(t *testing.T) {
+	b := newMountedBridge(t)
+	other := t.TempDir()
+	f := upFile{"Album/01.flac", pattern(1, 3000)}
+	b.folders = []string{other, b.root}
+	b.again()
+	b.land(t, f)
+	b.folders = []string{b.root, other}
+	b.again()
+	b.land(t, f)
+	b.later(time.Minute)
+	must(t, os.WriteFile(b.doc, proofOf(t, b.now(), shown{f.path, 3000, b.now()}), 0o600))
+	b.later(time.Minute)
+	b.folders = []string{other, b.root}
+	b.again()
+	b.provePass(t.Context())
+	must(t, b.pass(t))
+	wantLines(t, "a check of the folder that is first now", b.check(t, f), waitingLines(f))
+	if rec, ok := b.receiptOf(t, f.path); !ok || rec.StoredAt != 0 {
+		t.Errorf("the receipt of the other folder is %+v (%v), want one that waits", rec, ok)
+	}
+}
+
+// TestAReceiptThatWaitedForASyncWaitsForTheProof: with the setting there, what this
+// disk's sync was to prove is the document's to prove.
+func TestAReceiptThatWaitedForASyncWaitsForTheProof(t *testing.T) {
+	b := newMountedBridge(t)
+	f := upFile{"Album/01.flac", pattern(1, 3000)}
+	b.land(t, f)
+	rec, _ := b.receiptOf(t, f.path)
+	rec.Proof = manifest.ProofSync
+	must(t, b.keeps.PutUploadReceipt(t.Context(), rec))
+	b.again()
+	must(t, b.pass(t))
+	b.provePass(t.Context())
+	wantLines(t, "a check", b.check(t, f), waitingLines(f))
+	if rec, _ := b.receiptOf(t, f.path); rec.Proof != manifest.ProofDocument {
+		t.Errorf("the receipt is %+v, want one of the proof document's", rec)
+	}
+	b.confirm(t, f)
+	wantLines(t, "a check after the proof", b.check(t, f), []string{stored(f)})
+}
+
+// TestWhatWaitsIsWrittenDown: unproven.json has its form, its order and its mode,
+// from the commit on. It is written again only as it changes, and a write that
+// failed is made up for at the next pass.
+func TestWhatWaitsIsWrittenDown(t *testing.T) {
+	b := newMountedBridge(t)
+	name := filepath.Join(b.data, "unproven.json")
+	b.provePass(t.Context())
+	want := func(when, text string) {
+		t.Helper()
+		body, err := os.ReadFile(name)
+		if string(body) != text {
+			t.Errorf("%s unproven.json is %q (%v), want %q", when, body, err, text)
+		}
+	}
+	want("with nothing waiting", `{"schemaVersion":1,"files":[]}`)
+	late, early := upFile{"a.flac", pattern(1, 30)}, upFile{"b/é.flac", pattern(2, 20)}
+	b.start = time.Date(2026, 3, 1, 8, 0, 0, 120_000_000, time.FixedZone("", 3600))
+	b.land(t, early, late)
+	both := `{"schemaVersion":1,"oldestReceivedAt":"2026-03-01T07:00:01.120000000Z","files":[{"path":"b/é.flac","size":20},{"path":"a.flac","size":30}]}`
+	want("after the commits", both)
+	info, err := os.Stat(name)
+	must(t, err)
+	if fsutil.SyncsParentDir && info.Mode().Perm() != 0o600 {
+		t.Errorf("its mode is %v, want 0600", info.Mode())
+	}
+	must(t, os.WriteFile(name, []byte("planted"), 0o600))
+	b.provePass(t.Context())
+	want("after a pass that changed nothing", "planted")
+
+	must(t, os.Remove(b.at(early.path)))
+	log := loggingtest.Record(t)
+	must(t, os.Rename(b.data, b.data+".away"))
+	b.provePass(t.Context())
+	b.provePass(t.Context())
+	must(t, os.Rename(b.data+".away", b.data))
+	if got := log.Lines("the list of what waits for the storage could not be written; it is tried again"); len(got) != 1 {
+		t.Errorf("%d lines say that the list could not be written, want 1: %q", len(got), got)
+	}
+	b.provePass(t.Context())
+	want("with a file gone", `{"schemaVersion":1,"oldestReceivedAt":"2026-03-01T07:00:01.120000000Z","files":[{"path":"a.flac","size":30}]}`)
+	putFile(t, b.at(early.path), early.body)
+	rec, _ := b.receiptOf(t, early.path)
+	chtimes(t, b.at(early.path), time.Unix(0, rec.ModTimeNS))
+	b.again()
+	b.provePass(t.Context())
+	want("with it back", both)
+	b.confirm(t, early, late)
+	want("with both stored", `{"schemaVersion":1,"files":[]}`)
+}
+
+// TestTheListEndsAtItsBounds: 5,000 files or 3 MiB, the longest waiting first. The
+// library is away meanwhile, so that every file that waits is listed and none is
+// looked at.
+func TestTheListEndsAtItsBounds(t *testing.T) {
+	b := newMountedBridge(t)
+	b.provePass(t.Context())
+	must(t, os.Rename(b.root, b.root+".away"))
+	put := func(i int, path string) {
+		must(t, b.keeps.PutUploadReceipt(t.Context(), manifest.UploadReceipt{Root: b.root, Path: path, Size: 1,
+			SHA256: "00", ReceivedAt: b.start.UnixNano() + int64(i), Proof: manifest.ProofDocument}))
+	}
+	for i := range 5001 {
+		put(i, fmt.Sprintf("%04d.flac", i))
+	}
+	b.provePass(t.Context())
+	if got, _ := b.asked(t); len(got) != 5000 || got[0] != "0000.flac 1" || got[4999] != "4999.flac 1" {
+		t.Errorf("%d files are asked about, want the 5000 that wait longest", len(got))
+	}
+	for i := range 2200 {
+		put(i, fmt.Sprintf("%04d%s.flac", i, strings.Repeat("x", 1500)))
+	}
+	b.provePass(t.Context())
+	info, err := os.Stat(filepath.Join(b.data, "unproven.json"))
+	must(t, err)
+	if info.Size() > 3<<20 || info.Size() < 3<<20-2000 {
+		t.Errorf("the list has %d bytes, want 3 MiB at most and no file fewer than fit", info.Size())
+	}
+	if got, _ := b.asked(t); len(got) >= 5000 {
+		t.Errorf("%d files are asked about, want the end by the bytes to come first", len(got))
+	}
+}
+
+// TestNoFileKeepsOthersFromBeingAskedAbout: where more wait than a list holds, two
+// proofs in a row that store none of its files move it on, and past the end it
+// begins at the front again. A proof that names a file with another size stores
+// nothing. One listed before the list was written, or read a second time, is no
+// second proof.
+func TestNoFileKeepsOthersFromBeingAskedAbout(t *testing.T) {
+	b := newMountedBridge(t)
+	b.proof.most = 2
+	var f [5]upFile
+	for i := range f {
+		f[i] = upFile{fmt.Sprintf("%d.flac", i), pattern(i, 100)}
+	}
+	b.later(time.Minute)
+	b.land(t, f[:]...)
+	b.wantAsked(t, "at first", f[0], f[1])
+	b.put(t, proofOf(t, b.now().Add(-30*time.Second)))
+	wrong := func() {
+		t.Helper()
+		b.later(time.Minute)
+		b.put(t, proofOf(t, b.now(), shown{f[0].path, 99, b.now()}))
+		b.provePass(t.Context())
+	}
+	wrong()
+	b.wantAsked(t, "after one proof that stored nothing", f[0], f[1])
+	wrong()
+	b.wantAsked(t, "after two", f[2], f[3])
+	if _, oldest := b.asked(t); !strings.HasPrefix(oldest, b.oldest(t, f[0]).UTC().Format("2006-01-02T15:04:05.000000000")) {
+		t.Errorf("the oldest that waits has done so since %s, want since the first file came", oldest)
+	}
+	wrong()
+	b.confirm(t, f[3])
+	b.wantAsked(t, "after a proof that stored one of them", f[2], f[4])
+	wrong()
+	b.wantAsked(t, "after one more that stored nothing", f[2], f[4])
+	wrong()
+	b.wantAsked(t, "past the end", f[0], f[1])
+	b.confirm(t, f[0], f[1], f[2], f[4])
+	b.wantAsked(t, "once all are stored")
+}
+
+func (b *mountedBridge) oldest(t *testing.T, f upFile) time.Time {
+	t.Helper()
+	rec, _ := b.receiptOf(t, f.path)
+	return time.Unix(0, rec.ReceivedAt)
+}
+
+// TestAReceiptWhoseFileIsGoneIsDroppedAfterADay: a day after a pass found the file
+// gone, and not before. A library that is away, or a file that cannot be looked at,
+// counts for nothing.
+func TestAReceiptWhoseFileIsGoneIsDroppedAfterADay(t *testing.T) {
+	b := newMountedBridge(t)
+	f, g := upFile{"Gone/01.flac", pattern(1, 3000)}, upFile{"There/01.flac", pattern(2, 3000)}
+	b.land(t, f, g)
+	has := func(when string, want bool) {
+		t.Helper()
+		b.provePass(t.Context())
+		if _, ok := b.receiptOf(t, f.path); ok != want {
+			t.Errorf("%s the receipt is there: %v, want %v", when, ok, want)
+		}
+	}
+	must(t, os.Rename(b.root, b.root+".away"))
+	has("with the library away", true)
+	b.later(48 * time.Hour)
+	has("two days later", true)
+	b.wantAsked(t, "with the library away", f, g)
+	must(t, os.Rename(b.root+".away", b.root))
+	must(t, os.RemoveAll(b.at("Gone")))
+	has("as the file is found gone", true)
+	b.wantAsked(t, "with the file gone", g)
+	b.later(24*time.Hour - time.Second)
+	has("almost a day later", true)
+	b.later(time.Second)
+	has("a day later", false)
+	if _, ok := b.receiptOf(t, g.path); !ok {
+		t.Error("the receipt of the file that is there is gone too")
+	}
+}
+
+// TestTheProofsStateIsSaidOnce: a document that is missing, damaged, old or of the
+// future is one line in the log as that begins, and none a pass.
+func TestTheProofsStateIsSaidOnce(t *testing.T) {
+	b := newMountedBridge(t)
+	log := loggingtest.Record(t)
+	said := func(when string, want int) {
+		t.Helper()
+		b.provePass(t.Context())
+		b.provePass(t.Context())
+		if got := log.Lines("the proof document says nothing: what was received waits"); len(got) != want {
+			t.Errorf("%s %d lines are in the log, want %d: %q", when, len(got), want, got)
+		}
+	}
+	said("with nothing waiting", 0)
+	b.land(t, upFile{"01.flac", pattern(1, 30)})
+	said("without a document", 1)
+	b.later(30 * time.Hour)
+	b.put(t, []byte("{}"))
+	said("with a damaged one", 2)
+	b.put(t, proofOf(t, b.now().Add(-25*time.Hour)))
+	said("with an old one", 3)
+	b.put(t, proofOf(t, b.now().Add(time.Hour)))
+	said("with one of the future", 4)
+	b.put(t, proofOf(t, b.now()))
+	said("with one that counts", 4)
+	if got := log.Lines("the proof document counts again"); len(got) != 1 {
+		t.Errorf("%d lines say that it counts again, want 1: %q", len(got), got)
+	}
+	must(t, os.Remove(b.doc))
+	said("with it gone again", 5)
+}
+
+// TestASessionBegunInTheLibraryIsNotThereForItsToken: a session from before the
+// setting lies on the mount, where a sync proves nothing. To its token it is as one
+// that never was, and the sweep removes it as any other. The console's stays.
+func TestASessionBegunInTheLibraryIsNotThereForItsToken(t *testing.T) {
+	before := newReceivingBridge(t, false)
+	f := upFile{"Album/01.flac", pattern(1, 3000)}
+	s := before.send(t, sender, f)
+	console := mustCreate(t, before.Manager, []FileDecl{{Path: "c.flac", Size: 10}}, CreateOptions{})
+	before.staging = filepath.Join(t.TempDir(), "staging")
+	must(t, PrepareStaging(before.staging))
+	log := loggingtest.Record(t)
+	b := mounted(t, before)
+	r := b.Receiver(sender)
+	for what, ask := range map[string]func() error{
+		"a read":     func() error { _, err := r.Get(s.ID); return err },
+		"its commit": func() error { _, err := r.Commit(t.Context(), s.ID); return err },
+		"its end":    func() error { return r.Abandon(s.ID) },
+		"a chunk": func() error {
+			_, err := r.WriteChunk(s.ID, s.Files[0].ID, 0, strings.NewReader("x"), nil, 1)
+			return err
+		},
+	} {
+		if err := ask(); !errors.Is(err, ErrNotFound) {
+			t.Errorf("%s answers %v, want %v", what, err, ErrNotFound)
+		}
+	}
+	if all, err := r.List(); err != nil || len(all) != 0 {
+		t.Errorf("the list has %d sessions (%v), want none", len(all), err)
+	}
+	b.provePass(t.Context())
+	if got := log.Lines("sessions that other bridges began in the library itself are not there for them any more; the sweep removes them"); len(got) != 1 {
+		t.Errorf("%d lines say so, want 1: %q", len(got), got)
+	}
+	if _, err := b.Get(console.ID); err != nil {
+		t.Errorf("the console's session answers %v", err)
+	}
+	b.later(8 * 24 * time.Hour)
+	if n, err := b.Sweep(); err != nil || n != 2 {
+		t.Errorf("the sweep removed %d (%v), want both", n, err)
+	}
+	wantLines(t, "the commit begun again", b.commit(t, b.send(t, sender, f).ID), waitingLines(f))
+}
