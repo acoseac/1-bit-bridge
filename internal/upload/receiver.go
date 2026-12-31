@@ -72,12 +72,6 @@ type Receipts interface {
 	MarkUploadStored(ctx context.Context, r manifest.UploadReceipt, at time.Time) (bool, error)
 	UploadReceipts(ctx context.Context, root string, paths []string) (map[string]manifest.UploadReceipt, error)
 	UnstoredUploadReceipts(ctx context.Context, root, after string, limit int) ([]manifest.UploadReceipt, error)
-
-	// Those that wait for the proof document (WithReceiverProof).
-	ProveUploadsByDocument(ctx context.Context, root string) (int64, error)
-	UnprovenUploads(ctx context.Context, root string) (bytes, oldest int64, err error)
-	UnprovenUploadReceipts(ctx context.Context, root string, receivedAt int64, path string, limit int) ([]manifest.UploadReceipt, error)
-	DropUploadReceipt(ctx context.Context, r manifest.UploadReceipt) (bool, error)
 }
 
 // WithReceipts names where the receipts are kept, which a Receiver needs.

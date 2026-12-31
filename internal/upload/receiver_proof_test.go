@@ -53,7 +53,7 @@ func (b *mountedBridge) again() {
 	folders := b.folders
 	b.opts = []Option{WithDataDir(fsutil.DataDir{Dir: b.data}), func(m *Manager) { m.roots = func() []string { return folders } }}
 	if !b.without {
-		b.opts = append(b.opts, WithReceiverProof(b.doc, b.limit))
+		b.opts = append(b.opts, WithReceiverProof(b.doc, b.limit, b.keeps))
 	}
 	b.begin()
 	b.recv.syncFile, b.recv.syncDir = func(*os.File) error { return nil }, func(string) error { return nil }

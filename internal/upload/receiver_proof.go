@@ -60,11 +60,21 @@ var (
 	errTooMuch = errors.New("too much of what came before still waits for the storage to confirm it; commit again later")
 )
 
+// WaitingReceipts is what the library index knows of the receipts that wait for the
+// proof document, beside Receipts: manifest.Store.
+type WaitingReceipts interface {
+	ProveUploadsByDocument(ctx context.Context, root string) (int64, error)
+	UnprovenUploads(ctx context.Context, root string) (bytes, oldest int64, err error)
+	UnprovenUploadReceipts(ctx context.Context, root string, receivedAt int64, path string, limit int) ([]manifest.UploadReceipt, error)
+	DropUploadReceipt(ctx context.Context, r manifest.UploadReceipt) (bool, error)
+}
+
 // proving is what a Manager keeps for the proof document.
 type proving struct {
-	file  string // the document, empty without the setting
-	limit int64  // how many bytes may wait before no more is taken
-	most  int    // how many files the list of what waits names
+	file    string // the document, empty without the setting
+	limit   int64  // how many bytes may wait before no more is taken
+	waiting WaitingReceipts
+	most    int // how many files the list of what waits names
 
 	starting sync.Mutex // held while ready brings back what the last start left
 	root     string     // the library folder it has done so for
@@ -107,12 +117,12 @@ func (a listPlace) before(b listPlace) bool {
 // it placed by a claim and a plain rename. Once maxBacklog bytes wait for that word no
 // more is taken; 0 or less is 20 GiB. An empty file changes nothing. WithStagingDir
 // belongs to it: a claim has to lie on a disk whose sync is one.
-func WithReceiverProof(file string, maxBacklog int64) Option {
+func WithReceiverProof(file string, maxBacklog int64, waiting WaitingReceipts) Option {
 	return func(m *Manager) {
 		if maxBacklog <= 0 {
 			maxBacklog = defaultMaxBacklog
 		}
-		m.proof.file, m.proof.limit = file, maxBacklog
+		m.proof.file, m.proof.limit, m.proof.waiting = file, maxBacklog, waiting
 	}
 }
 
@@ -169,7 +179,7 @@ func (m *Manager) ready(ctx context.Context) error {
 	if err := m.stands(root); err != nil {
 		return err
 	}
-	if _, err := m.receipts.ProveUploadsByDocument(ctx, root); err != nil {
+	if _, err := m.proof.waiting.ProveUploadsByDocument(ctx, root); err != nil {
 		return fmt.Errorf("%w: %w", errIndex, err)
 	}
 	if err := m.findClaims(ctx, root); err != nil {
@@ -264,7 +274,7 @@ func (p *proving) claimant(dest string) string {
 // and of the files on their way there. No total is kept, so nothing that writes a
 // receipt has to count, and nothing is counted twice for good. The caller holds waits.
 func (m *Manager) backlog(ctx context.Context, root string) (int64, error) {
-	sum, _, err := m.receipts.UnprovenUploads(ctx, root)
+	sum, _, err := m.proof.waiting.UnprovenUploads(ctx, root)
 	if err != nil {
 		return 0, fmt.Errorf("%w: %w", errIndex, err)
 	}
@@ -444,7 +454,7 @@ func (m *Manager) provePass(ctx context.Context) {
 	m.proof.pass.Lock()
 	defer m.proof.pass.Unlock()
 	m.turnTo(root)
-	if _, oldest, err := m.receipts.UnprovenUploads(ctx, root); ready == nil && err == nil && oldest != 0 && m.stands(root) == nil {
+	if _, oldest, err := m.proof.waiting.UnprovenUploads(ctx, root); ready == nil && err == nil && oldest != 0 && m.stands(root) == nil {
 		proof, why := m.readProof()
 		m.sayProof(why)
 		if why == nil {
@@ -561,7 +571,7 @@ func (m *Manager) writeWaiting(ctx context.Context, root string) error {
 	if m.dataDir.Dir == "" {
 		return nil
 	}
-	_, oldest, err := m.receipts.UnprovenUploads(ctx, root)
+	_, oldest, err := m.proof.waiting.UnprovenUploads(ctx, root)
 	if err != nil {
 		return fmt.Errorf("%w: %w", errIndex, err)
 	}
@@ -633,7 +643,7 @@ func (m *Manager) walkWaiting(ctx context.Context, root string, looks bool) (fil
 	files, p.to, p.more = []json.RawMessage{}, p.from, false
 	size := len(`{"schemaVersion":1,"oldestReceivedAt":"2006-01-02T15:04:05.000000000Z","files":[]}`)
 	for at := p.from; ; {
-		page, err := m.receipts.UnprovenUploadReceipts(ctx, root, at.receivedAt, at.path, receiptsPage)
+		page, err := m.proof.waiting.UnprovenUploadReceipts(ctx, root, at.receivedAt, at.path, receiptsPage)
 		if err != nil {
 			return nil, nil, fmt.Errorf("%w: %w", errIndex, err)
 		}
@@ -690,7 +700,7 @@ func (m *Manager) dropGone(ctx context.Context, rec manifest.UploadReceipt) bool
 	if there, err := isThere(rec); there || err != nil || m.stands(rec.Root, rec.Path) != nil {
 		return false
 	}
-	dropped, err := m.receipts.DropUploadReceipt(ctx, rec)
+	dropped, err := m.proof.waiting.DropUploadReceipt(ctx, rec)
 	return err == nil && dropped
 }
 

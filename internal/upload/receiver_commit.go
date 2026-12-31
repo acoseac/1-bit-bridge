@@ -72,7 +72,10 @@ var (
 // ctx is the bridge's own and no request's: a commit goes on when its sender
 // goes away. Asked beside one that runs it answers ErrCommitRunning, where the
 // console's waits: a sender that lost its answer asks again. Beside ErrNotEnded
-// the result says what the library gained, for the scan.
+// the result says what the library gained, for the scan. Where files wait for the
+// proof document (WithReceiverProof), a commit at the limit on them answers
+// ErrBacklogFull, after all that says whose the session is and whether it has
+// ended. One that comes to the limit on its way answers for what it has placed.
 func (r *Receiver) Commit(ctx context.Context, sid string) (*Received, error) {
 	m := r.m
 	// Before the hold, which would tell somebody else that the session is there
@@ -251,7 +254,10 @@ func wasThere(fd fileDoc, why string) (FileAnswer, manifest.UploadReceipt) {
 // said to be there, with two exceptions. One this session brought in before has
 // its receipt. And where the database knows nothing of the file, while the session
 // has a whole file of that size, the file is read and compared once: that finds one
-// that landed as the bridge stopped, before its receipt was written.
+// that landed as the bridge stopped, before its receipt was written. Where the
+// proof document speaks for the library, the claim of the file, mine, says which
+// one that is, and since when it can have come to the storage. Without a claim
+// nothing is read there.
 func (m *Manager) meet(ctx context.Context, doc sessionDoc, sid string, fd fileDoc, st fileState, whole bool, info fs.FileInfo, mine *claim) (FileAnswer, manifest.UploadReceipt) {
 	receipts, err := m.receipts.UploadReceipts(ctx, doc.Root, []string{fd.RelPath})
 	if err != nil {

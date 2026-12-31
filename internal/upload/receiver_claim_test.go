@@ -424,7 +424,7 @@ func (b *mountedBridge) create() error {
 // over is answered as ever. The storage's word lifts it.
 func TestTheBacklogHoldsBackNewMusic(t *testing.T) {
 	b := newMountedBridge(t)
-	if got := NewManager(Config{}, b.roots, WithReceiverProof(b.doc, -1)).proof.limit; got != 20<<30 {
+	if got := NewManager(Config{}, b.roots, WithReceiverProof(b.doc, -1, nil)).proof.limit; got != 20<<30 {
 		t.Errorf("the limit without a setting is %d, want 20 GiB", got)
 	}
 	b.limit = 5000
