@@ -285,7 +285,6 @@ func TestOnlyAProofThatFitsMakesAFileStored(t *testing.T) {
 		"another size":              proofOf(t, now, with(func(s *shown) { s.Size++ })),
 		"stored before it came":     proofOf(t, now, with(func(s *shown) { s.StoredAt = came.Add(-1) })),
 		"stored after the list":     proofOf(t, now, with(func(s *shown) { s.StoredAt = now.Add(time.Second) })),
-		"a list from the future":    proofOf(t, now.Add(2*time.Minute+time.Second), one),
 		"a list too old":            proofOf(t, now.Add(-24*time.Hour-time.Second), one),
 		"another file":              proofOf(t, now, with(func(s *shown) { s.Path = "Album/02.flac" })),
 		"no file":                   proofOf(t, now),
@@ -311,6 +310,10 @@ func TestOnlyAProofThatFitsMakesAFileStored(t *testing.T) {
 		b.put(t, doc)
 		wantLines(t, "a check after a proof with "+what, b.check(t, f), waitingLines(f))
 	}
+	must(t, os.WriteFile(b.doc, right, 0o600))
+	if _, err := b.readProof(); err != nil {
+		t.Errorf("after them the right proof does not count either: %v; so none of them was refused for itself", err)
+	}
 	elsewhere := b.doc + ".real"
 	must(t, os.WriteFile(elsewhere, right, 0o600))
 	must(t, os.Remove(b.doc))
@@ -322,6 +325,10 @@ func TestOnlyAProofThatFitsMakesAFileStored(t *testing.T) {
 		b.provePass(t.Context())
 		wantLines(t, "a check with a link in the proof's place", b.check(t, f), waitingLines(f))
 	}
+	must(t, os.RemoveAll(b.doc))
+	// Behind the others, since after it nothing counts that was not listed later.
+	b.put(t, proofOf(t, now.Add(2*time.Minute+time.Second), one))
+	wantLines(t, "a check after a list from the future", b.check(t, f), waitingLines(f))
 	b.again()
 	b.put(t, proofOf(t, now.Add(2*time.Minute), one))
 	wantLines(t, "a check after a list from two minutes after the start", b.check(t, f), waitingLines(f))
