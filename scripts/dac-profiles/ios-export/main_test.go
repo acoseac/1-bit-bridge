@@ -758,6 +758,32 @@ var additions = declared{
 			},
 			Statement: statement{Case: "dsdWithoutDoPStatement", UpTo: ptr("dsd256"), Source: &source{Kind: "maker", Date: ptr("2026-12-26")}},
 		},
+	}, {
+		// The FiiO K13 R2R (B2035), from its wizard submission of 2026-12-31
+		// (app 2.3 (18), iOS 27.3.1, its port classed as Headphones) by the iOS
+		// procedure's rules, and FiiO's K13 R2R parameters page read that day:
+		// DSD64, DSD128 and DSD256 heard, 3 of 3 attempts at each at the lock
+		// proxy at iOS volume 0.5, so DSD256 its legacy ceiling; DSD512, never
+		// attempted, its 1411.2 kHz carrier asked in the PCM sweep and 768 kHz
+		// negotiated, refused; so 768 kHz, measured, where the page gives USB
+		// 384 kHz, at 32 bits by the page, the submitter's 24 giving way to it;
+		// a volume control of its own and no answer on the iOS slider, so the
+		// volume unknown; every time null, each ladder clean at its shortest
+		// wait; and the page's DSD256, a figure that names no transport.
+		ID: "fiio.k13r2r", Name: "FiiO K13 R2R", Maker: "FiiO", LegacyPatterns: []string{"FIIO K13 R2R"},
+		LegacyCeiling: "dsd256", PCM: dacprofile.IOSPCM{MaxRateHz: 768000, BitDepth: 32}, VolumeTopology: "unknown",
+		NameKeys: nameKeys{PortNames: []string{"FIIO K13 R2R "}, Tokens: []string{"FIIO K13 R2R"}, ExcludedTokens: []string{}, Scope: "model"},
+		Evidence: evidence{
+			Heard: []heard{
+				{Rate: "dsd64", Source: source{Kind: "submission", Date: ptr("2026-12-31")}},
+				{Rate: "dsd128", Source: source{Kind: "submission", Date: ptr("2026-12-31")}},
+				{Rate: "dsd256", Source: source{Kind: "submission", Date: ptr("2026-12-31")}},
+			},
+			Failed: []failed{
+				{Rate: "dsd512", Failure: "carrierRefused", Source: source{Kind: "submission", Date: ptr("2026-12-31")}},
+			},
+			Statement: statement{Case: "dsdWithoutDoPStatement", UpTo: ptr("dsd256"), Source: &source{Kind: "maker", Date: ptr("2026-12-31")}},
+		},
 	}},
 	// The name iOS reported for each added row's port, verbatim, with a
 	// trailing space and in two other cases: the ZH3's, and the Magic-ARC's;
@@ -781,7 +807,9 @@ var additions = declared{
 	// matcher, the disagreement its strict-only declaration permits; then in
 	// three other cases and as its row's name, which holds it and goes on,
 	// each no row's to either matcher; the M15i's as the M12i's are; and the
-	// DC07 Ultra's and the Melody's as the MD3's are.
+	// DC07 Ultra's and the Melody's as the MD3's are; and the K13 R2R's as the
+	// BTR17's are, verbatim with its one trailing space and trimmed, then in
+	// lower case and as its row's name.
 	names: slices.Concat([]corpusName{
 		{Name: "Fosi Audio ZH3", Live: ptr("fosiaudio.zh3"), Strict: known("fosiaudio.zh3", "exact")},
 		{Name: "Fosi Audio ZH3 ", Live: ptr("fosiaudio.zh3"), Strict: known("fosiaudio.zh3", "exact")},
@@ -833,6 +861,10 @@ var additions = declared{
 		{Name: "SNOWSKY Melody ", Live: ptr("snowsky.melody"), Strict: known("snowsky.melody", "exact")},
 		{Name: "snowsky melody", Live: ptr("snowsky.melody"), Strict: known("snowsky.melody", "token")},
 		{Name: "SNOWSKY MELODY", Live: ptr("snowsky.melody"), Strict: known("snowsky.melody", "token")},
+		{Name: "FIIO K13 R2R ", Live: ptr("fiio.k13r2r"), Strict: known("fiio.k13r2r", "exact")},
+		{Name: "FIIO K13 R2R", Live: ptr("fiio.k13r2r"), Strict: known("fiio.k13r2r", "exact")},
+		{Name: "fiio k13 r2r", Live: ptr("fiio.k13r2r"), Strict: known("fiio.k13r2r", "token")},
+		{Name: "FiiO K13 R2R", Live: ptr("fiio.k13r2r"), Strict: known("fiio.k13r2r", "token")},
 	}),
 	// Fosi Audio's products that take USB audio from a host, as its store
 	// listed them on 2026-11-19, each named as the ZH3 names itself, but the
@@ -855,8 +887,9 @@ var additions = declared{
 	// spellings public hardware probes show, and its DC07 Pro, as a comment in
 	// the Linux kernel names it, its iOS name unverified (B1777); then
 	// Snowsky's Tiny B, as a public USB product table names it, read on
-	// 2026-12-26, its iOS name not seen (B1786). No row may reach one, by
-	// either matcher.
+	// 2026-12-26, its iOS name not seen (B1786); then FiiO's K13 and K11 R2R,
+	// each named as the K13 R2R names itself, neither iOS name seen (B2035).
+	// No row may reach one, by either matcher.
 	siblings: slices.Concat(
 		noMatch("Fosi Audio ZD3", "Fosi Audio K7", "Fosi Audio DS1", "Fosi Audio DS2", "Fosi Audio SK02",
 			"Fosi Audio GR40", "Fosi Audio ZH1", "Fosi Audio Q6", "Fosi Audio DS3", "Fosi Audio K5 Pro",
@@ -877,6 +910,7 @@ var additions = declared{
 		noMatch("IBASSO-DC-Series"),
 		noMatch("iBasso DC07 Pro"),
 		noMatch("SNOWSKY TINY B"),
+		noMatch("FIIO K13", "FIIO K11 R2R"),
 	),
 	strictOnly: []strictOnly{
 		{"kiwiears.ad1", "a port name too short for a legacy pattern that leaves its sibling out"},

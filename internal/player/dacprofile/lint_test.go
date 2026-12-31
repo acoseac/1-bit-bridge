@@ -965,7 +965,9 @@ func TestTheIOSNameKeysLint(t *testing.T) {
 // its two spellings and the DC07 Pro's name each as its port name and its
 // token widened to its maker's name, which all three hold once folded, and
 // for the Snowsky Melody (B1786) the Tiny B's name as its port name and its
-// token cut to SNOWSKY, its brand's name, which the Tiny B's holds too, are
+// token cut to SNOWSKY, its brand's name, which the Tiny B's holds too, and
+// for the FiiO K13 R2R (B2035) the K13's name as its port name and its token
+// cut to that name, and the K11 R2R's name as its port name, are
 // each refused. And a fixture row in the shape B1448 gave the HiBy FC4's row,
 // withheld since B1321SB (a port name long enough for a token, no legacy
 // pattern and no token, and a known sibling whose longer name opens with
@@ -1089,6 +1091,15 @@ func TestNoKnownSiblingReachesAModelRow(t *testing.T) {
 		{"the Melody's token cut to SNOWSKY, which the Tiny B's name holds", "snowsky.melody", "SNOWSKY TINY B",
 			func(x *IOS) { x.NameTokens = []string{"SNOWSKY"} },
 			`"SNOWSKY TINY B" reaches this model row through the strict matcher, by its token`},
+		{"the K13's name as the K13 R2R's port name", "fiio.k13r2r", "FIIO K13",
+			func(x *IOS) { x.PortNames = append(x.PortNames, "FIIO K13") },
+			`"FIIO K13" reaches this model row through the strict matcher, by its port name`},
+		{"the K13 R2R's token cut to FIIO K13, the K13's own name", "fiio.k13r2r", "FIIO K13",
+			func(x *IOS) { x.NameTokens = []string{"FIIO K13"} },
+			`"FIIO K13" reaches this model row through the strict matcher, by its token`},
+		{"the K11 R2R's name as the K13 R2R's port name", "fiio.k13r2r", "FIIO K11 R2R",
+			func(x *IOS) { x.PortNames = append(x.PortNames, "FIIO K11 R2R") },
+			`"FIIO K11 R2R" reaches this model row through the strict matcher, by its port name`},
 	} {
 		db := mustDefault(t)
 		i := slices.IndexFunc(db.Profiles, func(p Profile) bool { return p.ID == tc.id })
