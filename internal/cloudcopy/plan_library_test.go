@@ -188,10 +188,10 @@ func TestARefusalInTheMiddleOfAPlan(t *testing.T) {
 	}
 	h.Is(cloudcopy.StateSignedIn, "")
 
-	away, checks := error(manifest.ErrRootNotMounted), atomic.Int32{}
+	away, checks := func([]string) error { return manifest.ErrRootNotMounted }, atomic.Int32{}
 	c.on(func(w http.ResponseWriter, r *http.Request, library http.Handler) {
 		if path.Base(r.URL.Path) == "check" && checks.Add(1) == 2 {
-			c.away.Store(&away)
+			c.looks.Store(&away)
 		}
 		library.ServeHTTP(w, r)
 	})

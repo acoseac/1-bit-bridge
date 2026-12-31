@@ -15,7 +15,7 @@ func planDB(t *testing.T) *planStore {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = s.db.Close() })
+	t.Cleanup(func() { _ = s.close() })
 	return s
 }
 
@@ -125,10 +125,19 @@ func TestNoPageReadsTheWholePlan(t *testing.T) {
 	}{
 		"a page of a group":      {filesOfGroup, []any{1, "", "", 0, 10}, "files_by_group (plan=? AND grp=? AND name>?)", 1},
 		"a page of the twins":    {filesOfTwins, []any{1, "", 0, 10}, "files_twins (plan=? AND name>?)", 1},
+		"a page of an outcome":   {filesOfOutcome, []any{1, "", "", 0, 10}, "files_by_outcome (plan=? AND outcome=? AND name>?)", 1},
 		"a name in any case":     {filesAlike, []any{1, "a", groupExpected}, "files_by_fold (plan=? AND fold=?)", 1},
 		"what a file's name has": {clashesSQL, []any{1, "", "", "", ""}, "files_by_group (plan=? AND grp=? AND name>? AND name<?)", 2},
+		"the next to copy":       {turns[0].first, []any{1, 10}, "files_to_copy (plan=?)", 1},
+		"their songs":            {turns[0].songs, []any{1, "[]"}, "files_by_group (plan=? AND grp=? AND name=?)", 1},
+		"their corrections":      {turns[0].corrections, []any{1, "[]"}, "files_of_songs (plan=? AND song=?)", 1},
+		"the next to try again":  {turns[1].first, []any{1, 10}, "files_to_try (plan=?)", 1},
+		"the songs of these":     {turns[1].songs, []any{1, "[]"}, "files_to_try (plan=? AND name=?)", 1},
+		"and their corrections":  {turns[1].corrections, []any{1, "[]"}, "files_of_songs (plan=? AND song=?)", 1},
+		"a batch under way":      {filesByID, []any{1, "[]"}, "SEARCH files USING INTEGER PRIMARY KEY (rowid=?)", 1},
 	} {
 		plan := explain(t, s, c.query, c.args...)
+		plan = strings.ReplaceAll(plan, "SCAN json_each", "") // the few names or ids that are asked for
 		if strings.Count(plan, c.want) != c.times || strings.Contains(plan, "SCAN") || strings.Contains(plan, "TEMP B-TREE") {
 			t.Errorf("%s is looked up by\n%s", name, plan)
 		}
@@ -141,7 +150,8 @@ func TestNoPageReadsTheWholePlan(t *testing.T) {
 }
 
 // TestAPlanThatIsOverIsTidiedAwayInParts, with the last attempt's head kept, and
-// the plan that is ready whole.
+// whole the plan that is ready and the one that was copied last, whichever of the two
+// is the newer one.
 func TestAPlanThatIsOverIsTidiedAwayInParts(t *testing.T) {
 	s := planDB(t)
 	var ids []int64
@@ -157,28 +167,38 @@ func TestAPlanThatIsOverIsTidiedAwayInParts(t *testing.T) {
 		puts(t, s, h.id, int64(n), all...)
 		ids = append(ids, h.id)
 	}
-	ready, last := ids[2], ids[3]
+	copied, ready, last := ids[0], ids[2], ids[3]
+	of := func(plan int64) int64 {
+		t.Helper()
+		return count(t, s, `SELECT COUNT(*) FROM files WHERE plan = ?`, plan)
+	}
 	times := 0
 	for more := true; more; times++ {
 		var err error
-		if more, err = s.tidy(t.Context(), last, ready); err != nil {
+		if more, err = s.tidy(t.Context(), last, ready, copied); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if times != 3 { // a part, the rest, and nothing
 		t.Errorf("the files of the plans that are over go in %d steps", times)
 	}
-	if all, of := count(t, s, `SELECT COUNT(*) FROM files`), count(t, s, `SELECT COUNT(*) FROM files WHERE plan = ?`, ready); all != 2 || of != 2 {
-		t.Errorf("%d files are left, %d of them of the plan that is ready, want its 2", all, of)
+	if all := count(t, s, `SELECT COUNT(*) FROM files`); all != 5 || of(ready) != 2 || of(copied) != 3 {
+		t.Errorf("%d files are left, %d of the plan that is ready and %d of the copied one, want 2 and 3", all, of(ready), of(copied))
 	}
 	heads, err := s.heads(t.Context())
-	if err != nil || len(heads) != 2 || heads[0].id != ready || heads[1].id != last {
+	if err != nil || len(heads) != 3 || heads[0].id != copied || heads[1].id != ready || heads[2].id != last {
 		t.Errorf("the heads that are left are %+v (%v)", heads, err)
+	}
+	if _, err := s.tidy(t.Context(), 0, copied, ready); err != nil || of(ready) != 2 || of(copied) != 3 {
+		t.Errorf("the other way round %d and %d files are left (%v)", of(ready), of(copied), err)
+	}
+	if _, err := s.tidy(t.Context(), 0, ready, 0); err != nil || of(ready) != 2 || of(copied) != 0 {
+		t.Errorf("without a copy %d and %d files are left (%v)", of(ready), of(copied), err)
 	}
 	// A plan's number is never given to another: its files go by it, and those of
 	// the one before may still be there.
 	h := planHead{}
-	if _, err := s.tidy(t.Context(), 0, 0); err != nil {
+	if _, err := s.tidy(t.Context(), 0, 0, 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.begin(t.Context(), &h); err != nil || h.id <= last {

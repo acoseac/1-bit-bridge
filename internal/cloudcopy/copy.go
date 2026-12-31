@@ -1,0 +1,483 @@
+package cloudcopy
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"net/http"
+	"slices"
+	"time"
+)
+
+// What a press on the copy is refused with, beside what one on a plan is.
+var (
+	// ErrCopying: one copy is made at a time, and no plan while it is.
+	ErrCopying = errors.New("cloudcopy: a copy is under way")
+	// ErrNoRoom: the plan found less room in the library than it needs.
+	ErrNoRoom = errors.New("cloudcopy: the plan does not fit")
+	// ErrNothingToCopy: the plan has nothing to send or to compare, or nothing more.
+	ErrNothingToCopy = errors.New("cloudcopy: nothing to copy")
+	// ErrNotPaused: only a copy that is paused can be resumed.
+	ErrNotPaused = errors.New("cloudcopy: no copy is paused")
+	// ErrNoCopy: no copy is here, or another than the last page was of.
+	ErrNoCopy = errors.New("cloudcopy: no such copy")
+)
+
+const (
+	patience   = 24 * time.Hour   // without a step forward, before a copy that waits is paused
+	askFirst   = time.Minute      // the first wait before the library is asked whether it has stored a file
+	leaveLimit = 30 * time.Second // for the last word about a session (farewell)
+)
+
+// copyHead is the copy of one plan, but for its files. One that was shown is
+// replaced, never changed.
+type copyHead struct {
+	plan    *planHead      // whose files it copies
+	batch   []int64        // the files under way, by their ids; nil for none
+	record  *SessionRecord // how far these are, as Send saved it; nil with batch alone
+	trouble string         // what is behind Reason, for the log
+
+	State    string            `json:"state"`
+	Reason   string            `json:"reason,omitempty"`
+	Folder   string            `json:"folder,omitempty"` // the one that Reason is about
+	Kind     Kind              `json:"kind,omitempty"`   // of the library's answer behind Reason, and Cause its code
+	Cause    string            `json:"cause,omitempty"`
+	Short    int64             `json:"short,omitempty"` // the bytes that the library lacks room for
+	Began    time.Time         `json:"began"`
+	Moved    time.Time         `json:"moved"`
+	Ended    time.Time         `json:"ended,omitzero"`
+	Left     map[string]tally  `json:"left"` // the files that nothing became of yet, by their group in the plan
+	Outcomes map[Outcome]tally `json:"outcomes"`
+}
+
+// over reports whether the copy has ended, for whatever reason.
+func (h *copyHead) over() bool {
+	return h.State == CopyFinished || h.State == CopyCancelled || h.State == CopyStopped
+}
+
+// as is h in state, for the reason why, nil for none.
+func (h copyHead) as(state string, why *stopped) *copyHead {
+	why = cmp.Or(why, &stopped{})
+	h.State, h.Reason, h.Folder, h.Kind, h.Short = state, why.reason, why.folder, why.kind, why.short
+	h.Cause, h.trouble = "", ""
+	if why.cause != nil {
+		h.trouble = why.Error()
+	}
+	if why.kind != "" {
+		h.Cause = h.trouble
+	}
+	return &h
+}
+
+// StartCopy begins the copy of the plan called id: the one that is ready, holds and
+// was looked at. Nothing but this press ever has a file sent, and no file that is
+// not in that plan's groups GroupToSend and GroupThere is touched by it.
+func (j *Job) StartCopy(ctx context.Context, here Here, id string) error {
+	if j.broken != "" {
+		return ErrUnavailable
+	}
+	epoch, err := here.Store.BackupEpoch(ctx)
+	if err != nil {
+		return err
+	}
+	roots := here.Resolver.Roots()
+	return j.pressCopy(ctx, here, func(p *planner) (*copyHead, error) {
+		if err := j.mayPlan(); err != nil {
+			return nil, err
+		}
+		lib, _ := j.library()
+		plan, now := p.ready, j.clock.now().UTC()
+		switch {
+		case plan == nil || plan.ID != id || plan.stale(lib, roots, epoch) != "":
+			return nil, ErrNoPlan
+		case plan.room().ShortBytes != nil:
+			return nil, ErrNoRoom
+		}
+		h := &copyHead{plan: plan, State: CopyRunning, Began: now, Moved: now, Outcomes: map[Outcome]tally{},
+			Left: map[string]tally{GroupToSend: plan.Groups[GroupToSend], GroupThere: plan.Groups[GroupThere]}}
+		if before := p.copy; before != nil && before.plan.ID == id { // cancelled, and begun again
+			h.Left, h.Outcomes = before.Left, before.Outcomes
+		}
+		if h.left().Count+h.Outcomes[OutcomeReceived].Count == 0 {
+			return nil, ErrNothingToCopy
+		}
+		return h, nil
+	})
+}
+
+func (h *copyHead) left() tally { return h.Left[GroupToSend].and(h.Left[GroupThere]) }
+
+// PauseCopy has the copy stop where it is until somebody resumes it. One that is
+// not under way stays as it is.
+func (j *Job) PauseCopy(ctx context.Context) error {
+	return j.pressCopy(ctx, Here{}, func(p *planner) (*copyHead, error) {
+		if h := p.copy; h != nil && (h.State == CopyRunning || h.State == CopyWaiting) {
+			return h.as(CopyPaused, nil), nil
+		}
+		return nil, nil
+	})
+}
+
+// ResumeCopy has a copy that is paused go on, for whatever reason it was.
+func (j *Job) ResumeCopy(ctx context.Context, here Here) error {
+	return j.pressCopy(ctx, here, func(p *planner) (*copyHead, error) {
+		if h := p.copy; h != nil && h.State == CopyPaused {
+			return h.as(CopyRunning, nil), nil
+		}
+		return nil, ErrNotPaused
+	})
+}
+
+// CancelCopy ends the copy, where one is under way or paused. What was copied stays
+// in the library.
+func (j *Job) CancelCopy(ctx context.Context) error {
+	return j.pressCopy(ctx, Here{}, func(p *planner) (*copyHead, error) {
+		if h := p.copy; h != nil && !h.over() && h.State != CopyCancelling {
+			return h.as(CopyCancelling, nil), nil
+		}
+		return nil, nil
+	})
+}
+
+// pressCopy has change answer what a press makes of the copy, nil for nothing, and
+// the goroutine go by that. It comes back once the disk has it, or after a moment,
+// and the status then says how far it is.
+func (j *Job) pressCopy(ctx context.Context, here Here, change func(*planner) (*copyHead, error)) error {
+	written, most, err := j.changeCopy(here, change)
+	if written == nil {
+		return err
+	}
+	bound := time.NewTimer(most)
+	defer bound.Stop()
+	select {
+	case <-written:
+	case <-bound.C:
+	case <-ctx.Done():
+	case <-j.done:
+	}
+	return nil
+}
+
+func (j *Job) changeCopy(here Here, change func(*planner) (*copyHead, error)) (written <-chan struct{}, most time.Duration, err error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.broken != "" {
+		return nil, 0, ErrUnavailable
+	}
+	p := j.plans
+	h, err := change(p)
+	if h == nil {
+		return nil, 0, err
+	}
+	p.goBy(here, h)
+	return p.written, p.seams.press, nil
+}
+
+// Ready hands over what a copy needs of this bridge that was under way when the
+// bridge stopped, and has it go on. One that was paused stays so, and where there is
+// none, nobody is asked anything. A nil Job has none.
+func (j *Job) Ready(here Here) {
+	if j == nil || j.broken != "" {
+		return
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if p := j.plans; p.resumes {
+		p.goBy(here, p.copy)
+	}
+}
+
+// goBy makes h the copy and has the goroutine go by it, for a caller that holds mu.
+func (p *planner) goBy(here Here, h *copyHead) {
+	p.pressed()
+	p.copy = h
+	c := &copying{task: p.task(here, *h.plan), to: h}
+	c.again, p.order = c.patient, c.run
+}
+
+// copying is what the goroutine is at for one press on the copy.
+type copying struct {
+	task
+	to *copyHead // what the press made of the copy
+
+	since   time.Time     // the first wait since the last step forward, zero for none
+	backoff time.Duration // the last wait for which the library named no time
+	every   time.Duration // the wait between two askings whether files are stored by now (follow)
+	due     time.Time     // and when the next of these is
+	follows bool          // one is under way
+	briefly bool          // what is asked now is not to be waited for
+
+	part, spare []byte // what is read of a file: by the job for a digest, and in a call to the disk
+}
+
+func (c *copying) now() time.Time { return c.j.clock.now() }
+
+// run writes down what the press made of the copy and, where it is to go on, copies
+// until it has ended or the next press comes.
+func (c *copying) run(ctx context.Context) {
+	c.leave(ctx)
+	if c.take(ctx) && c.own.State == CopyRunning {
+		c.end(ctx, c.work(ctx))
+	}
+	c.leave(ctx)
+}
+
+// take writes down what the press made of the copy, with what the goroutine knows of
+// its files, and answers whether the disk has it. A copy that is to go on does not
+// where that fails. A pause and a cancel hold all the same, and are written as soon as
+// that is possible.
+func (c *copying) take(ctx context.Context) bool {
+	next := *c.to
+	if own := c.own; own != nil && own.plan.ID == next.plan.ID {
+		next.batch, next.record, next.Left, next.Outcomes = own.batch, own.record, own.Left, own.Outcomes
+		if own.Moved.After(next.Moved) {
+			next.Moved = own.Moved
+		}
+	}
+	if next.State == CopyCancelling {
+		next.State, next.Ended = CopyCancelled, c.now().UTC()
+	}
+	for wait := time.Duration(0); ; wait = longer(wait) {
+		if c.wait(ctx, wait) != nil {
+			return false
+		}
+		err := c.become(ctx, &next, nil)
+		switch {
+		case err == nil:
+		case next.State != CopyCancelled:
+			c.be(next.as(CopyPaused, because(err)))
+		case wait == 0:
+			logger.Warn("cloud copy: a cancel is not on the disk yet", "file", PlanFileName, "cause", because(err).Error())
+			continue
+		default:
+			continue
+		}
+		c.settle(c.press, c.tell)
+		if err == nil || next.State == CopyRunning {
+			return err == nil
+		}
+	}
+}
+
+// become writes down that h is the copy now, with what became of files, and shows it.
+// No press ends the write: what it says has happened.
+func (c *copying) become(ctx context.Context, h *copyHead, files []file) error {
+	if err := c.keep(context.WithoutCancel(ctx), h, files); err != nil {
+		return &stopped{reason: reasonOwnFiles, cause: err}
+	}
+	c.be(h)
+	return nil
+}
+
+func (c *copying) keep(ctx context.Context, h *copyHead, files []file) error {
+	return c.seams.keep(func() error { return c.db.keep(ctx, h, files) })
+}
+
+// be makes h the copy as far as this run goes, shows it unless a press came since, and
+// logs what is new to whoever looks. A return to work after a wait is new once there was a
+// step forward.
+func (c *copying) be(h *copyHead) {
+	c.own = h
+	shown, at := false, h.State+" "+h.Reason
+	c.settle(c.press, func() { c.copy, c.leaving, shown = h, h.over() && h.batch != nil, true })
+	if !shown || at == c.logged || h.State == CopyRunning && !c.since.IsZero() {
+		return
+	}
+	c.logged = at
+	log := logger.Info
+	if h.State == CopyStopped || h.State == CopyPaused && h.Reason != "" {
+		log = logger.Warn
+	}
+	log("cloud copy: "+h.words().is, "state", h.State, "reason", h.Reason, "kind", h.Kind, "cause", h.trouble)
+}
+
+// end is what the copy comes to by itself. A press has made another of it, and a
+// stop of the bridge changes nothing.
+func (c *copying) end(ctx context.Context, err error) {
+	if ctx.Err() != nil {
+		return
+	}
+	next := c.own.as(CopyFinished, nil)
+	if err != nil {
+		why, state := because(err), CopyPaused
+		if slices.Contains([]string{reasonOtherFolders, reasonRestored, reasonOtherSignIn}, why.reason) {
+			state = CopyStopped // no resume makes the plan hold again
+		}
+		next = c.own.as(state, why)
+	}
+	if next.over() {
+		next.Ended = c.now().UTC()
+	}
+	if err := c.become(ctx, next, nil); err != nil {
+		c.be(c.own.as(CopyPaused, because(err)))
+	}
+}
+
+// leave is the last word about a copy that has ended with files under way: their
+// record goes first, which nothing goes by any more, and then their session in the
+// library, by one request. Where only the session's mark is known nothing is asked,
+// and the library ends the session itself. A press lets that one request be, a
+// sign-out does not.
+func (c *copying) leave(ctx context.Context) {
+	h := c.own
+	if h == nil || !h.over() || h.batch == nil {
+		return
+	}
+	c.settle(c.press, func() { c.leaving = true })
+	defer func() {
+		c.j.mu.Lock()
+		defer c.j.mu.Unlock()
+		c.leaving = false
+	}()
+	bare := *h
+	bare.batch, bare.record = nil, nil
+	if ctx.Err() != nil || c.keep(ctx, &bare, nil) != nil {
+		return // the next start of a copy, or of the bridge, does it
+	}
+	c.own = &bare
+	if h.record == nil || h.record.Session == "" {
+		return
+	}
+	if err := farewell(ctx, c.current, *h.record, c.seams.limits); about(err).Cause == wireUnauthorized {
+		c.j.refused(Library{Grant: h.record.SignIn})
+	}
+}
+
+// current answers the library, its token and the sign-in, for as long as they are
+// what the plan was made for.
+func (c *copying) current() (Library, string, bool) {
+	lib, ok := c.j.Library()
+	return lib, lib.Grant, ok && lib.URL == c.head.Library && lib.Grant == c.head.Grant
+}
+
+// work copies batch by batch until nothing is left. A file that the library has
+// received and not stored yet is left: it is asked about between the batches, and
+// waited for after the last.
+func (c *copying) work(ctx context.Context) error {
+	for {
+		if err := c.holds(ctx); err != nil {
+			return err
+		}
+		waits := c.own.Outcomes[OutcomeReceived].Count > 0
+		if waits && !c.now().Before(c.due) {
+			if err := c.follow(ctx); err != nil {
+				return err
+			}
+			waits = c.own.Outcomes[OutcomeReceived].Count > 0
+		}
+		files, err := c.batch(ctx)
+		switch {
+		case err != nil:
+		case len(files) > 0:
+			err = c.bring(ctx, files)
+		case waits:
+			err = c.later(ctx, c.due.Sub(c.now()), &stopped{reason: reasonStoring})
+		default:
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
+}
+
+// later waits for d, or where d is 0 for half as long again as the last time, and
+// says meanwhile that the copy waits, and why. What the library has received is
+// asked about in between. After a day without a step forward it answers why, which
+// pauses the copy.
+func (c *copying) later(ctx context.Context, d time.Duration, why *stopped) error {
+	if err := ctx.Err(); err != nil {
+		return err // which ended the request, and no trouble of the library's
+	}
+	if c.briefly {
+		return errNotNow
+	}
+	if d == 0 {
+		c.backoff = longer(c.backoff)
+		d = c.backoff
+	}
+	for end := c.now().Add(d); ; {
+		now := c.now()
+		if c.since.IsZero() {
+			c.since = now
+		}
+		left := patience - now.Sub(c.since)
+		switch {
+		case !now.Before(end):
+			return nil
+		case left <= 0:
+			return why
+		}
+		c.be(c.own.as(CopyWaiting, why))
+		step := min(left, end.Sub(now))
+		asks := !c.follows && c.own.Outcomes[OutcomeReceived].Count > 0 && c.due.Before(end)
+		if asks {
+			step = min(step, max(0, c.due.Sub(now)))
+		}
+		if err := c.wait(ctx, step); err != nil {
+			return err
+		}
+		if asks && !c.now().Before(c.due) {
+			c.briefly = true
+			err := c.follow(ctx)
+			c.briefly = false
+			if err != nil && !errors.Is(err, errNotNow) {
+				return err
+			}
+		}
+	}
+}
+
+// errNotNow: the library cannot now, and this asking is not to wait for it.
+var errNotNow = errors.New("cloudcopy: not now")
+
+// patient is a copy's again: nobody looks on, and it waits for as long as it takes.
+func (c *copying) patient(ctx context.Context, a answer, _ string, _ int, d time.Duration) error {
+	why := SessionError{Kind: KindNotReached, Cause: a.cause}
+	if a.status != 0 { // the library's own refusal, whatever its code
+		why = SessionError{Kind: KindNotAvailable, Cause: cmp.Or(a.code, "an unknown code")}
+	}
+	return c.later(ctx, d, waiting(why))
+}
+
+// waiting is why a copy waits after e, which passes by itself.
+func waiting(e SessionError) *stopped {
+	why := &stopped{reason: reasonNotNow, kind: e.Kind, cause: errors.New(e.Cause)}
+	switch {
+	case e.Cause == causeCertificate:
+		why.reason = reasonCertificate
+	case e.Kind == KindNotReached:
+		why.reason = reasonUnreachable
+	case e.Cause == wireNoRoot:
+		why.reason = reasonLibraryAway
+	case e.Cause == wireUnreadable:
+		why.reason = reasonLibraryUnreadable
+	}
+	return why
+}
+
+// moved is a step forward: the library took more, or stored more.
+func (c *copying) moved() {
+	c.since, c.backoff = time.Time{}, 0
+	h := c.own.as(CopyRunning, nil)
+	h.Moved = c.now().UTC()
+	c.be(h)
+}
+
+// pace comes before each part of a file that is read or sent. The copy is at work
+// then, and gives way for a moment to whoever listens.
+func (c *copying) pace(ctx context.Context) {
+	if c.own.State == CopyWaiting {
+		c.be(c.own.as(CopyRunning, nil))
+	}
+	_ = c.giveWay(ctx, c.seams.pause)
+}
+
+// farewell ends the session that rec names in the library, by one request.
+func farewell(ctx context.Context, library CurrentLibrary, rec SessionRecord, by limits) error {
+	ctx, cancel := context.WithTimeout(ctx, leaveLimit)
+	defer cancel()
+	s := &session{batch: Batch{Library: library, limits: by}, rec: rec, by: dialing(ctx, by)}
+	defer s.by.CloseIdleConnections()
+	return s.askOnce(ctx, http.MethodDelete, s.path(""), nil, http.StatusNoContent, nil)
+}

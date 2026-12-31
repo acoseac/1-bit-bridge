@@ -1,0 +1,475 @@
+package cloudcopy_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"net/http"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/acoseac/1-bit-bridge/internal/cloudcopy"
+)
+
+// Presses on a copy, at whatever it is at.
+
+// disk is what h's disk has of its copy.
+func disk(t *testing.T, h *cloudcopy.Home) cloudcopy.Disk {
+	t.Helper()
+	d, err := h.Kept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+// wholly requires that the library has nothing but what it had and files that were to be
+// sent, every one of them whole, and among these each that h's copy calls copied.
+func (s *scene) wholly(st cloudcopy.CopyStatus) {
+	s.t.Helper()
+	fates, _ := s.home.Fates(st)
+	got := s.files()
+	for name, body := range got {
+		if body != s.had[name] && body != s.sent[name] {
+			s.t.Errorf("the library holds %d bytes under the name %s", len(body), name)
+		}
+	}
+	for name, body := range s.had {
+		if got[name] != body {
+			s.t.Errorf("%s of the library has gone, or is another file", name)
+		}
+	}
+	for _, name := range fates[cloudcopy.OutcomeCopied] {
+		if name = name[len("Music/"):]; got[name] == "" {
+			s.t.Errorf("%s is called copied, and the library does not have it", name)
+		}
+	}
+}
+
+// TestAPauseAtAnyMoment holds the copy there: the disk has it, nothing more is asked, also
+// after a restart, and once it is resumed the copy comes to the same end, with no byte
+// sent twice.
+func TestAPauseAtAnyMoment(t *testing.T) {
+	for _, n := range some(steps(t)) {
+		t.Run(fmt.Sprintf("at step %d", n+1), func(t *testing.T) {
+			t.Parallel()
+			s := scenes(t)
+			h, asked := s.home, 0
+			paused := h.PressAt(n+1, func() {
+				if err := h.Job.PauseCopy(t.Context()); err != nil {
+					t.Errorf("the pause is answered %v", err)
+				}
+			}, func() bool {
+				asked = s.count()
+				return h.Job.CopyStatus().State == cloudcopy.CopyPaused
+			})
+			s.begins()
+			cloudcopy.Within(t, paused, "the answer to the pause")
+			h.On(nil)
+			h.Pauses("", "")
+			if n%2 == 0 {
+				h.Stop()
+				if d := disk(t, h); d.State != cloudcopy.CopyPaused {
+					t.Fatalf("the disk says that the copy is %q", d.State)
+				}
+				h.Again()
+				h.Pauses("", "")
+			}
+			if now := s.count(); now != asked {
+				t.Errorf("the library was asked %d times before the pause, and %d times after it", asked, now)
+			}
+			if err := h.Job.ResumeCopy(t.Context(), h.Here()); err != nil {
+				t.Fatalf("the copy cannot be resumed: %v", err)
+			}
+			s.ends(nil)
+		})
+	}
+}
+
+// TestACancelAtAnyMoment is on the disk once it is answered. After it the library is asked
+// for one thing alone, the end of the session that is there, and for nothing where none is;
+// and no restart goes on with the copy. What was copied stays. The same plan can be begun
+// again for the files that are left.
+func TestACancelAtAnyMoment(t *testing.T) {
+	for _, n := range some(steps(t)) {
+		t.Run(fmt.Sprintf("at step %d", n+1), func(t *testing.T) {
+			t.Parallel()
+			s := scenes(t)
+			h, open := s.home, 0
+			cancelled := h.PressAt(n+1, func() {
+				if err := h.Job.CancelCopy(t.Context()); err != nil {
+					t.Errorf("the cancel is answered %v", err)
+				}
+			}, func() bool {
+				if h.Job.CopyStatus().State != cloudcopy.CopyCancelling {
+					return false
+				}
+				s.was()
+				open = len(s.sessions())
+				return true
+			})
+			s.begins()
+			cloudcopy.Within(t, cancelled, "the answer to the cancel")
+			st := h.Copy()
+			if st.State != cloudcopy.CopyCancelled || st.Reason != "" || st.EndedAt == nil {
+				t.Fatalf("once the cancel is answered the copy is %+v", st)
+			}
+			h.Leaves()
+			h.On(nil)
+			s.wholly(h.Copy())
+			if was, want := s.was(), []string{"delete"}[:open]; !slices.Equal(was, want) {
+				t.Errorf("after the cancel the library was asked %q, want %q", was, want)
+			}
+			if left := s.sessions(); len(left) != 0 {
+				t.Errorf("%d sessions are left at the library", len(left))
+			}
+			h.Stop()
+			if d := disk(t, h); d.State != cloudcopy.CopyCancelled || d.Session != "" {
+				t.Fatalf("the disk says that the copy is %q, and its session %q", d.State, d.Session)
+			}
+			h.Again()
+			if st := h.Copy(); st.State != cloudcopy.CopyCancelled {
+				t.Errorf("after a restart the copy is %+v", st)
+			}
+			if was := s.was(); len(was) != 0 {
+				t.Errorf("after a restart the library is asked %q", was)
+			}
+			all := st.Left.Count == 0 && len(h.Files(cloudcopy.OutcomeReceived)) == 0
+			if err := h.Job.StartCopy(t.Context(), h.Here(), st.PlanID); all != errors.Is(err, cloudcopy.ErrNothingToCopy) || !all && err != nil {
+				t.Fatalf("with %d files left, the same copy is answered %v", st.Left.Count, err)
+			}
+			if all {
+				fates, _ := h.Fates(h.Copy())
+				if !reflect.DeepEqual(fates, s.want) {
+					t.Errorf("the cancelled copy came to %v", fates)
+				}
+				return
+			}
+			h.Finishes(s.want)
+			maps.Copy(s.had, s.sent)
+			if got := s.files(); !maps.Equal(got, s.had) {
+				t.Errorf("the library holds %q", slices.Sorted(maps.Keys(got)))
+			}
+		})
+	}
+}
+
+// TestTheBridgeCanDieInACancel, before and after its write, before and after its record is
+// dropped, and before and after the DELETE. From the write on no start goes on with the
+// copy. The session is ended while the record is there, and never asked for twice.
+func TestTheBridgeCanDieInACancel(t *testing.T) {
+	midway := stepOf(t, "chunk")
+	for after := range 8 {
+		t.Run(fmt.Sprintf("%d steps after it", after), func(t *testing.T) {
+			t.Parallel()
+			s := scenes(t)
+			h := s.home
+			dies := make(chan (<-chan struct{}), 1)
+			h.PressAt(midway, func() { _ = h.Job.CancelCopy(t.Context()) }, func() bool {
+				if h.Job.CopyStatus().State != cloudcopy.CopyCancelling {
+					return false
+				}
+				if d, err := h.Kept(); err != nil || d.State != cloudcopy.CopyRunning || d.Session == "" {
+					t.Errorf("before the cancel the disk has %+v (%v)", d, err)
+				}
+				if after > 0 {
+					s.was()
+				}
+				dies <- h.DiesAt(after + 1)
+				return true
+			})
+			s.begins()
+			if died := cloudcopy.Within(t, dies, "the press"); after < 6 { // write, written, write, written, ask, asked: then nothing is left to die at
+				cloudcopy.Within(t, died, "the end of the bridge")
+			} else {
+				h.Comes(cloudcopy.CopyCancelled)
+				h.Leaves()
+			}
+			h.Stop()
+			d := disk(t, h)
+			want := []cloudcopy.Disk{0: {State: cloudcopy.CopyRunning, Session: d.Session}, 1: {State: cloudcopy.CopyCancelled, Session: d.Session},
+				2: {State: cloudcopy.CopyCancelled, Session: d.Session}, 3: {State: cloudcopy.CopyCancelled}, 4: {State: cloudcopy.CopyCancelled}, 5: {State: cloudcopy.CopyCancelled},
+				6: {State: cloudcopy.CopyCancelled}, 7: {State: cloudcopy.CopyCancelled}}[after]
+			if d.State != want.State || d.Session != want.Session || after < 3 && d.Session == "" {
+				t.Fatalf("the disk has %+v, want %+v", d, want)
+			}
+			h.Again()
+			if after == 0 { // nobody was told that it is cancelled
+				s.ends(nil)
+				return
+			}
+			var asked []string
+			if after != 3 && after != 4 { // the record had gone, and the library was not asked yet
+				asked = []string{"delete"}
+				comes(t, "the end of the session", func() bool { return len(s.sessions()) == 0 })
+				h.Leaves()
+			}
+			h.Comes(cloudcopy.CopyCancelled)
+			if was := s.was(); !slices.Equal(was, asked) {
+				t.Errorf("the library was asked %q, want %q", was, asked)
+			}
+			if left := s.sessions(); len(left) != 1-len(asked) {
+				t.Errorf("%d sessions are left at the library", len(left))
+			}
+			s.wholly(h.Copy())
+		})
+	}
+}
+
+// TestASignOutAtAnyMoment takes the copy with it, and waits for nothing of it. Nothing of
+// it goes to the library under the sign-in that comes straight after, or that one's token
+// to a session of the old one, and a new plan copies what is left.
+func TestASignOutAtAnyMoment(t *testing.T) {
+	for _, n := range some(steps(t)) {
+		t.Run(fmt.Sprintf("at step %d", n+1), func(t *testing.T) {
+			t.Parallel()
+			s := scenes(t)
+			h, asked := s.home, 0
+			h.Script.Answer("revoke")
+			out := h.PressAt(n+1, func() {
+				if _, err := h.Job.SignOut(t.Context(), false); err != nil {
+					t.Errorf("the sign-out is answered %v", err)
+				}
+			}, func() bool {
+				asked = s.count()
+				_, in := h.Job.Library()
+				return !in
+			})
+			s.begins()
+			cloudcopy.Within(t, out, "the answer to the sign-out")
+			h.On(nil)
+			h.Rests()
+			if st := h.Copy(); st.State != cloudcopy.CopyNone || st.Outcomes != nil {
+				t.Errorf("after the sign-out the copy is %+v", st)
+			}
+			comes(t, "the end of the database", func() bool { return len(places(t, h)) == 0 })
+			if now := s.count(); now != asked {
+				t.Errorf("the library was asked %d times before the sign-out, and %d times after it", asked, now)
+			}
+			s.renew("library-b")
+			h.Hands.Free(nil)
+			h.Enter(s.token)
+			passing(h)
+			h.Plan("Music")
+			h.Ready()
+			h.Begin()
+			h.Finishes(cloudcopy.Fates{
+				cloudcopy.OutcomeCopied: {"Music/A/1 long.flac", "Music/A/2.flac", "Music/A/3 late.flac", "Music/B/changed.flac", "Music/B/same.flac",
+					"Music/C/4.flac", "Music/C/gone.flac", "Music/D/5.flac"},
+				cloudcopy.OutcomeOther: {"Music/B/other.flac"},
+			})
+		})
+	}
+}
+
+// press makes a press and requires that it is taken, however long what the copy is at may
+// take: it is given no time at all.
+func press(t *testing.T, do func() error) {
+	t.Helper()
+	over := make(chan error, 1)
+	go func() { over <- do() }()
+	if err := cloudcopy.Within(t, over, "the answer to the press"); err != nil {
+		t.Fatalf("the press is answered %v", err)
+	}
+}
+
+// TestAPressWhileTheLibraryIsAsked is answered at once, whatever the library is asked for,
+// and whether it has not begun with that, has done it and not said so yet, or wants to be
+// asked later. After it nothing goes out but, for a cancel, the end of the session, where
+// this bridge has heard of one.
+func TestAPressWhileTheLibraryIsAsked(t *testing.T) {
+	const before, after, later = "before it begins", "once it has done that", "while it wants to be asked later"
+	for _, what := range []string{"check", "capacity", "create", "chunk", "commit"} {
+		for _, when := range []string{before, after, later} {
+			// begins is a copy that has come there.
+			begins := func(t *testing.T) (*scene, *cloudcopy.Home) {
+				t.Helper()
+				t.Parallel()
+				s := pair2(t)
+				h := s.home
+				h.Pressed(time.Hour) // no press is answered but once it is done
+				if when == later {
+					s.answers(what, refusal(http.StatusServiceUnavailable, "storage_unavailable", "Retry-After", "60"))
+					h.Hands.Free(nil)
+					h.Begin()
+					h.Waits(time.Minute)
+					s.was()
+					return s, h
+				}
+				held := s.holds(what)
+				if when == after {
+					held = s.does(what)
+				}
+				h.Begin()
+				cloudcopy.Within(t, held.Here, "the question for the "+what)
+				s.was()
+				return s, h
+			}
+			goes := func(s *scene) { s.on(nil); passing(s.home) }
+			t.Run(fmt.Sprintf("%s, %s: a pause", what, when), func(t *testing.T) {
+				s, h := begins(t)
+				press(t, func() error { return h.Job.PauseCopy(t.Context()) })
+				h.Pauses("", "")
+				h.Stop()
+				if d := disk(t, h); d.State != cloudcopy.CopyPaused {
+					t.Errorf("the disk says that the copy is %q", d.State)
+				}
+				goes(s)
+				h.Again()
+				h.Pauses("", "")
+				if was := s.was(); len(was) != 0 {
+					t.Errorf("after the pause the library is asked %q", was)
+				}
+				press(t, func() error { return h.Job.ResumeCopy(t.Context(), h.Here()) })
+				s.arrives(nil)
+				if made := s.creates(); (len(made) == 0) != (what == "chunk" || what == "commit" || what == "create" && when == after) {
+					t.Errorf("the resumed copy asks for the sessions %q", made)
+				}
+			})
+			t.Run(fmt.Sprintf("%s, %s: a cancel", what, when), func(t *testing.T) {
+				s, h := begins(t)
+				press(t, func() error { return h.Job.CancelCopy(t.Context()) })
+				st := h.Copy()
+				if st.State != cloudcopy.CopyCancelled || st.Left.Count != 2 || !strings.Contains(st.Message, "may still arrive") {
+					t.Errorf("once the cancel is answered the copy is %s, with %d files left", brief(st), st.Left.Count)
+				}
+				h.Leaves()
+				var asked []string
+				if what == "chunk" || what == "commit" {
+					asked = []string{"delete"}
+				}
+				if was := s.was(); !slices.Equal(was, asked) {
+					t.Errorf("after the cancel the library is asked %q, want %q", was, asked)
+				}
+				unheard := 0 // of a session whose create was not answered this bridge has its mark alone
+				if what == "create" && when == after {
+					unheard = 1
+				}
+				if left := s.sessions(); len(left) != unheard {
+					t.Errorf("%d sessions are left at the library, want %d", len(left), unheard)
+				}
+				h.Stop()
+				goes(s)
+				h.Again()
+				if was := s.was(); h.Copy().State != cloudcopy.CopyCancelled || len(was) != 0 {
+					t.Errorf("after a restart the copy is %s, and the library is asked %q", brief(h.Copy()), was)
+				}
+				press(t, func() error { return h.Job.StartCopy(t.Context(), h.Here(), st.PlanID) })
+				h.Finishes(s.want)
+				if got := s.cloud.sent(); (len(got) == 0) != (what == "commit" && when == after) {
+					t.Errorf("begun again, the copy sends %v", got)
+				}
+				if left := s.sessions(); len(left) != unheard {
+					t.Errorf("begun again, the copy leaves %d sessions, want %d", len(left), unheard)
+				}
+			})
+			t.Run(fmt.Sprintf("%s, %s: a sign-out", what, when), func(t *testing.T) {
+				s, h := begins(t)
+				h.Script.Answer("revoke")
+				press(t, func() error { _, err := h.Job.SignOut(t.Context(), false); return err })
+				if st := h.Copy(); st.State != cloudcopy.CopyNone {
+					t.Errorf("after the sign-out the copy is %s", brief(st))
+				}
+				h.Rests()
+				comes(t, "the end of the database", func() bool { return len(places(t, h)) == 0 })
+				if was := s.was(); len(was) != 0 {
+					t.Errorf("after the sign-out the library is asked %q", was)
+				}
+			})
+		}
+	}
+}
+
+// TestACancelWhileTheLibraryCommits asks for the end of the session once, which the library
+// refuses then, and the files may arrive all the same: the copy says so, and a new start of
+// it finds them there and compares them, sending nothing.
+func TestACancelWhileTheLibraryCommits(t *testing.T) {
+	s := pair2(t)
+	h, in, out := s.home, make(chan struct{}), make(chan struct{})
+	once, release := sync.OnceFunc(func() { close(in) }), sync.OnceFunc(func() { close(out) })
+	t.Cleanup(release)
+	looks := func(paths []string) error {
+		if len(paths) == 1 && filepath.Base(paths[0]) == "2.flac" {
+			once()
+			<-out
+		}
+		return nil
+	}
+	s.looks.Store(&looks)
+	h.Begin()
+	cloudcopy.Within(t, in, "the library's look before it places the second file")
+	s.was()
+	press(t, func() error { return h.Job.CancelCopy(t.Context()) })
+	h.Leaves()
+	if was := s.was(); !slices.Equal(was, []string{"delete"}) {
+		t.Errorf("after the cancel the library is asked %q", was)
+	}
+	release()
+	comes(t, "the end of the library's commit", func() bool { return len(s.sessions()) == 0 })
+	maps.Copy(s.had, s.sent)
+	if got := s.files(); !maps.Equal(got, s.had) {
+		t.Errorf("the library holds %q", slices.Sorted(maps.Keys(got)))
+	}
+	st := h.Copy()
+	if st.State != cloudcopy.CopyCancelled || st.Left.Count != 2 || !strings.Contains(st.Message, "may still arrive") {
+		t.Errorf("the copy is %s, with %d files left", brief(st), st.Left.Count)
+	}
+	h.Stop()
+	h.Again()
+	press(t, func() error { return h.Job.StartCopy(t.Context(), h.Here(), st.PlanID) })
+	h.Finishes(s.want)
+	if was := s.was(); !slices.Equal(was, []string{"check"}) {
+		t.Errorf("begun again, the copy asks the library %q", was)
+	}
+}
+
+// TestPressesAtOnce: whatever several pages press at the same time, one copy is made, and
+// it is never in two states.
+func TestPressesAtOnce(t *testing.T) {
+	for seed := range 12 {
+		t.Run(fmt.Sprint(seed), func(t *testing.T) {
+			t.Parallel()
+			s := scenes(t)
+			h, id := s.home, s.home.Status().ID
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			presses := []func() error{
+				func() error { return h.Job.StartCopy(ctx, h.Here(), id) },
+				func() error { return h.Job.PauseCopy(ctx) },
+				func() error { return h.Job.ResumeCopy(ctx, h.Here()) },
+				func() error { return h.Job.CancelCopy(ctx) },
+			}
+			ended := make(chan struct{})
+			for page := range 4 {
+				go func() {
+					defer func() { ended <- struct{}{} }()
+					for n := range 12 {
+						_ = presses[(seed+page+n*(page+seed+1))%len(presses)]()
+					}
+				}()
+			}
+			for range 4 {
+				cloudcopy.Within(t, ended, "the end of a page's presses")
+			}
+			switch st := h.Copy(); st.State {
+			case cloudcopy.CopyPaused:
+				if err := presses[2](); err != nil {
+					t.Fatal(err)
+				}
+			case cloudcopy.CopyNone, cloudcopy.CopyCancelled:
+				h.Begin()
+			}
+			h.Finishes(s.want)
+			maps.Copy(s.had, s.sent)
+			if got := s.files(); !maps.Equal(got, s.had) {
+				t.Errorf("the library holds %q", slices.Sorted(maps.Keys(got)))
+			}
+		})
+	}
+}

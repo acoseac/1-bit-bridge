@@ -34,24 +34,40 @@ import (
 // upload manager and receipts, over TLS under the recorded library's name, and a
 // wire before it that a test can hold, change or cut.
 type cloud struct {
-	t     *testing.T
-	root  string // the library's folder
-	token string // of the home bridge's sign-in
-	reach func(*http.Transport)
-	real  http.HandlerFunc // the library behind the wire
-	http  *http.Client
-	free  atomic.Int64          // what its disk has free, past the reserve
-	away  atomic.Pointer[error] // what the look at the library answers, nil for none
+	t       *testing.T
+	root    string // the library's folder
+	token   string // of the home bridge's sign-in
+	owner   string // the token's id
+	signIns *auth.UploadStore
+	manager *upload.Manager
+	reach   func(*http.Transport)
+	real    http.HandlerFunc // the library behind the wire
+	http    *http.Client
+	free    atomic.Int64                               // what its disk has free, past the reserve
+	looks   atomic.Pointer[func(paths []string) error] // asked each time it looks whether its folder is there, nil for one that is
 
 	mu    sync.Mutex
 	wire  func(w http.ResponseWriter, r *http.Request, library http.Handler)
 	asked []question
+	names map[string]string // the name of each file of a session, by its id
 }
 
-// question is a request as the wire carried it, with the files of a check.
+// question is a request as the wire carried it, with the files of a check or a
+// create, or a chunk's file and its bytes.
 type question struct {
-	what  string // the last element of its path
+	what  string // asking
 	files []asked
+	file  string
+	bytes int64
+}
+
+// asking is what r asks a library for: capacity, check, and of a session create,
+// list, status, chunk, commit and delete; "" for anything else.
+func asking(r *http.Request) string {
+	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/v1/uploads/"), "/")
+	return map[string]string{"GET capacity 1": "capacity", "POST check 1": "check", "POST sessions 1": "create", "GET sessions 1": "list",
+		"GET sessions 2": "status", "PUT sessions 4": "chunk", "POST sessions 3": "commit", "DELETE sessions 2": "delete",
+	}[fmt.Sprintf("%s %s %d", r.Method, parts[0], len(parts))]
 }
 
 type asked struct {
@@ -73,7 +89,7 @@ const reserve = 1 << 20
 // directory lies inside it, as a folder called bridge-data.
 func newCloud(t *testing.T) *cloud {
 	t.Helper()
-	c := &cloud{t: t, root: t.TempDir()}
+	c := &cloud{t: t, root: t.TempDir(), names: map[string]string{}}
 	c.free.Store(1 << 40)
 	dir := filepath.Join(c.root, "bridge-data")
 	must := func(err error) {
@@ -85,37 +101,52 @@ func newCloud(t *testing.T) *cloud {
 	must(os.Mkdir(dir, 0o755))
 	devices, err := auth.OpenStore(filepath.Join(dir, "tokens.json"))
 	must(err)
-	signIns := auth.NewUploadStore(filepath.Join(dir, "upload-tokens.json"))
-	c.token, _, err = signIns.Make("library-a", "Ada's Mac")
-	must(err)
+	c.signIns = auth.NewUploadStore(filepath.Join(dir, "upload-tokens.json"))
+	c.renew("library-a")
 	index := cloudcopy.OpenIndex(t, dir)
 	own, err := fsutil.IdentifyDataDir(dir)
 	must(err)
-	manager := upload.NewManager(upload.Config{MaxFileBytes: 1 << 20, MinFreeBytes: reserve}, func() []string { return []string{c.root} },
+	c.manager = upload.NewManager(upload.Config{MaxFileBytes: 1 << 20, MinFreeBytes: reserve, ChunkBytes: aChunk}, func() []string { return []string{c.root} },
 		upload.WithFreeBytes(func(string) (int64, error) {
 			if free := c.free.Load(); free >= 0 {
 				return free + reserve, nil
 			}
 			return 0, errors.New("this test's disk does not say")
 		}),
-		upload.WithRootGuard(func([]string) error {
-			if err := c.away.Load(); err != nil {
-				return *err
+		upload.WithRootGuard(func(paths []string) error {
+			if looks := c.looks.Load(); looks != nil {
+				return (*looks)(paths)
 			}
 			return nil
 		}),
 		upload.WithReceipts(index), upload.WithDataDir(own))
 	stopping, stop := context.WithCancel(context.Background())
 	t.Cleanup(stop)
-	library := api.New(&config.Config{LibraryRoots: []string{c.root}, ListenAddress: ":7788", LibraryName: "Ada"},
-		devices, struct{ api.ManifestProvider }{}, "fp").WithUploadTokens(signIns)
-	library.ReceiveUploads(api.UploadReceiving{Manager: manager, Stopping: stopping, Scan: func(string, []string) {}})
+	unlimited := 0 // the limit counts by the wall clock, on which the waits of these tests take no time
+	library := api.New(&config.Config{LibraryRoots: []string{c.root}, ListenAddress: ":7788", LibraryName: "Ada",
+		Limits: config.LimitsConfig{Write: config.WriteLimitsConfig{RequestsPerMinute: &unlimited}}},
+		devices, struct{ api.ManifestProvider }{}, "fp").WithUploadTokens(c.signIns)
+	library.ReceiveUploads(api.UploadReceiving{Manager: c.manager, Stopping: stopping, Scan: func(string, []string) {}})
+	t.Cleanup(library.DrainUploads)
 	c.real = library.Handler().ServeHTTP
 	c.reach = cloudcopy.ServeLibrary(t, c.wired(c.real))
 	by := &http.Transport{DisableKeepAlives: true, ForceAttemptHTTP2: true}
 	c.reach(by)
 	c.http = &http.Client{Transport: by}
 	return c
+}
+
+// renew gives the bridge at home a new token, of the permission called grant. From
+// now on a request with the one before fails the test.
+func (c *cloud) renew(grant string) {
+	c.t.Helper()
+	token, made, err := c.signIns.Make(grant, "Ada's Mac")
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.token, c.owner = token, made.ID
 }
 
 func (c *cloud) wired(library http.Handler) http.HandlerFunc {
@@ -125,27 +156,119 @@ func (c *cloud) wired(library http.Handler) http.HandlerFunc {
 			panic(http.ErrAbortHandler)
 		}
 		r.Body = io.NopCloser(bytes.NewReader(data))
-		q := question{what: path.Base(r.URL.Path)}
-		if q.what == "check" {
+		q := question{what: asking(r)}
+		switch q.what {
+		case "check", "create":
 			var body struct{ Files []asked }
-			if err := json.Unmarshal(data, &body); err != nil || r.Method != http.MethodPost || r.Header.Get("Content-Type") != "application/json" {
-				c.t.Errorf("a check that is no POST of a JSON object: %v", err)
+			if err := json.Unmarshal(data, &body); err != nil || r.Header.Get("Content-Type") != "application/json" {
+				c.t.Errorf("a %s with no JSON object: %v", q.what, err)
 			}
 			q.files = body.Files
-		}
-		if r.Host != "t2e351ff6a2.cloud.example" || r.Header.Get("Authorization") != "Bearer "+c.token {
-			c.t.Errorf("%s is asked of %q with the token %q", q.what, r.Host, r.Header.Get("Authorization"))
+		case "chunk":
+			q.file, q.bytes = path.Base(r.URL.Path), int64(len(data))
 		}
 		c.mu.Lock()
-		wire := c.wire
+		token, wire := c.token, c.wire
 		c.asked = append(c.asked, q)
 		c.mu.Unlock()
+		if r.Host != "t2e351ff6a2.cloud.example" || r.Header.Get("Authorization") != "Bearer "+token {
+			c.t.Errorf("%q is asked of %q with the token %q", q.what, r.Host, r.Header.Get("Authorization"))
+		}
 		if wire == nil {
-			library.ServeHTTP(w, r)
+			wire = func(w http.ResponseWriter, r *http.Request, library http.Handler) { library.ServeHTTP(w, r) }
+		}
+		if q.what != "create" && q.what != "list" {
+			wire(w, r, library)
 			return
 		}
-		wire(w, r, library)
+		seen := httptest.NewRecorder() // the files' names are known before their first chunk comes
+		wire(seen, r, library)
+		c.learn(seen.Body.Bytes())
+		maps.Copy(w.Header(), seen.Header())
+		w.WriteHeader(seen.Code)
+		_, _ = w.Write(seen.Body.Bytes())
 	}
+}
+
+// learn keeps the names of the files in a session, or in a list of them.
+func (c *cloud) learn(answer []byte) {
+	var one struct{ Files []struct{ ID, Path string } }
+	all := []struct{ Files []struct{ ID, Path string } }{}
+	if json.Unmarshal(answer, &all) != nil && json.Unmarshal(answer, &one) == nil {
+		all = append(all, one)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, s := range all {
+		for _, f := range s.Files {
+			c.names[f.ID] = f.Path
+		}
+	}
+}
+
+// sent is how many bytes of each file have come over the wire since the last look.
+func (c *cloud) sent() map[string]int64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := map[string]int64{}
+	for _, q := range c.asked {
+		if q.what == "chunk" {
+			out[c.names[q.file]] += q.bytes
+		}
+	}
+	return out
+}
+
+// creates are the files of every session that was asked for since the last look, in
+// their order.
+func (c *cloud) creates() (out [][]string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, q := range c.asked {
+		if q.what == "create" {
+			var names []string
+			for _, f := range q.files {
+				names = append(names, f.Path)
+			}
+			out = append(out, names)
+		}
+	}
+	return out
+}
+
+// sessions are those of the bridge at home that have not ended, for any goroutine.
+func (c *cloud) sessions() []*upload.Session {
+	c.mu.Lock()
+	owner := c.owner
+	c.mu.Unlock()
+	list, err := c.manager.Receiver(owner).List()
+	if err != nil {
+		c.t.Error(err)
+	}
+	return list
+}
+
+// files is what the library holds: every file by its name, but for its own.
+func (c *cloud) files() map[string]string {
+	c.t.Helper()
+	out := map[string]string{}
+	if err := filepath.WalkDir(c.root, func(p string, e os.DirEntry, err error) error {
+		switch {
+		case err != nil:
+			return err
+		case e.IsDir() && (e.Name() == "bridge-data" || e.Name() == upload.StagingDirName):
+			return filepath.SkipDir
+		case e.IsDir():
+			return nil
+		}
+		data, err := os.ReadFile(p)
+		name, _ := filepath.Rel(c.root, p)
+		out[filepath.ToSlash(name)] = string(data)
+		return err
+	}); err != nil {
+		c.t.Fatal(err)
+	}
+	return out
 }
 
 // on has the wire carry every request from now on, nil for unchanged.
@@ -155,12 +278,12 @@ func (c *cloud) on(wire func(w http.ResponseWriter, r *http.Request, library htt
 	c.wire = wire
 }
 
-// answers has the wire answer what, "check" or "capacity", in the library's
-// place, by each of do in turn; the last one stays.
+// answers has the wire answer what (asking) in the library's place, by each of do in
+// turn, nil for the library itself; the last one stays.
 func (c *cloud) answers(what string, do ...http.HandlerFunc) {
 	var mu sync.Mutex
 	c.on(func(w http.ResponseWriter, r *http.Request, library http.Handler) {
-		if path.Base(r.URL.Path) != what {
+		if asking(r) != what {
 			library.ServeHTTP(w, r)
 			return
 		}
@@ -178,18 +301,34 @@ func (c *cloud) answers(what string, do ...http.HandlerFunc) {
 	})
 }
 
-// holds has the library's next answer to what, "check" or "capacity", wait until
-// it is let go; the ones after it do not.
+// holds has the library's next answer to what (asking) wait until it is let go; the
+// ones after it do not.
 func (c *cloud) holds(what string) *cloudcopy.Held {
 	held := cloudcopy.NewHeld(c.real)
 	c.answers(what, held.ServeHTTP, nil)
 	return held
 }
 
+// does has the library do what it is next asked for (asking), and its answer wait until
+// it is let go.
+func (c *cloud) does(what string) *cloudcopy.Held {
+	seen := httptest.NewRecorder()
+	held := cloudcopy.NewHeld(func(w http.ResponseWriter, _ *http.Request) {
+		maps.Copy(w.Header(), seen.Header())
+		w.WriteHeader(seen.Code)
+		_, _ = w.Write(seen.Body.Bytes())
+	})
+	c.answers(what, func(w http.ResponseWriter, r *http.Request) {
+		c.real(seen, r)
+		held.ServeHTTP(w, r)
+	}, nil)
+	return held
+}
+
 // changes has the wire change what the library answers a check with.
 func (c *cloud) changes(change func([]answered) []answered) {
 	c.on(func(w http.ResponseWriter, r *http.Request, library http.Handler) {
-		if path.Base(r.URL.Path) != "check" {
+		if asking(r) != "check" {
 			library.ServeHTTP(w, r)
 			return
 		}
@@ -218,8 +357,39 @@ func (c *cloud) says(state func(path string) string) {
 	})
 }
 
-// was is every question so far, by the last element of its path, and forgets
-// them.
+// late has the library say received of a file that it has stored, for as long as yet is
+// true of it.
+func (c *cloud) late(yet func(name string) bool) {
+	c.on(func(w http.ResponseWriter, r *http.Request, library http.Handler) {
+		if what := asking(r); what != "check" && what != "commit" {
+			library.ServeHTTP(w, r)
+			return
+		}
+		seen := httptest.NewRecorder()
+		library.ServeHTTP(seen, r)
+		maps.Copy(w.Header(), seen.Header())
+		if seen.Code != http.StatusOK {
+			w.WriteHeader(seen.Code)
+			_, _ = w.Write(seen.Body.Bytes())
+			return
+		}
+		var body struct {
+			Files []map[string]any `json:"files"`
+		}
+		if err := json.Unmarshal(seen.Body.Bytes(), &body); err != nil {
+			c.t.Errorf("the library answers %s", seen.Body)
+		}
+		for _, f := range body.Files {
+			if f["state"] == upload.StateStored && yet(f["path"].(string)) {
+				f["state"] = upload.StateReceived
+			}
+		}
+		w.Header().Del("Content-Length")
+		_ = json.NewEncoder(w).Encode(body)
+	})
+}
+
+// was is every question so far (asking), and forgets them.
 func (c *cloud) was() []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -229,6 +399,18 @@ func (c *cloud) was() []string {
 	}
 	c.asked = nil
 	return out
+}
+
+// count is how many questions these are, and last the last of them.
+func (c *cloud) count() int { c.mu.Lock(); defer c.mu.Unlock(); return len(c.asked) }
+
+func (c *cloud) last() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.asked) == 0 {
+		return ""
+	}
+	return c.asked[len(c.asked)-1].what
 }
 
 // checks are the files of every check so far, in the order asked.
@@ -252,6 +434,14 @@ func (c *cloud) has(name, body string) {
 		c.t.Fatal(err)
 	}
 	if err := os.WriteFile(at, []byte(body), 0o644); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+// loses takes a file out of the library, whose receipt stays.
+func (c *cloud) loses(name string) {
+	c.t.Helper()
+	if err := os.Remove(filepath.Join(c.root, filepath.FromSlash(name))); err != nil {
 		c.t.Fatal(err)
 	}
 }

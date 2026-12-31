@@ -36,12 +36,20 @@ const (
 	OutcomeUnknown    Outcome = "unknown"    // nobody can say: ask the library, and send it anew where it is not there
 )
 
+// The reasons that are this bridge's own words.
+const (
+	saidStuck  = "the library took no more of the file, three times in a row"
+	saidNoName = "not a name that can be sent, or the name of two files"
+)
+
 // Result is what became of one file of a batch.
 type Result struct {
 	Outcome Outcome
-	// Reason is the library's own words, shortened, or the system's for a file
-	// that is unreadable: data to show, and nothing for a log.
+	// Reason is the library's own words, shortened, but for saidStuck and saidNoName,
+	// or the system's for a file that is unreadable: data to show, and nothing for a log.
 	Reason string
+	// Digest is the file's SHA-256 in hex, as this run or the record's read it.
+	Digest string
 	// At is when the outcome was found, zero for a file without one: for the
 	// library's word the moment of its answer, which the last look at home then
 	// bore out. A run that finds the outcome in its record hands that time on.
@@ -144,7 +152,7 @@ func Send(ctx context.Context, batch Batch) ([]Result, error) {
 			s.rec.Files[i].Size, s.rec.Files[i].Modified = f.Seen.Size(), f.Seen.ModTime().UnixNano()
 		}
 		if names[f.Name] || !utf8.ValidString(f.Name) { // JSON would carry another name
-			s.settle(i, OutcomeRefused, "not a name that can be sent, or the name of two files")
+			s.settle(i, OutcomeRefused, saidNoName)
 		}
 		names[f.Name] = true
 	}
@@ -154,7 +162,7 @@ func Send(ctx context.Context, batch Batch) ([]Result, error) {
 	}
 	results := make([]Result, len(s.files))
 	for i, f := range s.rec.Files {
-		results[i] = Result{Outcome: f.Outcome, Reason: f.Reason, At: f.At, Err: s.files[i].err}
+		results[i] = Result{Outcome: f.Outcome, Reason: f.Reason, Digest: f.Digest, At: f.At, Err: s.files[i].err}
 		if f.Outcome == "" || f.Outcome == OutcomeCopied && !s.files[i].read {
 			results[i] = Result{Outcome: OutcomeUnknown}
 		}
@@ -564,7 +572,7 @@ func (s *session) send(ctx context.Context, i int) error {
 		if file.at > at {
 			refused, stuck = false, 0
 		} else if stuck++; stuck == 3 {
-			s.settle(i, OutcomeFailed, "the library took no more of the file, three times in a row")
+			s.settle(i, OutcomeFailed, saidStuck)
 			return nil
 		}
 	}
@@ -662,13 +670,18 @@ func (s *session) pending() bool {
 	return slices.ContainsFunc(s.rec.Files, func(f FileRecord) bool { return f.Outcome == "" })
 }
 
-// settle gives file i its outcome, found now. The reason may be the library's: it
-// is cut short and loses what is not to be seen.
+// settle gives file i its outcome, found now.
 func (s *session) settle(i int, as Outcome, reason string) {
 	if file := &s.files[i]; !file.settled {
 		file.settled = true
 		s.settled++
 	}
+	s.rec.Files[i].Outcome, s.rec.Files[i].Reason, s.rec.Files[i].At = as, shorten(reason), s.batch.Now().UTC()
+}
+
+// shorten is reason, which may be the library's: cut short, and without what is not to
+// be seen.
+func shorten(reason string) string {
 	reason = strings.Map(func(r rune) rune {
 		if unicode.IsGraphic(r) {
 			return r
@@ -678,7 +691,7 @@ func (s *session) settle(i int, as Outcome, reason string) {
 	if long := []rune(reason); len(long) > 200 {
 		reason = string(long[:200]) + "…"
 	}
-	s.rec.Files[i].Outcome, s.rec.Files[i].Reason, s.rec.Files[i].At = as, reason, s.batch.Now().UTC()
+	return reason
 }
 
 // settlePending gives every file without an outcome the same one.

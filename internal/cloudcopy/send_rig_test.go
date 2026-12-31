@@ -261,10 +261,9 @@ func (l *line) on(what string, tricks ...trick) {
 }
 
 func (l *line) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/v1/uploads/sessions"), "/")
-	what := map[string]string{"POST1": "create", "GET1": "list", "GET2": "status", "PUT4": "chunk", "POST3": "commit", "DELETE2": "delete"}[r.Method+strconv.Itoa(len(parts))]
+	what := asking(r)
 	h := heard{what: what, size: r.ContentLength, proto: r.ProtoMajor}
-	if what == "" || r.Header.Get("Authorization") != "Bearer "+l.attic.token {
+	if what == "" || what == "capacity" || what == "check" || r.Header.Get("Authorization") != "Bearer "+l.attic.token {
 		l.t.Errorf("a request that is none of the session's, or without its token: %s %s", r.Method, r.URL.Path)
 	}
 	if strings.Contains(r.URL.String()+fmt.Sprint(r.Trailer), l.attic.token) {
@@ -276,7 +275,7 @@ func (l *line) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		l.t.Errorf("a %s calls its body %q and has the digest %q", what, kind, digest)
 	}
 	if what == "chunk" {
-		h.file = parts[3]
+		h.file = path.Base(r.URL.Path)
 		h.offset, _ = strconv.ParseInt(r.URL.Query().Get("offset"), 10, 64)
 	}
 	l.mu.Lock()

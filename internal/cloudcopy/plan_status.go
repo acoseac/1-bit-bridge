@@ -97,7 +97,7 @@ var planWords = map[string]said{
 	PlanNone: {"There is no plan of a copy.", "Choose what to copy, and see what it would take."},
 	PlanMaking: {"This bridge is working out what a copy would take. It reads your music and asks your library in 1-bit Cloud, and sends no file.",
 		"Wait, or cancel it."},
-	PlanReady:     {"This is what a copy would take. Nothing is copied yet.", ""},
+	PlanReady:     {"This is what a copy of it takes. A plan itself copies nothing.", ""},
 	PlanCancelled: {"The plan was cancelled.", "Make another when you want one."},
 }
 
@@ -384,11 +384,16 @@ func (j *Job) PlanFiles(ctx context.Context, here Here, group, after string) (Pl
 		page.Next = placeBehind(h.ID, files[pageOf-1].id)
 	}
 	for _, f := range files {
-		row := PlanFile{Path: f.name, Bytes: f.size, Song: f.song}
-		if f.root >= 0 {
-			row.Source = h.Roots[f.root].Name
-		}
-		page.Files = append(page.Files, row)
+		page.Files = append(page.Files, f.row(h))
 	}
 	return page, nil
+}
+
+// row is f, a file of the plan h, as a page has it.
+func (f file) row(h *planHead) PlanFile {
+	row := PlanFile{Path: f.name, Bytes: f.size, Song: f.song}
+	if f.root >= 0 {
+		row.Source = h.Roots[f.root].Name
+	}
+	return row
 }

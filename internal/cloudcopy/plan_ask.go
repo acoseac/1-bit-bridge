@@ -20,8 +20,9 @@ const (
 
 // capacity is what the library says of its room (PROTOCOL.md).
 type capacity struct {
-	AvailableBytes *int64 `json:"availableBytes"` // nil where it does not say
-	MaxFileBytes   int64  `json:"maxFileBytes"`
+	AvailableBytes  *int64 `json:"availableBytes"` // nil where it does not say
+	MaxFileBytes    int64  `json:"maxFileBytes"`
+	MaxSessionFiles int64  `json:"maxSessionFiles"`
 }
 
 // capacity asks the library how much room it has.
@@ -35,12 +36,15 @@ func (t *task) capacity(ctx context.Context) (c capacity, err error) {
 	return c, nil
 }
 
-// checked is one file in a check, and the library's answer for it. The answer
-// may hold a digest too, which nothing here has a match for yet.
+// checked is one file in a check, and the library's answer for it. The digest is of
+// what it has by a receipt: a plan has no match for it yet, and a copy holds it
+// against the file at home.
 type checked struct {
-	Path  string `json:"path"`
-	Size  int64  `json:"size"`
-	State string `json:"state,omitempty"`
+	Path   string `json:"path"`
+	Size   int64  `json:"size"`
+	State  string `json:"state,omitempty"`
+	SHA256 string `json:"sha256,omitempty"`
+	Reason string `json:"reason,omitempty"` // the library's words
 }
 
 // groupOf is the group of a file that the library answered a state for. A state
@@ -57,8 +61,8 @@ var groupOf = map[string]string{
 // check asks the library about files and has took write down what it says of each,
 // part by part. One folder that it cannot read fails the request for all of them,
 // and the answer does not name it: the files are asked about in halves then, down
-// to one, of which it has said nothing, as long as the task has requests left for
-// that.
+// to one, of which it has said nothing. A task has so many requests for that, and a
+// copy, which waits then, as many again.
 func (t *task) check(ctx context.Context, files []file, took func([]file, []checked) error) error {
 	for parts := [][]file{files}; len(parts) > 0; {
 		part := parts[len(parts)-1]
@@ -69,7 +73,11 @@ func (t *task) check(ctx context.Context, files []file, took func([]file, []chec
 			return err
 		case unreadable && len(part) > 1:
 			if t.halves += 2; t.halves > maxHalves {
-				return stop(reasonLibraryUnreadable)
+				a := answer{status: http.StatusServiceUnavailable, code: codeUnreadable}
+				if err := t.again(ctx, a, reasonLibraryUnreadable, askTries, maxWait); err != nil {
+					return err
+				}
+				t.halves = 0
 			}
 			half := len(part) / 2
 			parts = append(parts, part[half:], part[:half])

@@ -147,15 +147,19 @@ func (c *client) do(ctx context.Context, method, path string, body []byte, out a
 			Error string `json:"error"`
 		}
 		if json.Unmarshal(data, &refusal) == nil {
-			a.code = knownCode(refusal.Error)
+			a.code = c.knownCode(refusal.Error)
 		}
 	}
 	return a
 }
 
-// knownCode is code where this bridge acts on it, and "" for any other, which
-// is the other side's text and goes nowhere.
-func knownCode(code string) string {
+// knownCode is code where this bridge acts on it, or the protocol has it for a
+// library's refusal, and "" for any other, which is the other side's text and goes
+// nowhere.
+func (c *client) knownCode(code string) string {
+	if _, protocol := kinds[code]; c.bridge && protocol {
+		return code
+	}
 	switch code {
 	case codeOver, codeLibraryOff, codeBusy, codeProvisioning, codeNotReady, codeNewerIssue,
 		codeUnauthorized, codeUnreadable, codeFolderAway:

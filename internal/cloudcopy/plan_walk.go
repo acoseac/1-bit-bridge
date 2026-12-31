@@ -43,7 +43,7 @@ func touch[T any](ctx context.Context, t *task, i int, look func() (T, error)) (
 	if t.busy[root] == nil {
 		t.busy[root] = make(chan struct{}, 1)
 	}
-	busy, came := t.busy[root], make(chan answer, 1)
+	busy, first, came := t.busy[root], t.seams.touch, make(chan answer, 1)
 	bound := time.NewTimer(t.seams.look) // what bounds a call, where the job's clock counts the waits between two
 	defer bound.Stop()
 	select {
@@ -54,6 +54,7 @@ func touch[T any](ctx context.Context, t *task, i int, look func() (T, error)) (
 		return none, ctx.Err()
 	}
 	go func() {
+		first(root)
 		v, err := look()
 		<-busy
 		came <- answer{v, err}
@@ -68,11 +69,14 @@ func touch[T any](ctx context.Context, t *task, i int, look func() (T, error)) (
 	}
 }
 
-// yield comes before each folder and each request: it waits while somebody
-// listens, and after its longest wait lets one more step go all the same.
-func (t *task) yield(ctx context.Context) error {
-	for left := t.seams.yield; left > 0 && t.here.Playing != nil && t.here.Playing() > 0; left -= t.seams.listen {
-		if err := t.wait(ctx, t.seams.listen); err != nil {
+// yield comes before each folder and each request (giveWay).
+func (t *task) yield(ctx context.Context) error { return t.giveWay(ctx, t.seams.yield) }
+
+// giveWay waits while somebody listens, and after its longest wait, most, lets one
+// more step go all the same.
+func (t *task) giveWay(ctx context.Context, most time.Duration) error {
+	for left := most; left > 0 && t.here.Playing != nil && t.here.Playing() > 0; left -= t.seams.listen {
+		if err := t.wait(ctx, min(left, t.seams.listen)); err != nil {
 			return err
 		}
 	}

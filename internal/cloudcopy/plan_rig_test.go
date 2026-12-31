@@ -138,19 +138,23 @@ type Home struct {
 	Playing  atomic.Int64 // the streams under way
 
 	// Over, where the test has a console, reads the answer of one of its GETs
-	// for the plan into its second argument: the state and the pages below are
-	// then what the console says, not what the job does.
+	// for the plan or the copy into its second argument: the state and the pages
+	// below are then what the console says, not what the job does.
 	Over func(route string, into any)
 
 	data  fsutil.DataDir
-	seams []func(*seams) // what the planner has otherwise than production's
+	seams []func(*seams)               // what the planner has otherwise than production's
+	steps atomic.Pointer[func(string)] // On
+	disks atomic.Pointer[func(string)] // Touches
+	fails atomic.Pointer[func() error] // Fails
 }
 
 // NewHome is a Home that has signed in, and has no music yet.
 func NewHome(t testing.TB, s Setup) *Home {
 	t.Helper()
 	h := &Home{Rig: NewRig(t), Music: t.TempDir()}
-	h.Reach = s.Reach
+	h.Reach, h.through = s.Reach, func(by http.RoundTripper) http.RoundTripper { return told{by, h} }
+	h.seams = append(h.seams, h.copies)
 	if s.DataDir != "" {
 		h.Dir = filepath.Join(h.Music, filepath.FromSlash(s.DataDir))
 	}

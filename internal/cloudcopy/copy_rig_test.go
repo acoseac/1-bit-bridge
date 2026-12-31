@@ -1,0 +1,450 @@
+package cloudcopy
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/url"
+	"reflect"
+	"runtime"
+	"slices"
+	"strings"
+	"time"
+)
+
+// What the tests of a copy have beside a Home. The library is the real one of
+// cloud_test.go; its requests go through the wire there, and through the hooks here.
+
+// The steps of a copy at which a test can have something happen, or the bridge die:
+// before and after each write of the copy, and before and after each request.
+const (
+	StepWrite   = "write"
+	StepWritten = "written"
+	StepAsk     = "ask"
+	StepAsked   = "asked"
+)
+
+// copies is what a Home's planner has otherwise than production's: it finds the
+// library as Reach says, and tells of its steps.
+func (h *Home) copies(s *seams) {
+	by := h.Script.Trusting()
+	if h.Reach != nil {
+		h.Reach(by)
+	}
+	s.limits = limits{trust: by.TLSClientConfig, dial: by.DialContext,
+		within: func(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+			h.step(StepAsk)
+			ctx, cancel := context.WithTimeout(ctx, d)
+			return ctx, func() { cancel(); h.step(StepAsked) }
+		}}
+	s.touch = func(root string) {
+		if each := h.disks.Load(); each != nil {
+			(*each)(root)
+		}
+	}
+	s.keep = func(write func() error) error {
+		h.step(StepWrite)
+		if why := h.fails.Load(); why != nil {
+			if err := (*why)(); err != nil {
+				return err
+			}
+		}
+		if err := write(); err != nil {
+			return err
+		}
+		h.step(StepWritten)
+		return nil
+	}
+}
+
+// told tells of the requests that a task makes itself; the engine's are told of by
+// its limits.
+type told struct {
+	by http.RoundTripper
+	h  *Home
+}
+
+func (r told) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Host != recordedHost {
+		return r.by.RoundTrip(req)
+	}
+	r.h.step(StepAsk)
+	res, err := r.by.RoundTrip(req)
+	r.h.step(StepAsked)
+	return res, err
+}
+
+func (h *Home) step(what string) {
+	if each := h.steps.Load(); each != nil {
+		(*each)(what)
+	}
+}
+
+// On has each told of every step from now on, on the goroutine that copies; nil for
+// nobody.
+func (h *Home) On(each func(step string)) {
+	if each == nil {
+		h.steps.Store(nil)
+		return
+	}
+	h.steps.Store(&each)
+}
+
+// Touches has each told of every call to the disk of a library folder from now on, before
+// it is made and on the goroutine that makes it; nil for nobody.
+func (h *Home) Touches(each func(root string)) {
+	if each == nil {
+		h.disks.Store(nil)
+		return
+	}
+	h.disks.Store(&each)
+}
+
+// DiesAt has the bridge die at the n-th step from now on: the goroutine that copies
+// ends where it stands, and nothing more of it is asked or written. died is closed
+// then, and whoever waits for the answer to a press has none.
+func (h *Home) DiesAt(n int) (died <-chan struct{}) {
+	gone := make(chan struct{})
+	h.On(func(string) {
+		if n--; n != 0 {
+			return
+		}
+		h.Job.mu.Lock()
+		h.Job.plans.tell()
+		h.Job.mu.Unlock()
+		close(gone)
+		runtime.Goexit()
+	})
+	return gone
+}
+
+// PressAt has do done at the n-th step from now on, on a goroutine of its own, and holds
+// the one that copies at that step until in is true: the press is in then. The answer is
+// closed once do has returned.
+func (h *Home) PressAt(n int, do func(), in func() bool) (done <-chan struct{}) {
+	over := make(chan struct{})
+	h.On(func(string) {
+		if n--; n != 0 {
+			return
+		}
+		go func() { defer close(over); do() }()
+		for by := time.Now().Add(giveUp); !in(); time.Sleep(time.Millisecond) {
+			if time.Now().After(by) {
+				h.t.Error("the press does not come in")
+				return
+			}
+		}
+	})
+	return over
+}
+
+// Again is a bridge's next start, after a stop or a death: it hands over what a copy
+// that was under way needs, as serve does.
+func (h *Home) Again() {
+	h.t.Helper()
+	h.On(nil)
+	h.Start()
+	h.Rests()
+	h.Job.Ready(h.Here())
+}
+
+// Disk is what the disk has of a copy.
+type Disk struct {
+	State   string               // "" for no copy
+	Session string               // the one under way that it knows by its id, "" for none
+	Copied  map[string]time.Time // when each file that it calls copied was said to be, by the name in the library
+}
+
+// Kept is what the disk has of the copy now, for any goroutine: between two steps of the
+// one that copies, or while no bridge runs.
+func (h *Home) Kept() (d Disk, err error) {
+	ctx := context.Background()
+	db, err := openPlans(ctx, h.Dir, false)
+	if db == nil || err != nil {
+		return d, err
+	}
+	defer db.close()
+	heads, err := db.heads(ctx)
+	if err != nil {
+		return d, err
+	}
+	c, err := db.kept(ctx, heads)
+	if c == nil || err != nil {
+		return d, err
+	}
+	files, err := db.became(ctx, c.plan.id, OutcomeCopied, "", 0, 1<<20)
+	d.State, d.Copied = c.State, map[string]time.Time{}
+	for _, f := range files {
+		d.Copied[f.name] = time.Unix(0, f.said).UTC()
+	}
+	if c.record != nil {
+		d.Session = c.record.Session
+		for _, f := range c.record.Files {
+			if f.Outcome == OutcomeCopied {
+				d.Copied[f.Name] = f.At
+			}
+		}
+	}
+	return d, err
+}
+
+// Leaves waits until a copy that has ended has said its last word to the library.
+func (h *Home) Leaves() {
+	h.t.Helper()
+	for by := time.Now().Add(giveUp); ; time.Sleep(time.Millisecond) {
+		h.Job.mu.Lock()
+		leaving := h.Job.plans.leaving
+		h.Job.mu.Unlock()
+		if !leaving {
+			return
+		}
+		if time.Now().After(by) {
+			h.t.Fatal("the last word to the library does not end")
+		}
+	}
+}
+
+// Fails has a write of the copy fail where why answers an error, nil for none from now
+// on.
+func (h *Home) Fails(why func() error) {
+	if why == nil {
+		h.fails.Store(nil)
+		return
+	}
+	h.fails.Store(&why)
+}
+
+// Batches bounds each batch, from the next press on.
+func (h *Home) Batches(files int, bytes int64) {
+	h.seam(func(s *seams) { s.batch, s.bytes = files, bytes })
+}
+
+// Pressed bounds how long a press waits for the disk.
+func (h *Home) Pressed(d time.Duration) { h.seam(func(s *seams) { s.press = d }) }
+
+// Begin presses for the copy of the plan that is ready.
+func (h *Home) Begin() {
+	h.t.Helper()
+	if err := h.Job.StartCopy(context.Background(), h.Here(), h.Status().ID); err != nil {
+		h.t.Fatalf("the copy is refused: %v", err)
+	}
+}
+
+// Copy is what the console says of the copy now, or would.
+func (h *Home) Copy() (st CopyStatus) {
+	if h.Over != nil {
+		h.Over("copy", &st)
+		return st
+	}
+	return h.Job.CopyStatus()
+}
+
+// CopyPage is a part of the files with one outcome, as Copy is the state.
+func (h *Home) CopyPage(outcome Outcome, after string) (p CopyPage, err error) {
+	if h.Over != nil {
+		h.Over("copy/files?outcome="+url.QueryEscape(string(outcome))+"&after="+url.QueryEscape(after), &p)
+		return p, nil
+	}
+	return h.Job.CopyFiles(context.Background(), outcome, after)
+}
+
+// Comes waits until the copy is in one of states, and answers what it says then. As long
+// as the clock of the test moves on, so does the copy: a day of waits takes its time.
+func (h *Home) Comes(states ...string) CopyStatus {
+	h.t.Helper()
+	for by, last := time.Now().Add(giveUp), h.Hands.Now(); ; time.Sleep(time.Millisecond) {
+		st := h.Copy()
+		if slices.Contains(states, st.State) {
+			return st
+		}
+		if now := h.Hands.Now(); now.After(last) {
+			by, last = time.Now().Add(giveUp), now
+		}
+		if time.Now().After(by) {
+			h.t.Fatalf("the copy does not come to %v: %+v", states, st)
+		}
+	}
+}
+
+// Dies waits until the bridge has died, and ends what is left of it, or answers that the
+// copy came to its end first.
+func (h *Home) Dies(died <-chan struct{}) bool {
+	h.t.Helper()
+	for by := time.Now().Add(giveUp); ; {
+		select {
+		case <-died:
+			h.Stop()
+			return true
+		case <-time.After(time.Millisecond):
+		}
+		if st := h.Copy(); st.EndedAt != nil {
+			return false
+		}
+		if time.Now().After(by) {
+			h.t.Fatalf("the bridge neither dies nor ends the copy: %+v", h.Copy())
+		}
+	}
+}
+
+// Fates are the files of a copy by what became of them, each by the name of its
+// library folder and its path in it.
+type Fates = map[Outcome][]string
+
+// Fates reads what became of the files, page by page as the console gives them out,
+// and holds that to the status st: every count and every sum, a stable order, a time
+// and a digest where one belongs, and nothing said that is this bridge's alone.
+func (h *Home) Fates(st CopyStatus) (Fates, map[string]CopyFile) {
+	h.t.Helper()
+	if len(st.Outcomes) != len(copyOutcomes) || st.Left == nil || st.NotPartOfIt == nil || st.Message == "" || st.Choice == nil {
+		h.t.Fatalf("the status of a copy is %+v", st)
+	}
+	var all tally
+	out, files, said := Fates{}, map[string]CopyFile{}, []any{st}
+	for _, o := range st.Outcomes {
+		var sum tally
+		for after, last := "", ""; ; {
+			page, err := h.CopyPage(o.Outcome, after)
+			if err != nil || page.Outcome != o.Outcome || len(page.Files) > pageOf || page.Next != "" && len(page.Files) != pageOf {
+				h.t.Fatalf("a page of %s: %v, %d files, next %q", o.Outcome, err, len(page.Files), page.Next)
+			}
+			said = append(said, page)
+			for _, f := range page.Files {
+				sum = sum.and(tally{1, f.Bytes})
+				if f.Path < last {
+					h.t.Errorf("%s: %q comes after %q", o.Outcome, f.Path, last)
+				}
+				last = f.Path
+				name := f.Source + "/" + f.Path
+				if _, twice := files[name]; twice {
+					h.t.Errorf("%s has two outcomes", name)
+				}
+				if f.At.IsZero() || f.At.After(h.Hands.Now()) || (f.SHA256 != "") != (o.Outcome == OutcomeCopied || o.Outcome == OutcomeReceived) {
+					h.t.Errorf("%s is %s at %v with the digest %q", name, o.Outcome, f.At, f.SHA256)
+				}
+				files[name], out[o.Outcome] = f, append(out[o.Outcome], name)
+			}
+			if after = page.Next; after == "" {
+				break
+			}
+		}
+		if sum != (tally{o.Count, o.Bytes}) || o.Message == "" {
+			h.t.Errorf("%s are %+v, and the status says %+v", o.Outcome, sum, o)
+		}
+		all = all.and(sum)
+	}
+	h.Job.mu.Lock()
+	groups := map[string]tally{}
+	if c := h.Job.plans.copy; c != nil {
+		groups = c.plan.Groups
+	}
+	h.Job.mu.Unlock()
+	if want := groups[GroupToSend].and(groups[GroupThere]); all.and(tally{st.Left.Count, st.Left.Bytes}) != want {
+		h.t.Errorf("%+v have an outcome and %+v are left, and the plan has %+v", all, *st.Left, want)
+	}
+	data, err := json.Marshal(said)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	for _, own := range []string{h.Music, h.Dir, RecordedGrant, RecordedURL, RecordedSecret, h.token()} {
+		if strings.Contains(string(data), own) {
+			h.t.Errorf("a copy says %q: %s", own, data)
+		}
+	}
+	return out, files
+}
+
+// Files are the names of the first files with this outcome, for a test that wants no more
+// than whether there are some.
+func (h *Home) Files(outcome Outcome) (names []string) {
+	h.t.Helper()
+	page, err := h.CopyPage(outcome, "")
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	for _, f := range page.Files {
+		names = append(names, f.Path)
+	}
+	return names
+}
+
+// token is what lets this bridge add music to its library now, which nothing says.
+func (h *Home) token() string {
+	if lib, ok := h.Job.Library(); ok {
+		return lib.Token.Reveal()
+	}
+	return "no token"
+}
+
+// Finishes requires that the copy comes to its end, and that this became of its files.
+func (h *Home) Finishes(want Fates) (CopyStatus, map[string]CopyFile) {
+	h.t.Helper()
+	st := h.Comes(CopyFinished, CopyPaused, CopyStopped, CopyCancelled, CopyNone)
+	if st.State != CopyFinished || st.Reason != "" || st.EndedAt == nil || st.Left == nil || st.Left.Count != 0 {
+		h.t.Fatalf("the copy is %s for %q, want finished: %+v", st.State, st.Reason, st)
+	}
+	got, files := h.Fates(st)
+	if !reflect.DeepEqual(got, want) {
+		h.t.Fatalf("the copy came to\n%v\nwant\n%v", got, want)
+	}
+	return st, files
+}
+
+// Pauses requires that the copy is paused for reason, about folder, in words that say
+// so and name no place on this bridge's disks.
+func (h *Home) Pauses(reason, folder string) CopyStatus {
+	h.t.Helper()
+	return h.ends(CopyPaused, reason, folder)
+}
+
+func (h *Home) ends(state, reason, folder string) CopyStatus {
+	h.t.Helper()
+	st := h.Comes(CopyFinished, CopyPaused, CopyStopped, CopyCancelled, CopyNone)
+	if st.State != state || st.Reason != reason || st.Folder != folder {
+		h.t.Fatalf("the copy is %s for %q about %q, want %s for %q about %q: %+v", st.State, st.Reason, st.Folder, state, reason, folder, st)
+	}
+	if st.Next == "" || strings.Contains(st.Message, "%s") || !strings.Contains(st.Message, folder) || (st.EndedAt == nil) != (state == CopyPaused) {
+		h.t.Errorf("a copy that is %s says %+v", state, st)
+	}
+	return st
+}
+
+// Stops is Pauses for a copy whose plan does not hold any more.
+func (h *Home) Stops(reason string) CopyStatus { h.t.Helper(); return h.ends(CopyStopped, reason, "") }
+
+// Grows makes the plan that is ready, whose files are all to be sent, one of n more, and has
+// it be in the middle of its copy, paused: of the new files the first received were received
+// and not stored yet, nothing became of the next left, and the rest were found there with the
+// same size. They are numbered in their order, in folders of twelve, and lie on no disk.
+func (h *Home) Grows(n, received, left int) {
+	h.t.Helper()
+	h.Stop()
+	ctx, must := context.Background(), func(err error) {
+		h.t.Helper()
+		if err != nil {
+			h.t.Fatal(err)
+		}
+	}
+	db, err := openPlans(ctx, h.Dir, false)
+	must(err)
+	defer func() { must(db.close()) }()
+	heads, err := db.heads(ctx)
+	must(err)
+	plan, said := heads[len(heads)-1], h.Hands.Now().UnixNano()
+	_, err = db.db.ExecContext(ctx, `
+		WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i+1 < ?1)
+		INSERT INTO files (plan, root, disk, name, fold, size, mtime, grp, song, outcome, digest, said, tries)
+		SELECT ?2, 0, ?3 || i, name, lower(name), 7, 0, ?4, '', outcome,
+			CASE outcome WHEN ?5 THEN hex(zeroblob(32)) ELSE '' END, CASE outcome WHEN '' THEN 0 ELSE ?7 END, outcome <> '' FROM (
+				SELECT i, printf('An Artist %05d/%06d - A song with a name.flac', i / 12, i) AS name,
+					CASE WHEN i < ?8 THEN ?5 WHEN i < ?8 + ?9 THEN '' ELSE ?6 END AS outcome FROM n)`,
+		n, plan.id, h.Roots[0]+"/none/", GroupToSend, OutcomeReceived, OutcomeSameSize, said, received, left)
+	must(err)
+	of := func(count int) tally { return tally{int64(count), 7 * int64(count)} }
+	before := plan.Groups[GroupToSend]
+	plan.Groups[GroupToSend] = before.and(of(n))
+	must(db.finish(ctx, plan))
+	must(db.keep(ctx, &copyHead{plan: plan, State: CopyPaused, Began: h.Hands.Now(), Moved: h.Hands.Now(),
+		Left:     map[string]tally{GroupToSend: before.and(of(left))},
+		Outcomes: map[Outcome]tally{OutcomeReceived: of(received), OutcomeSameSize: of(n - received - left)}}, nil))
+	h.Again()
+}
