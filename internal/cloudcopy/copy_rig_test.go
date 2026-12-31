@@ -263,7 +263,8 @@ func (h *Home) GoesOn(state string, batch bool) bool {
 	h.t.Helper()
 	h.Stop()
 	h.rewrites(func(ctx context.Context, db *planStore, plan *planHead) error {
-		c := &copyHead{plan: plan, State: state, Began: h.Hands.Now(), Moved: h.Hands.Now(), Ended: h.Hands.Now()}
+		c := &copyHead{plan: plan, State: state, Began: h.Hands.Now(), Moved: h.Hands.Now(), Ended: h.Hands.Now(),
+			Left: map[string]tally{GroupToSend: plan.Groups[GroupToSend]}, Outcomes: map[Outcome]tally{}}
 		if batch {
 			c.batch = []int64{1}
 		}
@@ -273,6 +274,7 @@ func (h *Home) GoesOn(state string, batch bool) bool {
 	h.Rests()
 	before := h.Presses()
 	h.Job.Ready(h.Here())
+	defer h.Idles()
 	return h.Presses() != before
 }
 

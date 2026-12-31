@@ -307,6 +307,13 @@ func TestTheLogOfACopy(t *testing.T) {
 	h.Plan("Music")
 	h.Ready()
 	h.Idles()
+	held = s.holds("check")
+	h.Begin()
+	cloudcopy.Within(t, held.Here, "the check")
+	h.Resolver.SetRoots([]string{h.At("Music"), h.At("More")})
+	close(held.Go)
+	h.Stops("other-folders")
+	h.Idles()
 	lines := own()
 	want := []string{
 		"INFO cloud copy: This bridge is copying what the plan says to your library in 1-bit Cloud. It changes and removes nothing at home. component=cloudcopy state=running reason=",
@@ -319,6 +326,8 @@ func TestTheLogOfACopy(t *testing.T) {
 		"INFO cloud copy: This bridge is copying what the plan says",
 		"INFO cloud copy: This bridge is copying what the plan says", // after its restart
 		"INFO cloud copy: The copy has come to its end. What became of each file is said below. component=cloudcopy state=finished reason=",
+		"INFO cloud copy: This bridge is copying what the plan says", // of the next plan
+		"WARN cloud copy: The copy has stopped before its end. ",
 	}
 	if !slices.EqualFunc(lines, want, func(line, want string) bool { return strings.Contains(line, want) }) {
 		t.Errorf("the log has\n%s\nwant\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))

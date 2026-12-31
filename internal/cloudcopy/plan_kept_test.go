@@ -266,3 +266,29 @@ func TestThePlansDatabaseIsItsOwners(t *testing.T) {
 		t.Errorf("after a stop %q are left", left)
 	}
 }
+
+// TestAPlanThatCannotBeWritten stops for that, whichever part of it the database does not take,
+// and the next one is made once it does.
+func TestAPlanThatCannotBeWritten(t *testing.T) {
+	h := newCloud(t).home()
+	h.Songs("Music/1.flac")
+	h.Plan("Music")
+	h.Ready()
+	for _, refuse := range []string{
+		`CREATE TRIGGER no BEFORE INSERT ON plans BEGIN SELECT RAISE(ABORT, 'no'); END`,
+		`CREATE TRIGGER no BEFORE INSERT ON files BEGIN SELECT RAISE(ABORT, 'no'); END`,
+		`CREATE TRIGGER no BEFORE UPDATE ON files BEGIN SELECT RAISE(ABORT, 'no'); END`,
+		`CREATE TRIGGER no BEFORE UPDATE ON plans BEGIN SELECT RAISE(ABORT, 'no'); END`,
+	} {
+		if err := rewrites(h, refuse); err != nil {
+			t.Fatal(err)
+		}
+		h.Plan("Music")
+		h.Stopped("own-files", "")
+		if err := rewrites(h, `DROP TRIGGER no`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.Plan("Music")
+	h.Ready()
+}
