@@ -175,8 +175,15 @@ Then this part was broken as well, one place at a time, on copies of the finishe
 | a time that was refused as ahead is forgotten | `TestADocumentOfTheFutureNeverCounts`, `TestTheProofsStateIsSaidOnce` |
 | a start without the setting looks after no claim | `TestAClaimCountsAtEveryStart` and 4 more |
 | only the first folder is gone through | `TestAClaimCountsAtEveryStart`, `TestASessionBegunWithTheSettingCallsNothingStoredByASync` |
+| a claim on the path raises no doubt | `TestAFileAMountShowsLateIsNotCalledStored` |
+| a folder of which not all could be read raises none | `TestWhatCannotBeReadAtAStartLeavesADoubt` and 1 more |
+| what else waits in the folder raises none | `TestAFileInOtherLettersIsNotCalledStored` |
 | the place in the backlog is let go of whatever came of the receipt | `TestAFileWithoutItsReceiptKeepsItsPlaceInTheBacklog` and 4 more |
 | a library that goes away behind the rename is not noticed | `TestALibraryThatGoesBehindTheRenameKeepsTheClaim` |
+| a commit goes on behind a file without its receipt | `TestACommitGoesNoFurtherThanAFileWithoutItsReceipt` |
+| the limit holds back the commit that has a receipt to write | `TestAFileWithoutItsReceiptKeepsItsPlaceInTheBacklog` and 1 more |
+| a pass writes no receipt of a session that has not ended | `TestWhatHoldsAPlaceInTheBacklogLetsGoOfIt` |
+| a claimed file that may not be read just then is `exists` | `TestALibraryThatGoesBehindTheRenameKeepsTheClaim` |
 | members that stand twice are taken, and those in other letters | `TestADocumentThatCanBeReadTwoWaysIsNone`, each time |
 | the console does not ask for the file's own path | `TestTheConsoleAsksForTheProofTheFileNames` |
 | the console does not ask again as it saves | `TestAProofNamedWhileAnAddWaitsRefusesTheAdd` |
@@ -184,6 +191,15 @@ Then this part was broken as well, one place at a time, on copies of the finishe
 | one sign is let through as a session begins | `TestNamesTheStorageCanNeverConfirm` |
 | one sign is let through before a file is placed | `TestANameTheStorageCanNeverConfirmIsNotPlaced` |
 | a session tries the rename of a disk in place of a claim | `TestStorageThatKeepsNoClaimIsRefusedAtOnce` |
+
+The first fourteen breaks of the table further up were made again on this code, and each was noticed.
+
+Two tests were mended on the way. The cases of `TestOnlyAProofThatFitsMakesAFileStored` come in no fixed order, and
+since the first of these changes every case behind its document of the future was refused for that alone. A break of
+what another case is there for was noticed in 11 or 12 of 20 runs. That document comes last now, and each of the same
+three breaks was noticed in all 20. And when the doubt that keeps a sync from speaking for a file was taken apart
+piece by piece, no test missed the claim on the file's path. It is needed where a mount shows a file only after the
+start's look, once its cache has brought it to the storage. `TestAFileAMountShowsLateIsNotCalledStored` asks for it.
 
 What stays: with `upload.receiverProofFile` and `upload.stagingDir` both taken out, or the second one changed, the
 claims are out of sight, so the README says to leave the folder as it is. And a build of `main` from between part 2 and
