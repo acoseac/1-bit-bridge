@@ -9,9 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/acoseac/1-bit-bridge/internal/logging/loggingtest"
-
 	"github.com/acoseac/1-bit-bridge/internal/atomicwrite"
+	"github.com/acoseac/1-bit-bridge/internal/logging/loggingtest"
 )
 
 // TestTheWholeWay goes from the button to a good token and back, over every
