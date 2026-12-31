@@ -416,6 +416,26 @@ func (b *mountedBridge) wantBacklog(t *testing.T, when string, want int64) {
 	}
 }
 
+// TestTwoNamesThatDifferByCaseBothArrive: Cover.jpg and cover.jpg lie side by side where
+// the library's storage tells them apart, and one session brings both. The claim of the
+// one is no claim of the other, though they share the lock of a destination.
+func TestTwoNamesThatDifferByCaseBothArrive(t *testing.T) {
+	b := newMountedBridge(t)
+	f, g := upFile{"Album/Cover.jpg", pattern(1, 300)}, upFile{"Album/cover.jpg", pattern(2, 400)}
+	want := waitingLines(f, g)
+	s := b.send(t, sender, f, g)
+	got := b.commit(t, s.ID)
+	if _, err := os.Lstat(b.at("album/COVER.jpg")); err == nil { // one name, on a disk that folds case
+		want[1] = "exists " + g.path + ": a file is there already"
+	}
+	wantLines(t, "the commit", got, want)
+
+	// So too where a stop has left the one claimed and nothing at its path.
+	h, i := upFile{"Album/Back.jpg", pattern(3, 300)}, upFile{"Album/back.jpg", pattern(4, 400)}
+	b.stop(t, b.send(t, sender, h).ID, "claim written", 1)
+	b.land(t, i)
+}
+
 // create is what beginning a session for a file of ten bytes answers.
 func (b *mountedBridge) create() error {
 	_, err := b.Receiver(sender).Create([]FileDecl{{Path: "new.flac", Size: 10}})

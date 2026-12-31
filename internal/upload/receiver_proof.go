@@ -81,22 +81,27 @@ type proving struct {
 
 	waits   sync.Mutex        // held over a question about the backlog and what follows from it
 	placing map[string]int64  // the bytes of each file on its way to its place, by its session's and its own id
-	claims  map[string]string // whose claim a path has, by those ids and by the key of the destination's lock
+	claims  map[string]string // who has claimed a place in the library, by those ids, and by its path
 
 	unasked atomic.Bool // it was said that receipts wait here for a document nobody reads
 
-	pass     sync.Mutex           // held while the document is read and the list written, over all that follows
-	of       string               // the library folder the rest is about
-	since    time.Time            // a document from before can speak of another library
-	said     string               // why the document does not count, as it was logged last
-	failed   string               // why the list could not be written, likewise
-	wrote    []byte               // the list as it was written last
-	gone     map[string]time.Time // since when a receipt that waits has no file, by its path
-	from, to listPlace            // the list names what comes after from, up to to
-	more     bool                 // and more waits after that
-	begun    time.Time            // when it was first written from there
-	last     time.Time            // when the last document was listed that counted
-	idle     int                  // how many of them in a row, since begun, stored no file of the list
+	pass   sync.Mutex              // held while the document is read and the list written, over all that follows
+	of     string                  // the library folder the rest is about
+	since  time.Time               // a document from before can speak of another library
+	said   string                  // why the document does not count, as it was logged last
+	failed string                  // why the list could not be written, likewise
+	wrote  []byte                  // the list as it was written last
+	part   listPart                // what that list names of all that waits
+	begun  time.Time               // when it was first written from there
+	last   time.Time               // when the last document was listed that counted
+	idle   int                     // how many of them in a row, since begun, stored no file of the list
+	gone   map[listPlace]time.Time // since when a receipt that waits has no file, by its place
+}
+
+// listPart is what a list names of the row of what waits: what comes after from, up to to.
+type listPart struct {
+	from, to listPlace
+	more     bool // and more waits after that
 }
 
 // listPlace is a place in the row of what waits, the longest first. The zero one is
@@ -246,11 +251,13 @@ func (m *Manager) sayInside(root string) {
 	}
 }
 
-// claimed has a path known as claimed by who, a session's and a file's id.
+// claimed has a path known as claimed by who, a session's and a file's id. It goes by
+// the path as it is written: two names that differ by case alone are two files where
+// the storage tells them apart, and where it does not, the second finds the first there.
 func (p *proving) claimed(dest, who string) {
 	p.waits.Lock()
 	defer p.waits.Unlock()
-	p.claims[destLockKey(dest)] = who
+	p.claims[dest] = who
 }
 
 // unclaimed forgets the claim of who, or those of a whole session where who is its id
@@ -267,7 +274,7 @@ func (p *proving) unclaimed(who string) {
 func (p *proving) claimant(dest string) string {
 	p.waits.Lock()
 	defer p.waits.Unlock()
-	return p.claims[destLockKey(dest)]
+	return p.claims[dest]
 }
 
 // backlog is how many bytes wait for the storage's word: those of the receipts that do,
@@ -488,8 +495,8 @@ func (m *Manager) turnTo(root string) {
 	if p.of != "" {
 		p.since = m.now()
 	}
-	p.of, p.wrote, p.gone = root, nil, map[string]time.Time{}
-	p.from, p.to, p.more, p.idle = listPlace{}, listPlace{}, false, 0
+	p.of, p.wrote, p.gone = root, nil, map[listPlace]time.Time{}
+	p.part, p.idle = listPart{}, 0
 }
 
 // shows is whether a file the document names is the one of a receipt: as large, and come
@@ -515,6 +522,9 @@ func (m *Manager) settleProved(ctx context.Context, root string, proof proofDocu
 	}
 	var shown []manifest.UploadReceipt
 	for _, f := range proof.files {
+		if err := ctx.Err(); err != nil {
+			return err // the bridge stops, and on a mount each look takes its time
+		}
 		if rec, ok := receipts[f.path]; ok && m.waits(rec) && f.shows(rec, proof.listed) && stillFits(rec) {
 			shown = append(shown, rec)
 		}
@@ -529,7 +539,7 @@ func (m *Manager) settleProved(ctx context.Context, root string, proof proofDocu
 			return fmt.Errorf("%w: %w", errIndex, err)
 		} else if done {
 			stored++
-			listed = listed || p.from.before(placeOf(rec)) && !p.to.before(placeOf(rec))
+			listed = listed || p.part.from.before(placeOf(rec)) && !p.part.to.before(placeOf(rec))
 		}
 	}
 	if stored > 0 {
@@ -560,12 +570,13 @@ func (m *Manager) sayList(ctx context.Context, err error) {
 }
 
 // writeWaiting writes the list of what waits for the storage's word, the longest first,
-// where it is another than the last one written.
+// where it is another than the last one written, or that one is gone.
 //
 // No file may keep others from being asked about. So where more waits than the list
 // names, and two documents in a row that were listed since it was first written stored
 // none of its files, the next list begins after it, and after the last of them all at
-// the front again.
+// the front again. A list that was not written, since the database did not answer or
+// the write failed, moves nothing on.
 func (m *Manager) writeWaiting(ctx context.Context, root string) error {
 	p := &m.proof
 	if m.dataDir.Dir == "" {
@@ -575,20 +586,17 @@ func (m *Manager) writeWaiting(ctx context.Context, root string) error {
 	if err != nil {
 		return fmt.Errorf("%w: %w", errIndex, err)
 	}
-	anew := !p.more && p.from == listPlace{} // the last list named all there was
+	from, anew := p.part.from, !p.part.more && p.part.from == listPlace{} // the last list named all there was
 	if !anew && p.idle >= 2 {
-		p.from, anew = p.to, true
+		from, anew = p.part.to, true
 	}
-	files, err := m.waitingFrom(ctx, root)
-	if err == nil && len(files) == 0 && p.from != (listPlace{}) {
-		p.from, anew = listPlace{}, true
-		files, err = m.waitingFrom(ctx, root)
+	files, part, err := m.waitingFrom(ctx, root, from)
+	if err == nil && len(files) == 0 && from != (listPlace{}) {
+		anew = true
+		files, part, err = m.waitingFrom(ctx, root, listPlace{})
 	}
 	if err != nil {
 		return err
-	}
-	if anew {
-		p.begun, p.idle = m.now(), 0
 	}
 	list := struct {
 		SchemaVersion    int               `json:"schemaVersion"`
@@ -599,62 +607,73 @@ func (m *Manager) writeWaiting(ctx context.Context, root string) error {
 		list.OldestReceivedAt = time.Unix(0, oldest).UTC().Format("2006-01-02T15:04:05.000000000Z07:00")
 	}
 	b, err := json.Marshal(list)
-	if err != nil || bytes.Equal(b, p.wrote) {
+	if err != nil {
 		return err
 	}
-	if err := atomicwrite.WriteBytesInExisting(filepath.Join(m.dataDir.Dir, unprovenName), b, ".unproven-"); err != nil {
-		return err
+	name := filepath.Join(m.dataDir.Dir, unprovenName)
+	if _, err := os.Lstat(name); err != nil || !bytes.Equal(b, p.wrote) {
+		if err := atomicwrite.WriteBytesInExisting(name, b, ".unproven-"); err != nil {
+			return err
+		}
 	}
-	p.wrote = b
+	p.wrote, p.part = b, part
+	if anew {
+		p.begun, p.idle = m.now(), 0
+	}
 	return nil
 }
 
-// waitingFrom is the list's entries from its place on, up to its bounds. A receipt whose
+// waitingFrom is a list's entries after the place from, up to its bounds. A receipt whose
 // file is gone, or is another now, is left out, and dropped a day after that was first
 // seen. A look that fails counts for nothing, and with the library away no look counts.
-func (m *Manager) waitingFrom(ctx context.Context, root string) ([]json.RawMessage, error) {
+func (m *Manager) waitingFrom(ctx context.Context, root string, from listPlace) ([]json.RawMessage, listPart, error) {
 	looks := m.stands(root) == nil
-	files, gone, err := m.walkWaiting(ctx, root, looks)
+	files, part, gone, err := m.walkWaiting(ctx, root, from, looks)
 	if err == nil && looks && m.stands(root) != nil {
-		files, gone, err = m.walkWaiting(ctx, root, false)
+		files, part, gone, err = m.walkWaiting(ctx, root, from, false)
 	}
 	if err != nil {
-		return nil, err
+		return nil, part, err
 	}
 	dropped := 0
 	for _, rec := range gone {
-		if since, ok := m.proof.gone[rec.Path]; !ok {
-			m.proof.gone[rec.Path] = m.now()
-		} else if m.now().Sub(since) >= goneFor && m.dropGone(ctx, rec) {
-			delete(m.proof.gone, rec.Path)
+		// Not by its path alone, which another file can have had before.
+		at := placeOf(rec)
+		if since, ok := m.proof.gone[at]; !ok {
+			m.proof.gone[at] = m.now()
+		} else if ctx.Err() == nil && m.now().Sub(since) >= goneFor && m.dropGone(ctx, rec) {
+			delete(m.proof.gone, at)
 			dropped++
 		}
 	}
 	if dropped > 0 {
 		logger.Info("received files that were gone for a day before the storage confirmed them are waited for no longer", "files", dropped)
 	}
-	return files, nil
+	return files, part, nil
 }
 
-// walkWaiting goes through the receipts that wait, from the list's place on, until the
+// walkWaiting goes through the receipts that wait, those after the place from, until the
 // list is full, and with looks set looks at the file of each.
-func (m *Manager) walkWaiting(ctx context.Context, root string, looks bool) (files []json.RawMessage, gone []manifest.UploadReceipt, err error) {
+func (m *Manager) walkWaiting(ctx context.Context, root string, from listPlace, looks bool) (files []json.RawMessage, part listPart, gone []manifest.UploadReceipt, err error) {
 	p := &m.proof
-	files, p.to, p.more = []json.RawMessage{}, p.from, false
+	files, part = []json.RawMessage{}, listPart{from: from, to: from}
 	size := len(`{"schemaVersion":1,"oldestReceivedAt":"2006-01-02T15:04:05.000000000Z","files":[]}`)
-	for at := p.from; ; {
+	for at := from; ; {
 		page, err := m.proof.waiting.UnprovenUploadReceipts(ctx, root, at.receivedAt, at.path, receiptsPage)
 		if err != nil {
-			return nil, nil, fmt.Errorf("%w: %w", errIndex, err)
+			return nil, part, nil, fmt.Errorf("%w: %w", errIndex, err)
 		}
 		for _, rec := range page {
+			if err := ctx.Err(); err != nil {
+				return nil, part, nil, err // as in settleProved
+			}
 			at = placeOf(rec)
 			if looks {
 				if there, err := isThere(rec); err == nil && !there {
 					gone = append(gone, rec)
 					continue
 				} else if there {
-					delete(p.gone, rec.Path)
+					delete(p.gone, at)
 				}
 			}
 			entry, err := json.Marshal(struct {
@@ -662,16 +681,16 @@ func (m *Manager) walkWaiting(ctx context.Context, root string, looks bool) (fil
 				Size int64  `json:"size"`
 			}{rec.Path, rec.Size})
 			if err != nil {
-				return nil, nil, err
+				return nil, part, nil, err
 			}
 			if size += len(entry) + 1; len(files) == p.most || size > mostListBytes {
-				p.more = true
-				return files, gone, nil
+				part.more = true
+				return files, part, gone, nil
 			}
-			files, p.to = append(files, entry), at
+			files, part.to = append(files, entry), at
 		}
 		if len(page) < receiptsPage {
-			return files, gone, nil
+			return files, part, gone, nil
 		}
 	}
 }

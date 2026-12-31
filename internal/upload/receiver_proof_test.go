@@ -1,6 +1,7 @@
 package upload
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -489,8 +490,8 @@ func TestAReceiptThatWaitedForASyncWaitsForTheProof(t *testing.T) {
 }
 
 // TestWhatWaitsIsWrittenDown: unproven.json has its form, its order and its mode,
-// from the commit on. It is written again only as it changes, and a write that
-// failed is made up for at the next pass.
+// from the commit on. It is written again only as it changes or is gone, and a write
+// that failed is made up for at the next pass.
 func TestWhatWaitsIsWrittenDown(t *testing.T) {
 	b := newMountedBridge(t)
 	name := filepath.Join(b.data, "unproven.json")
@@ -516,6 +517,9 @@ func TestWhatWaitsIsWrittenDown(t *testing.T) {
 	must(t, os.WriteFile(name, []byte("planted"), 0o600))
 	b.provePass(t.Context())
 	want("after a pass that changed nothing", "planted")
+	must(t, os.Remove(name))
+	b.provePass(t.Context())
+	want("after a pass that found no list", both)
 
 	must(t, os.Remove(b.at(early.path)))
 	log := loggingtest.Record(t)
@@ -610,6 +614,47 @@ func TestNoFileKeepsOthersFromBeingAskedAbout(t *testing.T) {
 	b.wantAsked(t, "once all are stored")
 }
 
+// unread is a keeper that cannot say what waits.
+type unread struct{ *keeper }
+
+func (unread) UnprovenUploadReceipts(context.Context, string, int64, string, int) ([]manifest.UploadReceipt, error) {
+	return nil, errors.New("database is locked")
+}
+
+// TestAListThatWasNotWrittenMovesNothingOn: the storage's owner answers for the list
+// they can read. So a pass that could not make a new one, or not write it, leaves the
+// list's place as it is, and the count of the proofs that stored nothing of it.
+func TestAListThatWasNotWrittenMovesNothingOn(t *testing.T) {
+	for _, why := range []string{"the database did not answer", "the write failed"} {
+		t.Run(why, func(t *testing.T) {
+			b := newMountedBridge(t)
+			b.proof.most = 2
+			f := []upFile{{"1.flac", pattern(1, 100)}, {"2.flac", pattern(2, 100)}, {"3.flac", pattern(3, 100)}}
+			b.land(t, f...)
+			nothing := func() {
+				t.Helper()
+				b.later(time.Minute)
+				b.put(t, proofOf(t, b.now()))
+			}
+			nothing()
+			if why == "the write failed" {
+				must(t, os.Rename(b.data, b.data+".away"))
+				for range 3 {
+					nothing()
+				}
+				must(t, os.Rename(b.data+".away", b.data))
+				b.provePass(t.Context())
+			} else {
+				b.proof.waiting = unread{b.keeps}
+				b.provePass(t.Context())
+				b.proof.waiting = b.keeps
+				nothing()
+			}
+			b.wantAsked(t, "after two proofs that stored nothing", f[2])
+		})
+	}
+}
+
 func (b *mountedBridge) oldest(t *testing.T, f upFile) time.Time {
 	t.Helper()
 	rec, _ := b.receiptOf(t, f.path)
@@ -645,6 +690,105 @@ func TestAReceiptWhoseFileIsGoneIsDroppedAfterADay(t *testing.T) {
 	has("a day later", false)
 	if _, ok := b.receiptOf(t, g.path); !ok {
 		t.Error("the receipt of the file that is there is gone too")
+	}
+}
+
+// TestAFileMissedOnceLeavesTheNextOneItsDay: one pass misses a file that is back, and
+// stored, at the next. What comes to its path later waits a day of its own once its file
+// is gone, also where no list has named it by then.
+func TestAFileMissedOnceLeavesTheNextOneItsDay(t *testing.T) {
+	b := newMountedBridge(t)
+	b.proof.most = 1
+	first, second := upFile{"Album/01.flac", pattern(1, 3000)}, upFile{"Album/01.flac", pattern(2, 3000)}
+	b.land(t, first)
+	must(t, os.Rename(b.at(first.path), b.at("away.flac")))
+	b.provePass(t.Context())
+	b.wantAsked(t, "with the first file away")
+	must(t, os.Rename(b.at("away.flac"), b.at(first.path)))
+	b.confirm(t, first)
+	wantLines(t, "a check once it was back", b.check(t, first), []string{stored(first)})
+	must(t, os.Remove(b.at(first.path)))
+
+	b.later(48 * time.Hour)
+	older := []upFile{{"Older/01.flac", pattern(3, 10)}, {"Older/02.flac", pattern(4, 10)}}
+	b.land(t, older...)
+	b.land(t, second)
+	b.wantAsked(t, "with two that have waited longer", older[0])
+	must(t, os.Remove(b.at(second.path)))
+	b.confirm(t, older...)
+	wantLines(t, "a check as the second file is found gone", b.check(t, second), []string{"conflict " + second.path + goneWaits})
+	b.later(24 * time.Hour)
+	b.provePass(t.Context())
+	wantLines(t, "a check a day later", b.check(t, second), []string{"absent " + second.path})
+}
+
+// stopping has the bridge stop once its database has answered for the files of one kind.
+type stopping struct {
+	*keeper
+	at   string
+	stop func()
+}
+
+func (s stopping) answered(of string) {
+	if of == s.at {
+		s.stop()
+	}
+}
+
+func (s stopping) UploadReceipts(ctx context.Context, root string, paths []string) (map[string]manifest.UploadReceipt, error) {
+	defer s.answered("the document's files")
+	return s.keeper.UploadReceipts(ctx, root, paths)
+}
+
+func (s stopping) UnprovenUploadReceipts(ctx context.Context, root string, receivedAt int64, path string, limit int) ([]manifest.UploadReceipt, error) {
+	defer s.answered("the files that wait")
+	return s.keeper.UnprovenUploadReceipts(ctx, root, receivedAt, path, limit)
+}
+
+func (s stopping) DropUploadReceipt(ctx context.Context, r manifest.UploadReceipt) (bool, error) {
+	defer s.answered("the files that are gone")
+	return s.keeper.DropUploadReceipt(ctx, r)
+}
+
+// TestAPassEndsAsTheBridgeStops: thousands of files can wait, and each look at one takes
+// its time on a mount. So a pass that is under way as the bridge stops goes through no
+// more of them: it asks the library nothing further, and leaves the list as it is.
+func TestAPassEndsAsTheBridgeStops(t *testing.T) {
+	for _, at := range []string{"the document's files", "the files that wait", "the files that are gone"} {
+		t.Run(at, func(t *testing.T) {
+			b := newMountedBridge(t)
+			f, g := upFile{"Album/01.flac", pattern(1, 3000)}, upFile{"Album/02.flac", pattern(2, 3000)}
+			b.land(t, f, g)
+			must(t, os.Remove(b.at(f.path))) // which a whole pass would leave out of the list
+			if at == "the files that are gone" {
+				must(t, os.Remove(b.at(g.path)))
+				b.provePass(t.Context())
+				b.later(24 * time.Hour)
+			}
+			must(t, os.WriteFile(b.doc, proofOf(t, b.now(), shown{g.path, 3000, b.now()}), 0o600))
+			listed, _ := b.asked(t)
+
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+			index := stopping{b.keeps, at, stop}
+			b.receipts, b.proof.waiting = index, index
+			guard, after := b.rootGuard, 0
+			b.rootGuard = func(paths []string) error {
+				if ctx.Err() != nil {
+					after++
+				}
+				return guard(paths)
+			}
+			b.provePass(ctx)
+			if ctx.Err() == nil {
+				t.Fatal("the pass came to its end before the bridge stopped")
+			}
+			if after != 0 {
+				t.Errorf("the library was asked for %d times after that, want none", after)
+			}
+			still, _ := b.asked(t)
+			wantLines(t, "what is asked about once the bridge has stopped", still, listed)
+		})
 	}
 }
 
