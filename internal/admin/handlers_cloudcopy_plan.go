@@ -179,10 +179,7 @@ func (s *Server) copyChoice(w http.ResponseWriter, r *http.Request, kind string,
 			a, found := cat.AlbumByID(id)
 			c.Names = append(c.Names, cloudcopy.SongName(a.AlbumArtist, a.Title, a.FolderPath))
 			c.Songs = append(c.Songs, a.TrackPaths...)
-			if a.Routed { // a folder here of the same path holds none of its songs
-				return found, nil
-			}
-			for _, p := range a.TrackPaths {
+			for _, p := range a.LocalPaths { // a folder here with the path of another device's song holds none of it
 				folder := libraryFolderOf(p)
 				if in[folder] == id {
 					whole[folder] = true
@@ -246,7 +243,7 @@ func (s *Server) copyChoice(w http.ResponseWriter, r *http.Request, kind string,
 
 // foldersByAlbum is the one album that every song in a library folder belongs
 // to, "" where two share the folder: in of the songs that lie in it, and below
-// of those in the folders inside it too.
+// of those in the folders inside it too. Songs of other devices lie in none.
 func foldersByAlbum(albums []librarycat.Album) (in, below map[string]string) {
 	in, below = map[string]string{}, map[string]string{}
 	claim := func(of map[string]string, folder, album string) {
@@ -257,7 +254,7 @@ func foldersByAlbum(albums []librarycat.Album) (in, below map[string]string) {
 		}
 	}
 	for _, a := range albums {
-		for _, p := range a.TrackPaths {
+		for _, p := range a.LocalPaths {
 			folder := libraryFolderOf(p)
 			claim(in, folder, a.ID)
 			for claim(below, folder, a.ID); folder != ""; claim(below, folder, a.ID) {

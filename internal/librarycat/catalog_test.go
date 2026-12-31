@@ -625,6 +625,28 @@ func TestRoutedFlags(t *testing.T) {
 	}
 }
 
+// TestLocalPathsAreTheSongsOnThisBridgesDisks, in the album's own order, whatever
+// else it draws from. A path of another device's song can be a folder's here too,
+// so nobody may take one for a file.
+func TestLocalPathsAreTheSongsOnThisBridgesDisks(t *testing.T) {
+	row := func(path string, track int, udn string) Row {
+		return Row{Path: path, Track: track, TrackTagged: true, Album: "X", AlbumArtist: "A", RoutedUDN: udn}
+	}
+	for _, tc := range []struct {
+		name string
+		rows []Row
+		want []string
+	}{
+		{"all here", []Row{row("A/X/2.flac", 2, ""), row("A/X/1.flac", 1, "")}, []string{"A/X/1.flac", "A/X/2.flac"}},
+		{"none here", []Row{row("A/X/1.flac", 1, "uuid:1"), row("B/X/2.flac", 2, "uuid:2")}, nil},
+		{"some here", []Row{row("A/X/3.flac", 3, ""), row("A/X/2.flac", 2, "uuid:1"), row("B/X/1.flac", 1, "")}, []string{"B/X/1.flac", "A/X/3.flac"}},
+	} {
+		if got := build(tc.rows...).Albums[0]; !slices.Equal(got.LocalPaths, tc.want) || len(got.TrackPaths) != len(tc.rows) {
+			t.Errorf("%s: LocalPaths = %v of %v, want %v", tc.name, got.LocalPaths, got.TrackPaths, tc.want)
+		}
+	}
+}
+
 // TestAddedAtIsMinIndexedAt — MIN, not MAX. indexed_at is bumped by
 // nine writers, so MAX means one enrichment retry makes the whole
 // library read as "just added"; MIN degrades gracefully because a
