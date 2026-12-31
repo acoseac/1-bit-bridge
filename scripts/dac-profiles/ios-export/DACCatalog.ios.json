@@ -2148,7 +2148,7 @@
           }
         ],
         "statement": {
-          "case": "dsdWithoutDoPStatement",
+          "case": "dop",
           "upTo": "dsd256",
           "source": {
             "kind": "maker",

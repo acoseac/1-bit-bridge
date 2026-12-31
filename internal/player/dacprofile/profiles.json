@@ -131,7 +131,8 @@
     "iBasso DC07 Pro",
     "SNOWSKY TINY B",
     "FIIO K13",
-    "FIIO K11 R2R"
+    "FIIO K11 R2R",
+    "FIIO K17 R2R"
   ],
   "profiles": [
     {
@@ -3228,11 +3229,8 @@
           5644800,
           11289600
         ],
-        "statedMaxBitRate": 0,
-        "statedWithoutDoP": {
-          "kind": "dsd",
-          "maxBitRate": 11289600
-        },
+        "statedMaxBitRate": 11289600,
+        "statedWithoutDoP": null,
         "refusedBitRates": [
           22579200
         ],
@@ -3275,8 +3273,8 @@
         }
       },
       "provenance": [
-        "dop: heard DSD64, DSD128, DSD256: submission 2026-12-31 (a clean tone at each rate, the exact carrier and the lock proxy on all three attempts at each, no underrun, iOS volume 0.5); refused DSD512: submission 2026-12-31 (no DSD512 attempt: the PCM sweep requested 1411.2 kHz and negotiated 768 kHz); stated DSD to DSD256: maker 2026-12-31 (FiiO's K13 R2R parameters page, read that day: \"USB decoding: 384kHz/32bit; DSD256\", a figure that names no transport)",
-        "ios: wizard submission 2026-12-31 (app 2.3 (18), iOS 27.3.1): the name iOS reported for its port, FIIO K13 R2R with one trailing space, 13 ASCII bytes (Headphones, direct USB-C and mains-powered, the UID's manufacturer field FiiO's company), verbatim as its port name, and FIIO K13 R2R as its legacy pattern and token, as the FiiO KA17's and BTR17's are their own: the maker's name and the model's, and no board's or chip's string (its USB chip an XMOS XU316 by FiiO's page). The port name with the headphones classification off is unknown. The plain K13 and the K11 R2R are guarded, their iOS names not seen. DSD256 was the highest rate heard, its legacy ceiling. PCM negotiated exactly at every rate from 44.1 to 768 kHz, with 1411.2 kHz renegotiated to 768 kHz, so 768 kHz: twice the 384 kHz of FiiO's page for USB, the 705.6 kHz carrier borne out by DSD256 heard over it and 768 kHz itself negotiated and not listened to. 32 bits by that page (\"384kHz/32bit\"), the submitter's 24 being the figure FiiO gives its resistor ladder. Volume unknown: a volume control of its own, no answer on whether the iOS slider changes its level, and DoP held at all three rates with the tone heard at iOS volume 0.5, below maximum, so iOS did not scale the samples there. FiiO's operation page gives its DSD menu two settings, D2P, the default, converting DSD to PCM inside, and 1BIT: the run used one, unknown which. Its product page gives it a parametric equaliser to 192 kHz: DoP with it on is unmeasured. Every time null: the DSD settle clean at every rung from 150 to 700 ms on DSD256, PCM after DoP and a PCM rate change each clean at 150 ms, a cold DSD64 start clean at +0 ms on one try, no click across the format changes, and the 40 ms buffer request granted at 44.1 kHz and 1.3 ms at 768 kHz"
+        "dop: heard DSD64, DSD128, DSD256: submission 2026-12-31 (a clean tone at each rate, the exact carrier and the lock proxy on all three attempts at each, no underrun, iOS volume 0.5); refused DSD512: submission 2026-12-31 (no DSD512 attempt: the PCM sweep requested 1411.2 kHz and negotiated 768 kHz); stated DoP to DSD256: maker 2026-12-31 (FiiO's page on using the K13 R2R as a computer's USB DAC, read that day: connected to a Mac it plays DSD to DSD256, which the page puts down to DoP; its parameters page, read that day, gives \"USB decoding: 384kHz/32bit; DSD256\" and names no transport)",
+        "ios: wizard submission 2026-12-31 (app 2.3 (18), iOS 27.3.1): the name iOS reported for its port, FIIO K13 R2R with one trailing space, 13 ASCII bytes (Headphones, direct USB-C and mains-powered, the UID's manufacturer field FiiO's company), verbatim as its port name, and FIIO K13 R2R as its legacy pattern and token, as the FiiO KA17's and BTR17's are their own: the maker's name and the model's, and no board's or chip's string (its USB chip an XMOS XU316 by FiiO's page). The port name with the headphones classification off is unknown. The plain K13, the K11 R2R and the K17 R2R are guarded, their iOS names not seen. DSD256 was the highest rate heard, its legacy ceiling. PCM negotiated exactly at every rate from 44.1 to 768 kHz, with 1411.2 kHz renegotiated to 768 kHz, so 768 kHz: twice the 384 kHz of FiiO's page for USB, the 705.6 kHz carrier borne out by DSD256 heard over it and 768 kHz itself negotiated and not listened to. 32 bits by its parameters page (\"384kHz/32bit\"), the submitter's 24 being the figure FiiO gives its resistor ladder. Volume unknown, the iOS procedure's split: a volume control of its own, no answer in the run on whether the iOS slider changes its level, and FiiO's page on using it with a phone, read that day, saying the slider does nothing and the level is set on the DAC, which reads as dacOwnsGain, while DoP held at all three rates with the tone heard at iOS volume 0.5, below maximum, so iOS did not scale the samples there, which dacOwnsGain says it does. FiiO's operation page gives its DSD menu two settings, D2P, the default, converting DSD to PCM inside, and 1BIT: the run used one, unknown which. Its product page gives it a parametric equaliser to 192 kHz: DoP with it on is unmeasured. Every time null: the DSD settle clean at every rung from 150 to 700 ms on DSD256, PCM after DoP and a PCM rate change each clean at 150 ms, a cold DSD64 start clean at +0 ms on one try, no click across the format changes, and the 40 ms buffer request granted at 44.1 kHz and 1.3 ms at 768 kHz"
       ]
     }
   ]
