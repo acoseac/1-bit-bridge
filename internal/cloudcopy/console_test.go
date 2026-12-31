@@ -239,7 +239,7 @@ func TestTheConsoleForgetsASignOutNobodyConfirms(t *testing.T) {
 	c.says("sign-out", `{"forget": false}`, http.StatusAccepted, cloudcopy.StateEnding)
 	r.Waits(5 * time.Second)
 	got := c.says("status", "", http.StatusOK, cloudcopy.StateEnding)
-	if got["reason"] != "unreachable" || !strings.Contains(got["message"].(string), "still exists in your account") ||
+	if got["reason"] != "unreachable" || !strings.Contains(got["message"].(string), "may still exist in your account") ||
 		!strings.Contains(got["next"].(string), "tries again by itself") {
 		t.Errorf("a sign-out the service has not confirmed: %v", got)
 	}
@@ -250,7 +250,7 @@ func TestTheConsoleForgetsASignOutNobodyConfirms(t *testing.T) {
 		t.Errorf("a sign-out that was forgotten: %v", got)
 	}
 	r.Rests()
-	if f := r.File(); f["step"] != "forgotten" || f["grantId"] != nil || f["deviceSecret"] != nil {
+	if f := r.File(); f["forgotten"] != true || f["grantId"] != nil || f["deviceSecret"] != nil {
 		t.Errorf("the file does not say so, or holds more: %v", f)
 	}
 	c.saidNothingOf(log, cloudcopy.RecordedSecret, cloudcopy.RecordedToken, cloudcopy.RecordedGrant)

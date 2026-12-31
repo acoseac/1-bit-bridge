@@ -68,7 +68,7 @@ type Job struct {
 
 	mu      sync.Mutex
 	rec     record
-	saved   bool   // rec is on the disk, synced; for no sign-in, the file is gone or says so
+	saved   bool   // rec is on the disk, synced; for no sign-in, the file is gone or says forgotten
 	disk    string // why rec's last write failed, "" where none did
 	trouble string // the reason of the last request's failure, "" after none
 	cause   string // and what kind of failure it was, for the log
@@ -100,9 +100,9 @@ func start(ctx context.Context, dir string, ended func(), c *client, by clock) *
 		ended()
 		return j.off(reason, fsutil.ErrorWithoutPath(err))
 	}
-	// What waits for the service is written once more before it is acted on: a
-	// file that is there may be one whose sync failed.
-	j.rec, j.saved = rec, rec.step == stepNone || rec.step == stepActive
+	// What waits for the service, or was forgotten, is written once more before
+	// it is acted on: a file that is there may be one whose sync failed.
+	j.rec, j.saved = rec, rec.step == stepNone && !rec.forgotten || rec.step == stepActive
 	go j.run(ctx, ended)
 	return j
 }
@@ -146,7 +146,7 @@ func (j *Job) SignIn(name string) (Status, error) {
 	case j.rec.step != stepNone || !j.saved:
 		return j.status(), ErrTaken
 	}
-	j.pressed(record{step: stepAsking, name: name}, true)
+	j.pressed(record{step: stepAsking, name: name, forgotten: j.rec.forgotten}, true)
 	return j.status(), nil
 }
 
@@ -181,13 +181,13 @@ func (j *Job) signOut(forget bool) (<-chan struct{}, error) {
 	case step == stepNone:
 		return nil, nil
 	case step == stepEnding && forget:
-		j.pressed(record{reason: reasonForgotten}, false)
+		j.pressed(record{reason: reasonForgotten, forgotten: true}, false)
 	case forget:
 		return nil, ErrNotEnding
 	case step == stepEnding:
 		return nil, nil
 	case step == stepAsking: // no code was shown, and nothing of it is on the disk
-		j.pressed(record{}, true)
+		j.pressed(j.rec.none(""), true)
 		return nil, nil
 	default:
 		j.pressed(j.rec.ending(reasonSignedOut), false)
@@ -348,14 +348,14 @@ func (j *Job) ask(ctx context.Context, press uint64, rec record) time.Duration {
 	switch {
 	case a.status == http.StatusCreated && g.whole():
 		return j.become(press, record{step: stepWaiting, grantID: g.GrantID, secret: g.DeviceSecret,
-			code: g.UserCode, expires: g.ExpiresAt, poll: bounded(g.PollSeconds)})
+			code: g.UserCode, expires: g.ExpiresAt, poll: bounded(g.PollSeconds), forgotten: rec.forgotten})
 	case a.status == http.StatusBadRequest:
 		refused = reasonRefused
 	case a.status == http.StatusNotFound:
 		refused = reasonServiceOff
 	}
 	if refused != "" { // there is no grant to end, and nothing is on the disk
-		j.settle(press, func() { j.set(record{reason: refused}, true) })
+		j.settle(press, func() { j.set(rec.none(refused), true) })
 		return 0
 	}
 	wait := j.later(press, a)
@@ -418,7 +418,7 @@ func (j *Job) ack(ctx context.Context, press uint64, rec record) time.Duration {
 		return j.become(press, rec.ending(reasonOver))
 	case a.status == http.StatusConflict && (a.code == codeNotReady || a.code == codeNewerIssue):
 		return j.become(press, record{step: stepWaiting, grantID: rec.grantID, secret: rec.secret,
-			code: rec.code, expires: rec.expires, poll: rec.poll, approved: true})
+			code: rec.code, expires: rec.expires, poll: rec.poll, approved: true, forgotten: rec.forgotten})
 	}
 	return j.later(press, a)
 }
@@ -426,7 +426,7 @@ func (j *Job) ack(ctx context.Context, press uint64, rec record) time.Duration {
 func (j *Job) revoke(ctx context.Context, press uint64, rec record) time.Duration {
 	a := j.client.post(ctx, "/v1/upload-grants/revoke", rec.proof(), nil)
 	if a.status == http.StatusNoContent || a.over() {
-		return j.become(press, record{reason: rec.reason})
+		return j.become(press, rec.none(rec.reason))
 	}
 	return j.later(press, a)
 }

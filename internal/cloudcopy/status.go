@@ -43,7 +43,7 @@ var stateWords = map[string]said{
 		"Open the 1-bit app, signed in to your account, and approve the code there."},
 	StateFetching: {"You approved this bridge, and it is fetching its permission.", "Wait a moment."},
 	StateSignedIn: {"This bridge is signed in to 1-bit Cloud. It does not copy any music yet.", ""},
-	StateEnding: {"The permission still exists in your account until 1-bit Cloud confirms that it is over.",
+	StateEnding: {"The permission may still exist in your account: 1-bit Cloud has not confirmed yet that it is over.",
 		"This bridge tries again by itself. If you cannot wait, have it forget the sign-in, and remove this bridge in your account."},
 }
 
@@ -55,8 +55,8 @@ var reasonWords = map[string]said{
 	reasonFileDamaged: {"This bridge does not understand its sign-in to 1-bit Cloud (" + FileName + " in its data directory), and has left the file as it is.",
 		"If a newer release wrote it, go back to that release. Otherwise remove this bridge in your account, delete the file and restart this bridge."},
 	reasonSignedOut: {"This bridge is signed out, and its permission is over.", "Sign in to connect it again."},
-	reasonForgotten: {"This bridge has forgotten its sign-in. The permission still exists in your account until you remove this bridge there.",
-		"Remove this bridge in your 1-bit Cloud account."},
+	reasonForgotten: {"This bridge has forgotten a sign-in, whose permission may still exist in your account.",
+		"Remove this bridge in your 1-bit Cloud account if it is still there."},
 	reasonOver:       {"The sign-in is over: it was declined, it took too long, or it was ended in your account.", "Sign in again."},
 	reasonRefused:    {"1-bit Cloud did not accept this bridge's request.", "Check the library's name in this bridge's settings, then sign in again."},
 	reasonServiceOff: {"1-bit Cloud does not offer this at the moment.", "Try again later."},
@@ -141,6 +141,10 @@ func (j *Job) say(st *Status) {
 	switch why := reasonWords[st.Reason]; {
 	case j.rec.step == stepNone && j.rec.reason != "":
 		w = reasonWords[j.rec.reason]
+		if j.rec.forgotten && j.rec.reason != reasonForgotten {
+			also := reasonWords[reasonForgotten]
+			w = said{w.is + " " + also.is, w.next + " " + also.next}
+		}
 	case st.Reason != "" && over:
 		w.is += " " + why.is
 	case st.Reason != "":

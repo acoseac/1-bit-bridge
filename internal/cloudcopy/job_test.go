@@ -3,12 +3,15 @@ package cloudcopy
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/logging/loggingtest"
+
+	"github.com/acoseac/1-bit-bridge/internal/atomicwrite"
 )
 
 // TestTheWholeWay goes from the button to a good token and back, over every
@@ -181,7 +184,7 @@ func TestARevokeThatFailsForgetsNothing(t *testing.T) {
 	for i, reason := range []string{reasonUnreachable, reasonFailing, reasonFailing, reasonFailing, reasonFailing, reasonFailing, reasonBusy} {
 		r.Waits(wait)
 		st := r.Is(StateEnding, reason)
-		if !strings.Contains(st.Message, "still exists in your account") || !strings.Contains(st.Next, "tries again") || st.NotSaved {
+		if !strings.Contains(st.Message, "may still exist in your account") || !strings.Contains(st.Next, "tries again") || st.NotSaved {
 			t.Errorf("answer %d: %+v", i, st)
 		}
 		if f := r.File(); f["step"] != stepEnding || f["deviceSecret"] != RecordedSecret || f["uploadToken"] != nil {
@@ -200,9 +203,8 @@ func TestARevokeThatFailsForgetsNothing(t *testing.T) {
 
 // TestForgettingIsAPressOfItsOwn: a bridge that cannot reach the service
 // forgets a sign-in only when it is told to in so many words, once a sign-out
-// is under way, and says that the permission is still in the account: after a
-// restart too, from a file that holds neither the grant nor a secret, until
-// the next sign-in.
+// is under way, and says that the permission may still be in the account: after
+// a restart too, from a file that holds neither the grant nor a secret.
 func TestForgettingIsAPressOfItsOwn(t *testing.T) {
 	r := NewRig(t)
 	r.ToActive()
@@ -219,25 +221,121 @@ func TestForgettingIsAPressOfItsOwn(t *testing.T) {
 	if err != nil || st.State != StateSignedOut || st.Reason != reasonForgotten {
 		t.Fatalf("forgetting: %v, %+v", err, st)
 	}
-	if !strings.Contains(st.Message, "still exists in your account") || !strings.Contains(st.Next, "Remove this bridge in your 1-bit Cloud account") {
-		t.Errorf("what is said of the permission: %+v", st)
-	}
+	saysSo(t, st)
 	r.Rests()
 	r.Asks()
 	r.Stop()
-	if f := r.File(); len(f) != 3 || f["version"] != 1.0 || f["step"] != stepForgotten || f["reason"] != reasonForgotten {
-		t.Errorf("what is left of the sign-in on the disk: %v", f)
-	}
+	r.onlyForgotten()
 	r.Start()
 	r.Rests()
 	r.Asks()
-	r.Is(StateSignedOut, reasonForgotten)
-	r.Script.Answer("ask")
-	r.SignIn()
-	r.Waits(5 * time.Second)
-	if r.Step() != stepWaiting {
-		t.Errorf("the new sign-in is not what the file holds: %v", r.File())
+	saysSo(t, r.Is(StateSignedOut, reasonForgotten))
+}
+
+// saysSo requires the words for a sign-in that was forgotten.
+func saysSo(t *testing.T, st Status) {
+	t.Helper()
+	if !strings.Contains(st.Message, "may still exist in your account") || !strings.Contains(st.Next, "Remove this bridge in your 1-bit Cloud account") {
+		t.Errorf("what is said of the permission: %+v", st)
 	}
+}
+
+// onlyForgotten requires that the file says that a sign-in was forgotten, and
+// holds nothing of it or of another.
+func (r *Rig) onlyForgotten() {
+	r.t.Helper()
+	f := r.File()
+	delete(f, "reason")
+	if want := map[string]any{"version": 1.0, "step": "", "forgotten": true}; !maps.Equal(f, want) {
+		r.t.Errorf("the file holds %v, want %v", f, want)
+	}
+}
+
+// TestAForgottenSignInOutlivesTheNextThatFails: what was forgotten is said, on
+// the disk and by the status, until a new sign-in is confirmed.
+func TestAForgottenSignInOutlivesTheNextThatFails(t *testing.T) {
+	forgotten := func(t *testing.T) *Rig {
+		r := NewRig(t)
+		r.ToActive()
+		r.Script.On(PathRevoke, Lost)
+		if _, err := r.Job.SignOut(t.Context(), false); err != nil {
+			t.Fatal(err)
+		}
+		r.Waits(minWait)
+		if _, err := r.Job.SignOut(t.Context(), true); err != nil {
+			t.Fatal(err)
+		}
+		r.Rests()
+		r.Script.Forget()
+		return r
+	}
+	t.Run("the service turns the asking down", func(t *testing.T) {
+		r := forgotten(t)
+		r.Script.Answer("ask, the service has it off")
+		r.SignIn()
+		r.Rests()
+		saysSo(t, r.Is(StateSignedOut, reasonServiceOff))
+		r.onlyForgotten()
+	})
+	t.Run("given up while asking", func(t *testing.T) {
+		r := forgotten(t)
+		r.Script.Answer("ask, too often")
+		r.SignIn()
+		r.Waits(tooOften)
+		if _, err := r.Job.SignOut(t.Context(), false); err != nil {
+			t.Fatal(err)
+		}
+		r.Rests()
+		saysSo(t, r.Is(StateSignedOut, reasonForgotten))
+		r.onlyForgotten()
+	})
+	t.Run("a restart, with a disk that takes nothing more", func(t *testing.T) {
+		if !atomicwrite.HasDirectoryBarrier() {
+			t.Skip("this system cannot sync a folder")
+		}
+		r := forgotten(t)
+		r.Stop()
+		t.Cleanup(atomicwrite.SetSyncDirForTest(func(string) error { return errors.New("no room") }))
+		r.Start()
+		r.Waits(minWait)
+		if st := r.Job.Status(); !st.NotSaved {
+			t.Errorf("a file whose sync may have failed is taken for saved: %+v", st)
+		}
+		if _, err := r.Job.SignIn(RecordedName); !errors.Is(err, ErrTaken) {
+			t.Errorf("a sign-in before the disk has it: %v", err)
+		}
+	})
+	waiting := func(t *testing.T) *Rig {
+		r := forgotten(t)
+		r.Script.Answer("ask")
+		r.SignIn()
+		r.Waits(5 * time.Second)
+		r.Start() // from the file
+		r.Waits(5 * time.Second)
+		if f := r.File(); f["step"] != stepWaiting || f["forgotten"] != true {
+			t.Fatalf("the file of the new sign-in: %v", f)
+		}
+		return r
+	}
+	t.Run("signed out before it is approved", func(t *testing.T) {
+		r := waiting(t)
+		r.Script.Answer("revoke")
+		if _, err := r.Job.SignOut(t.Context(), false); err != nil {
+			t.Fatal(err)
+		}
+		r.Rests()
+		saysSo(t, r.Is(StateSignedOut, reasonSignedOut))
+		r.onlyForgotten()
+	})
+	t.Run("confirmed", func(t *testing.T) {
+		r := waiting(t)
+		r.Script.Answer("redeem, approved", "ack")
+		r.Pass(5 * time.Second)
+		r.Rests()
+		if f := r.File(); f["step"] != stepActive || f["forgotten"] != nil {
+			t.Errorf("the file of the confirmed one: %v", f)
+		}
+	})
 }
 
 // TestTheServiceTurnsTheAskingDown: a 400 and a 404 to the asking end the
