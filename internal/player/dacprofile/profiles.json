@@ -129,7 +129,9 @@
     "iBasso-DC-Series",
     "IBASSO-DC-Series",
     "iBasso DC07 Pro",
-    "SNOWSKY TINY B"
+    "SNOWSKY TINY B",
+    "FIIO K13",
+    "FIIO K11 R2R"
   ],
   "profiles": [
     {
@@ -3213,6 +3215,68 @@
       "provenance": [
         "dop: heard DSD64: submission 2026-12-26 (a clean tone, the lock proxy on all three attempts at iOS volume 0.5); silence at DSD128: submission 2026-12-26 (silence, the lock proxy on all three attempts at iOS volume 0.5, no underrun, the port reported as Headphones and DSD64 heard clean at the same volume); refused DSD256: submission 2026-12-26 (its 705.6 kHz carrier not negotiated on any of three attempts); refused DSD512: submission 2026-12-26 (no DSD512 attempt: the PCM sweep requested 1411.2 kHz and negotiated 384 kHz); stated DSD to DSD256: maker 2026-12-26 (FiiO's Melody parameters page, read that day: \"DSD64/128/256\", a figure that names no transport, DoP at DSD256 needing a 705.6 kHz carrier, above the page's own PCM figure)",
         "ios: wizard submission 2026-12-26 (app 2.3 (18), iOS 26.6.2): the name iOS reported for its port, SNOWSKY Melody, 14 ASCII bytes with no surrounding space (Headphones, direct USB-C and bus-powered, the UID's manufacturer field FIIO), verbatim as its port name, legacy pattern and token. The name carries the brand and model. The port name with the headphones classification off is unknown, as is the name in UAC 1.0 mode. DSD64 was the highest rate heard, its legacy ceiling. PCM measured 384 kHz, with 705.6, 768 and 1411.2 kHz each renegotiated to 384 kHz, at 32 bits from FiiO's Melody parameters page read 2026-12-26 (\"Max supported sampling rate 384K/32bit\"), no depth given in the run. hostSyncedDACGain, measured: a volume control of its own, the iOS slider changing its level, and DoP held at DSD64 with a clean tone heard at iOS volume 0.5, below maximum. The maker's product page, read the same day, gives it two volume modes, of 60 and 120 steps: the run used one of them, unknown which, and the other is unmeasured. The page also gives it a 10-band equaliser of its own: DoP with it on is unmeasured. The IO buffer stays on the default, 40.6 ms granted at 44.1 kHz and 2.7 ms at 384 kHz. DSD settle and PCM entry undetermined: after the silent DSD128 attempts, DSD64 at five settles from 150 to 1000 ms, PCM 44.1 kHz after DoP at six waits and PCM 44.1 to 96 kHz at six waits were all silent at matched rates until a replug, the DSD64 lock proxy held throughout its ladder. One unit in one run, the cause unknown. Cold DSD64 after the replug gave a click then the tone at +0 ms and a clean tone at +300 ms, one try each, so 300 ms extra. Transition clicks not sure, the cushion unset"
+      ]
+    },
+    {
+      "id": "fiio.k13r2r",
+      "name": "FiiO K13 R2R",
+      "match": [],
+      "native": null,
+      "dop": {
+        "heardBitRates": [
+          2822400,
+          5644800,
+          11289600
+        ],
+        "statedMaxBitRate": 0,
+        "statedWithoutDoP": {
+          "kind": "dsd",
+          "maxBitRate": 11289600
+        },
+        "refusedBitRates": [
+          22579200
+        ],
+        "analogVolumeControls": [],
+        "unityAtRawMax": [],
+        "source": {
+          "kind": "listening",
+          "ref": "wizard submission 2026-12-31 (app 2.3 (18), iOS 27.3.1)"
+        }
+      },
+      "timing": null,
+      "caveats": [],
+      "ios": {
+        "order": 34,
+        "maker": "FiiO",
+        "legacyPatterns": [
+          "FIIO K13 R2R"
+        ],
+        "legacyCeilingBitRate": 11289600,
+        "portNames": [
+          "FIIO K13 R2R "
+        ],
+        "nameTokens": [
+          "FIIO K13 R2R"
+        ],
+        "excludedTokens": [],
+        "nameScope": "model",
+        "siblingNote": null,
+        "pcm": {
+          "maxRateHz": 768000,
+          "bitDepth": 32
+        },
+        "volumeTopology": "unknown",
+        "timing": {
+          "ioBufferMs": null,
+          "dsdResyncMs": null,
+          "pcmEntryResyncMs": null,
+          "coldStartExtraMs": null,
+          "transitionCushionMs": null
+        }
+      },
+      "provenance": [
+        "dop: heard DSD64, DSD128, DSD256: submission 2026-12-31 (a clean tone at each rate, the exact carrier and the lock proxy on all three attempts at each, no underrun, iOS volume 0.5); refused DSD512: submission 2026-12-31 (no DSD512 attempt: the PCM sweep requested 1411.2 kHz and negotiated 768 kHz); stated DSD to DSD256: maker 2026-12-31 (FiiO's K13 R2R parameters page, read that day: \"USB decoding: 384kHz/32bit; DSD256\", a figure that names no transport)",
+        "ios: wizard submission 2026-12-31 (app 2.3 (18), iOS 27.3.1): the name iOS reported for its port, FIIO K13 R2R with one trailing space, 13 ASCII bytes (Headphones, direct USB-C and mains-powered, the UID's manufacturer field FiiO's company), verbatim as its port name, and FIIO K13 R2R as its legacy pattern and token, as the FiiO KA17's and BTR17's are their own: the maker's name and the model's, and no board's or chip's string (its USB chip an XMOS XU316 by FiiO's page). The port name with the headphones classification off is unknown. The plain K13 and the K11 R2R are guarded, their iOS names not seen. DSD256 was the highest rate heard, its legacy ceiling. PCM negotiated exactly at every rate from 44.1 to 768 kHz, with 1411.2 kHz renegotiated to 768 kHz, so 768 kHz: twice the 384 kHz of FiiO's page for USB, the 705.6 kHz carrier borne out by DSD256 heard over it and 768 kHz itself negotiated and not listened to. 32 bits by that page (\"384kHz/32bit\"), the submitter's 24 being the figure FiiO gives its resistor ladder. Volume unknown: a volume control of its own, no answer on whether the iOS slider changes its level, and DoP held at all three rates with the tone heard at iOS volume 0.5, below maximum, so iOS did not scale the samples there. FiiO's operation page gives its DSD menu two settings, D2P, the default, converting DSD to PCM inside, and 1BIT: the run used one, unknown which. Its product page gives it a parametric equaliser to 192 kHz: DoP with it on is unmeasured. Every time null: the DSD settle clean at every rung from 150 to 700 ms on DSD256, PCM after DoP and a PCM rate change each clean at 150 ms, a cold DSD64 start clean at +0 ms on one try, no click across the format changes, and the 40 ms buffer request granted at 44.1 kHz and 1.3 ms at 768 kHz"
       ]
     }
   ]

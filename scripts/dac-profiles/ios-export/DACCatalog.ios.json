@@ -2081,6 +2081,82 @@
         },
         "siblingNote": null
       }
+    },
+    {
+      "id": "fiio.k13r2r",
+      "name": "FiiO K13 R2R",
+      "maker": "FiiO",
+      "legacyPatterns": [
+        "FIIO K13 R2R"
+      ],
+      "legacyCeiling": "dsd256",
+      "pcm": {
+        "maxRateHz": 768000,
+        "bitDepth": 32
+      },
+      "volumeTopology": "unknown",
+      "timing": {
+        "ioBufferMs": null,
+        "dsdResyncMs": null,
+        "pcmEntryResyncMs": null,
+        "coldStartExtraMs": null,
+        "transitionCushionMs": null
+      },
+      "hiddenMode": false,
+      "nameKeys": {
+        "portNames": [
+          "FIIO K13 R2R "
+        ],
+        "tokens": [
+          "FIIO K13 R2R"
+        ],
+        "excludedTokens": [],
+        "scope": "model"
+      },
+      "evidence": {
+        "heard": [
+          {
+            "rate": "dsd64",
+            "source": {
+              "kind": "submission",
+              "date": "2026-12-31"
+            }
+          },
+          {
+            "rate": "dsd128",
+            "source": {
+              "kind": "submission",
+              "date": "2026-12-31"
+            }
+          },
+          {
+            "rate": "dsd256",
+            "source": {
+              "kind": "submission",
+              "date": "2026-12-31"
+            }
+          }
+        ],
+        "failed": [
+          {
+            "rate": "dsd512",
+            "failure": "carrierRefused",
+            "source": {
+              "kind": "submission",
+              "date": "2026-12-31"
+            }
+          }
+        ],
+        "statement": {
+          "case": "dsdWithoutDoPStatement",
+          "upTo": "dsd256",
+          "source": {
+            "kind": "maker",
+            "date": "2026-12-31"
+          }
+        },
+        "siblingNote": null
+      }
     }
   ]
 }
