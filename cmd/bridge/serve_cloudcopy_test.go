@@ -218,8 +218,15 @@ func TestServeOffersTheCloudSignInOnlyWhereItsSwitchIsOn(t *testing.T) {
 			b.serve(t)
 			if tc.file == "" {
 				b.signIn(t, cloudcopy.StateSignedOut)
-			} else if code, body := b.get(t, "/api/cloud-copy/status"); code != http.StatusNotFound || !strings.Contains(body, "cloud_copy_disabled") {
-				t.Errorf("the sign-in's status is %d %s, want 404 for cloud_copy_disabled", code, body)
+				if code, body := b.get(t, "/api/cloud-copy/plan"); code != http.StatusOK || !strings.Contains(body, `"state":"none"`) {
+					t.Errorf("the plan is %d %s, want none", code, body)
+				}
+			} else {
+				for _, path := range []string{"/api/cloud-copy/status", "/api/cloud-copy/plan"} {
+					if code, body := b.get(t, path); code != http.StatusNotFound || !strings.Contains(body, "cloud_copy_disabled") {
+						t.Errorf("%s is %d %s, want 404 for cloud_copy_disabled", path, code, body)
+					}
+				}
 			}
 			b.answers(t)
 			stopServed(t, b.servedBridge)
@@ -255,8 +262,8 @@ func TestServeWithoutItsLockKeepsTheCloudSignInOff(t *testing.T) {
 	if st.Reason != "no-lock" || !strings.Contains(st.Message, "lock") || st.Next == "" || st.LibraryURL != "" {
 		t.Errorf("without the lock the sign-in says %+v", st)
 	}
-	for _, press := range []string{"sign-in", "sign-out"} {
-		code, body, err := postAdminJSON(t.Context(), "http://"+b.console+"/api/cloud-copy/"+press, "{}")
+	for press, with := range map[string]string{"sign-in": "{}", "sign-out": "{}", "plan": `{"sources": ["Music"]}`, "plan/cancel": "{}"} {
+		code, body, err := postAdminJSON(t.Context(), "http://"+b.console+"/api/cloud-copy/"+press, with)
 		if err != nil || code != http.StatusServiceUnavailable || !strings.Contains(body, "cloud_copy_unavailable") {
 			t.Errorf("%s without the lock: %d %s (%v), want 503 for cloud_copy_unavailable", press, code, body, err)
 		}
@@ -389,18 +396,33 @@ func TestNoSecretOfTheCloudSignInLeavesItsFile(t *testing.T) {
 // TestARestoreBringsNoCloudSignInBack: a snapshot taken while the bridge was
 // signed in, and restored, leaves a sign-in that stands as it is to the byte,
 // and brings none back once a sign-out has removed the file: the next start is
-// signed out.
+// signed out. The plan of a copy, which belongs to that sign-in and to the
+// library as it was, is in no snapshot either, and a restore leaves it where it
+// is; both go by its files' names, so any bytes do for it here.
 func TestARestoreBringsNoCloudSignInBack(t *testing.T) {
+	const planned = "the plan of a copy"
 	t.Cleanup(atomicwrite.SetSyncDirForTest(func(string) error { return nil }))
 	persistentMedium(t)
 	b := newCloudBridge(t, cloudCopyOn, signInActive)
+	plan := []string{cloudcopy.PlanFileName, cloudcopy.PlanFileName + "-wal"}
+	for _, name := range plan {
+		writeTokenFile(t, filepath.Join(b.data, name), planned)
+	}
 	snap := runBackup(t, b.cfg)
+	if got := filesHolding(t, snap, planned); got != nil {
+		t.Errorf("the plan is in %v of the snapshot", got)
+	}
 	restore := func(left string) {
 		t.Helper()
 		if code, stdout, stderr := runRestoreYes(t, b.cfg, snap); code != 0 {
 			t.Fatalf("restore exited %d, stdout %q, stderr %q", code, stdout, stderr)
 		}
 		b.keeps(t, left)
+		for _, name := range plan {
+			if got := string(readFileT(t, filepath.Join(b.data, name))); got != planned {
+				t.Errorf("after the restore %s holds %q", name, got)
+			}
+		}
 	}
 	restore(signInActive)
 	if err := os.Remove(b.file); err != nil {
@@ -413,7 +435,7 @@ func TestARestoreBringsNoCloudSignInBack(t *testing.T) {
 
 // TestTheHomeNetworkSocketSaysNothingOfTheCloudSignIn: serve's console on the
 // home network, which asks for no password, answers a neighbour, but not about
-// the sign-in; its loopback socket does. That the presses are refused there too
+// the sign-in or a plan; its loopback socket does. That the presses are refused there too
 // is internal/admin's test, whose sign-in can ask nobody.
 func TestTheHomeNetworkSocketSaysNothingOfTheCloudSignIn(t *testing.T) {
 	adminLn := holdAdmin(t)
@@ -426,8 +448,10 @@ func TestTheHomeNetworkSocketSaysNothingOfTheCloudSignIn(t *testing.T) {
 		code int
 		says string
 	}{
-		"/api/stats":             {http.StatusOK, "libraryName"},
-		"/api/cloud-copy/status": {http.StatusForbidden, "cloud_copy_not_here"},
+		"/api/stats":                              {http.StatusOK, "libraryName"},
+		"/api/cloud-copy/status":                  {http.StatusForbidden, "cloud_copy_not_here"},
+		"/api/cloud-copy/plan":                    {http.StatusForbidden, "cloud_copy_not_here"},
+		"/api/cloud-copy/plan/files?group=to-send": {http.StatusForbidden, "cloud_copy_not_here"},
 	} {
 		resp, err := neighbour.Get("http://" + serveLANAddr + ":" + lanPortOf(t, adminLn) + path)
 		if err != nil {

@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -25,12 +26,18 @@ const (
 	callLimit = 30 * time.Second // one request, its answer's body included
 	bodyLimit = 64 << 10         // an answer's body
 
+	// The library may count itself before it answers, for which it has fifteen
+	// minutes, and it answers for a thousand files at a time.
+	libraryLimit = 16 * time.Minute
+	libraryBody  = 8 << 20
+
 	// The bounds of every wait, whatever the service or a failure asks for.
 	minWait = 5 * time.Second
 	maxWait = 5 * time.Minute
 )
 
-// The codes of the service's refusals that this bridge acts on.
+// The codes of the refusals that this bridge acts on, the service's and then
+// the library's.
 const (
 	codeOver         = "over"
 	codeLibraryOff   = "library-not-available"
@@ -38,13 +45,19 @@ const (
 	codeProvisioning = "provisioning"
 	codeNotReady     = "not-ready"
 	codeNewerIssue   = "newer-issue"
+
+	codeUnauthorized = "unauthorized"
+	codeUnreadable   = "library_unreadable"
+	codeFolderAway   = "root_not_mounted"
 )
 
-// client asks the account service.
+// client asks one server: the account service, or the owner's library.
 type client struct {
 	base  string
+	token Secret // the library's, shown with every request; the service is shown none
 	http  *http.Client
-	limit time.Duration
+	limit time.Duration // for one request
+	body  int64         // for its answer's length
 }
 
 // transport opens a connection for each request, with ordinary certificate
@@ -57,10 +70,16 @@ func transport() *http.Transport {
 // newClient asks base through by. It follows no redirect, since the next host
 // would be sent the secret: a 3xx is an answer this bridge does not know.
 func newClient(base string, by http.RoundTripper) *client {
-	return &client{base: base, limit: callLimit, http: &http.Client{
+	return &client{base: base, limit: callLimit, body: bodyLimit, http: &http.Client{
 		Transport:     by,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
+}
+
+// library asks l, address and token of one answer of Job.Library, by the same
+// connections and the same rule for a redirect.
+func (c *client) library(l Library) *client {
+	return &client{base: strings.TrimSuffix(l.URL, "/"), token: l.Token, limit: libraryLimit, body: libraryBody, http: c.http}
 }
 
 // answer is what one request brought: the status, with a refusal's code where
@@ -80,28 +99,38 @@ func (a answer) over() bool { return a.status == http.StatusGone && a.code == co
 
 // post sends in to path and reads a 200's or a 201's body into out.
 func (c *client) post(ctx context.Context, path string, in, out any) answer {
-	ctx, cancel := context.WithTimeout(ctx, c.limit)
-	defer cancel()
 	body, err := json.Marshal(in)
 	if err != nil {
 		return answer{cause: "request"}
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+path, bytes.NewReader(body))
+	return c.do(ctx, http.MethodPost, path, body, out)
+}
+
+// do is post for any method, and sends no body where body is empty.
+func (c *client) do(ctx context.Context, method, path string, body []byte, out any) answer {
+	ctx, cancel := context.WithTimeout(ctx, c.limit)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, bytes.NewReader(body))
 	if err != nil {
 		return answer{cause: "request"}
 	}
-	req.Header.Set("Content-Type", "application/json")
+	if len(body) > 0 {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if token := c.token.Reveal(); token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return answer{cause: causeOf(err)}
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, bodyLimit+1))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, c.body+1))
 	switch {
 	case err != nil:
 		return answer{cause: causeOf(err)}
-	case len(data) > bodyLimit:
-		return answer{cause: "too long an answer"}
+	case int64(len(data)) > c.body:
+		return answer{cause: causeLength}
 	}
 	a := answer{status: resp.StatusCode, retry: retryAfter(resp.Header.Get("Retry-After"))}
 	switch {
@@ -121,19 +150,21 @@ func (c *client) post(ctx context.Context, path string, in, out any) answer {
 }
 
 // knownCode is code where this bridge acts on it, and "" for any other, which
-// is the service's text and goes nowhere.
+// is the other side's text and goes nowhere.
 func knownCode(code string) string {
 	switch code {
-	case codeOver, codeLibraryOff, codeBusy, codeProvisioning, codeNotReady, codeNewerIssue:
+	case codeOver, codeLibraryOff, codeBusy, codeProvisioning, codeNotReady, codeNewerIssue,
+		codeUnauthorized, codeUnreadable, codeFolderAway:
 		return code
 	}
 	return ""
 }
 
-// The causes the job tells apart; the others are for the log alone.
+// The causes this bridge acts on; the others are for the log alone.
 const (
 	causeCertificate = "certificate"
 	causeForm        = "not the form of an answer"
+	causeLength      = "too long an answer"
 )
 
 // causeOf names what kind of failure err is, and nothing it says.
@@ -196,10 +227,24 @@ func (t tokenAnswer) whole() bool {
 	return opaque.MatchString(t.UploadToken.Reveal()) && t.Issue != nil
 }
 
+// libraryHost is a host's name in ASCII, of two labels or more. Its last label
+// starts with a letter, as in no spelling of an IPv4 address: 127.1 and 0x7f.1
+// are two, and a full-width digit becomes one on the way to the resolver.
+var libraryHost = regexp.MustCompile(`^([A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]([A-Za-z0-9-]*[A-Za-z0-9])?$`)
+
 // libraryAddress reports whether raw is an address the token may be sent to:
-// https, with a host, and without user information, query or fragment.
+// https, with the name of a host on the internet, and without user information,
+// query or fragment. A name that only a home network or this host resolves is
+// none, whatever the service says: the token would go to a neighbour.
 func libraryAddress(raw string) bool {
 	u, err := url.Parse(raw)
-	return err == nil && len(raw) <= 512 && u.Scheme == "https" && u.Hostname() != "" && u.User == nil &&
-		!strings.ContainsAny(raw, "?#")
+	if err != nil || len(raw) > 512 || u.Scheme != "https" || u.User != nil || strings.ContainsAny(raw, "?#") {
+		return false
+	}
+	for _, own := range []string{".localhost", ".local", ".internal"} {
+		if strings.HasSuffix(strings.ToLower(u.Hostname()), own) {
+			return false
+		}
+	}
+	return libraryHost.MatchString(u.Hostname())
 }

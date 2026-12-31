@@ -296,15 +296,47 @@ func TestTheRedeemKeepsToPollSeconds(t *testing.T) {
 	r.Waits(pace)
 }
 
-// TestTheAddressOfALibrary: https with a host, and nothing in it that could
-// send the token elsewhere or carry something along.
+// TestTheAddressOfALibrary: https with a host's name, and nothing in it that
+// could send the token elsewhere, to this bridge's own network included, or
+// carry something along.
 func TestTheAddressOfALibrary(t *testing.T) {
 	for raw, want := range map[string]bool{
 		RecordedURL:                        true,
 		RecordedURL + "/":                  true,
 		"HTTPS://l.example":                true,
+		"https://L.Example":                true,
 		"https://l.example:8443/music":     true,
-		"https://[2001:db8::1]":            true,
+		"https://xn--bcher-kva.example":    true,
+		"https://1.example":                true,
+		"https://local.example":            true,
+		"https://[2001:db8::1]":            false,
+		"https://[::ffff:127.0.0.1]:443":   false,
+		"https://[fe80::1%25eth0]":         false,
+		"https://127.0.0.1":                false,
+		"https://127.0.0.1:8443":           false,
+		"https://127.1":                    false,
+		"https://2130706433":               false,
+		"https://0x7f000001":               false,
+		"https://0x7f.1":                   false,
+		"https://127.0.0.0x1":              false,
+		"https://0177.0.0.01":              false,
+		"https://１２７.１":                    false,
+		"https://bücher.example":           false,
+		"https://l":                        false,
+		"https://localhost":                false,
+		"https://LOCALHOST":                false,
+		"https://l.localhost":              false,
+		"https://l.Localhost":              false,
+		"https://music.local":              false,
+		"https://music.LOCAL:7788":         false,
+		"https://metadata.google.internal": false,
+		"https://l.example.":               false,
+		"https://l..example":               false,
+		"https://.example":                 false,
+		"https://-l.example":               false,
+		"https://l-.example":               false,
+		"https://l_1.example":              false,
+		"https://l.ex ample":               false,
 		"http://l.example":                 false,
 		"l.example":                        false,
 		"//l.example":                      false,

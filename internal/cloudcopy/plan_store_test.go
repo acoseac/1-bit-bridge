@@ -1,0 +1,186 @@
+package cloudcopy
+
+import (
+	"database/sql"
+	"fmt"
+	"math"
+	"strings"
+	"testing"
+)
+
+// planDB is the database of plans in a directory of its own.
+func planDB(t *testing.T) *planStore {
+	t.Helper()
+	s, err := openPlans(t.Context(), t.TempDir(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.db.Close() })
+	return s
+}
+
+// puts adds files to plan, and requires that this changes want of them.
+func puts(t *testing.T, s *planStore, plan, want int64, files ...file) {
+	t.Helper()
+	if n, err := s.add(t.Context(), plan, files); err != nil || n != want {
+		t.Fatalf("%d of %d files are new to the plan (%v), want %d", n, len(files), err, want)
+	}
+}
+
+// count is the one number that query answers.
+func count(t *testing.T, s *planStore, query string, args ...any) (n int64) {
+	t.Helper()
+	if err := s.db.QueryRowContext(t.Context(), query, args...).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// TestSizesNearTheLimitAddUp to the largest number there is, and no further: past
+// it SQLite's own sum fails, and one of this language comes out negative, which
+// would fit any library.
+func TestSizesNearTheLimitAddUp(t *testing.T) {
+	const most = int64(math.MaxInt64)
+	s := planDB(t)
+	for plan, c := range []struct {
+		sizes []int64
+		want  int64
+	}{
+		{nil, 0},
+		{[]int64{999_999_999, 1, 1_000_000_000}, 2_000_000_000},
+		{[]int64{most}, most},
+		{[]int64{most / 2, most / 2}, most - 1},
+		{[]int64{most - 1, 1}, most},
+		{[]int64{most, 1}, most},
+		{[]int64{most, most, most}, most},
+	} {
+		var all []file
+		for n, size := range c.sizes {
+			all = append(all, file{disk: fmt.Sprint(n), name: fmt.Sprint(n), size: size, group: GroupToSend})
+		}
+		puts(t, s, int64(plan), int64(len(all)), all...)
+		got, err := s.tallies(t.Context(), int64(plan))
+		if err != nil || got[GroupToSend] != (tally{int64(len(c.sizes)), c.want}) {
+			t.Errorf("%v add up to %+v (%v), want %d", c.sizes, got[GroupToSend], err, c.want)
+		}
+	}
+	for _, c := range []struct{ need, free, short int64 }{
+		{most, most, 0}, {most, most - 1, 1}, {most, 0, most}, {0, 0, 0}, {1, 0, 1},
+	} {
+		r := (&planHead{Room: &c.free, Groups: map[string]tally{GroupToSend: {Bytes: c.need}}}).room()
+		if (r.ShortBytes == nil) != (c.short == 0) || c.short != 0 && *r.ShortBytes != c.short {
+			t.Errorf("%d bytes into %d: %+v, want %d too few", c.need, c.free, r, c.short)
+		}
+	}
+}
+
+// TestAFileIsInAPlanOnce, by where it lies: what is found first stays, but for a
+// song that was no more than expected, and a correction file gets its song
+// whichever of the two is found first.
+func TestAFileIsInAPlanOnce(t *testing.T) {
+	s := planDB(t)
+	song := file{disk: "/a", name: "a.wv", size: 5, group: GroupToSend}
+	expected := song
+	expected.group, expected.size = groupExpected, 3
+	puts(t, s, 1, 1, expected)
+	puts(t, s, 1, 1, song)
+	puts(t, s, 1, 0, song, expected, file{disk: "/a", name: "a.wv", group: GroupEmpty})
+	puts(t, s, 2, 1, song) // another plan's own
+
+	with := file{disk: "/a.wvc", name: "a.wvc", size: 7, group: GroupToSend, song: "a.wv"}
+	alone := with
+	alone.song = ""
+	puts(t, s, 1, 1, alone)
+	puts(t, s, 1, 0, with)
+	puts(t, s, 1, 0, alone)
+	got, err := s.page(t.Context(), 1, GroupToSend, "", 0, 10)
+	if err != nil || len(got) != 2 || got[0].size != 5 || got[0].song != "" || got[1].size != 7 || got[1].song != "a.wv" {
+		t.Errorf("the plan holds %+v (%v)", got, err)
+	}
+}
+
+// explain is how SQLite goes about query, a step a line.
+func explain(t *testing.T, s *planStore, query string, args ...any) string {
+	t.Helper()
+	steps, err := read(t.Context(), s, func(rows *sql.Rows) (step string, err error) {
+		var id, parent, unused int
+		err = rows.Scan(&id, &parent, &unused, &step)
+		return step, err
+	}, "EXPLAIN QUERY PLAN "+query, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Join(steps, "\n")
+}
+
+// TestNoPageReadsTheWholePlan: what is asked for a page, for a file, or for each
+// folder of one finds its files by an index and in their order.
+func TestNoPageReadsTheWholePlan(t *testing.T) {
+	s := planDB(t)
+	for name, c := range map[string]struct {
+		query string
+		args  []any
+		want  string
+		times int
+	}{
+		"a page of a group":      {filesOfGroup, []any{1, "", "", 0, 10}, "files_by_group (plan=? AND grp=? AND name>?)", 1},
+		"a page of the twins":    {filesOfTwins, []any{1, "", 0, 10}, "files_twins (plan=? AND name>?)", 1},
+		"a name in any case":     {filesAlike, []any{1, "a", groupExpected}, "files_by_fold (plan=? AND fold=?)", 1},
+		"what a file's name has": {clashesSQL, []any{1, "", "", "", ""}, "files_by_group (plan=? AND grp=? AND name>? AND name<?)", 2},
+	} {
+		plan := explain(t, s, c.query, c.args...)
+		if strings.Count(plan, c.want) != c.times || strings.Contains(plan, "SCAN") || strings.Contains(plan, "TEMP B-TREE") {
+			t.Errorf("%s is looked up by\n%s", name, plan)
+		}
+	}
+
+	// The control: these are SQLite's words for what must not be.
+	if plan := explain(t, s, `SELECT id FROM files WHERE size = 1 ORDER BY mtime`); !strings.Contains(plan, "SCAN") || !strings.Contains(plan, "TEMP B-TREE") {
+		t.Errorf("a query with no index for it is looked up by\n%s", plan)
+	}
+}
+
+// TestAPlanThatIsOverIsTidiedAwayInParts, with the last attempt's head kept, and
+// the plan that is ready whole.
+func TestAPlanThatIsOverIsTidiedAwayInParts(t *testing.T) {
+	s := planDB(t)
+	var ids []int64
+	for _, n := range []int{3, tidyPart + 1, 2, 4} {
+		h := planHead{State: PlanMaking}
+		if err := s.begin(t.Context(), &h); err != nil {
+			t.Fatal(err)
+		}
+		var all []file
+		for i := range n {
+			all = append(all, file{disk: fmt.Sprint(i), name: fmt.Sprint(i)})
+		}
+		puts(t, s, h.id, int64(n), all...)
+		ids = append(ids, h.id)
+	}
+	ready, last := ids[2], ids[3]
+	times := 0
+	for more := true; more; times++ {
+		var err error
+		if more, err = s.tidy(t.Context(), last, ready); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if times != 3 { // a part, the rest, and nothing
+		t.Errorf("the files of the plans that are over go in %d steps", times)
+	}
+	if all, of := count(t, s, `SELECT COUNT(*) FROM files`), count(t, s, `SELECT COUNT(*) FROM files WHERE plan = ?`, ready); all != 2 || of != 2 {
+		t.Errorf("%d files are left, %d of them of the plan that is ready, want its 2", all, of)
+	}
+	heads, err := s.heads(t.Context())
+	if err != nil || len(heads) != 2 || heads[0].id != ready || heads[1].id != last {
+		t.Errorf("the heads that are left are %+v (%v)", heads, err)
+	}
+	// A plan's number is never given to another: a page is asked for by it.
+	h := planHead{}
+	if _, err := s.tidy(t.Context(), 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.begin(t.Context(), &h); err != nil || h.id <= last {
+		t.Errorf("the next plan is number %d after %d (%v)", h.id, last, err)
+	}
+}

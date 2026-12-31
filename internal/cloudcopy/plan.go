@@ -1,0 +1,400 @@
+package cloudcopy
+
+import (
+	"context"
+	"errors"
+	"io/fs"
+	"path/filepath"
+	"time"
+
+	bridgefs "github.com/acoseac/1-bit-bridge/internal/fs"
+	"github.com/acoseac/1-bit-bridge/internal/fsutil"
+	"github.com/acoseac/1-bit-bridge/internal/manifest"
+)
+
+// What a press on a plan is refused with; the PlanStatus beside it says the rest.
+var (
+	// ErrNotSignedIn: a plan is made for the library of a sign-in.
+	ErrNotSignedIn = errors.New("cloudcopy: not signed in")
+	// ErrPlanning: one plan is made at a time.
+	ErrPlanning = errors.New("cloudcopy: a plan is being made")
+	// ErrNoPlan: no plan is here that holds, or another than the last page was of.
+	ErrNoPlan = errors.New("cloudcopy: no such plan")
+	// ErrNoGroup: a plan has no such group, or a page of it no such place.
+	ErrNoGroup = errors.New("cloudcopy: no such group, or no such place in it")
+)
+
+// Here is what a plan reads of this bridge: its index, its scanner's rules, its
+// library folders, and how many streams are under way, nil where nobody counts.
+type Here struct {
+	Store    *manifest.Store
+	Scanner  *manifest.Scanner
+	Resolver *bridgefs.Resolver
+	Playing  func() int64
+}
+
+// The kinds of a Choice.
+const (
+	ChoiceSources   = "sources" // library folders, whole
+	ChoiceAlbums    = "albums"
+	ChoicePlaylists = "playlists"
+	ChoiceMixes     = "mixes"
+)
+
+// Choice is what a plan is made of, looked up by the console at the press.
+type Choice struct {
+	Kind  string
+	IDs   []string           // as they were asked for: a source by its folder's name
+	Names []string           // in words
+	From  *bridgefs.Resolver // the library folders as they were before the rest was looked up (Resolver.Snapshot)
+
+	// Of any kind but ChoiceSources, whose folders the plan lists itself.
+	Songs     []string          // the songs' library paths
+	Folders   []string          // the library folders whose pictures and PDFs all go along
+	Elsewhere map[string]string // what each entry of another device is called, by what tells it from the others
+}
+
+// planHead is a plan but for its files. It holds for one library, one sign-in,
+// the library folders of the press and one epoch of the index (stale).
+type planHead struct {
+	id      int64
+	State   string           `json:"state"`
+	Reason  string           `json:"reason,omitempty"`
+	Folder  string           `json:"folder,omitempty"` // the one that Reason is about
+	Made    time.Time        `json:"made"`
+	Kind    string           `json:"kind"`
+	IDs     []string         `json:"ids"`
+	Names   []string         `json:"names"`
+	Library string           `json:"library"`
+	Grant   string           `json:"grant"`
+	Epoch   string           `json:"epoch"`
+	Roots   []planRoot       `json:"roots"`
+	Passed  int              `json:"passed"` // folders that the library's scan passes over
+	Copies  int              `json:"copies"` // the bridge's own converted copies
+	Groups  map[string]tally `json:"groups"`
+	Room    *int64           `json:"room"` // null where the library does not say
+}
+
+// planRoot is a library folder and the name it goes by.
+type planRoot struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+}
+
+// planner makes the plans of a Job, one at a time, on a goroutine of its own
+// that alone writes the database, asks the library and has the music's disks
+// asked. A press changes the state in memory, ends what the goroutine is at and
+// wakes it, as the sign-in's does.
+type planner struct {
+	j    *Job
+	wake chan struct{}
+	busy map[string]chan struct{} // its goroutine's own: the disk calls under way, by library folder
+
+	// Under the Job's mu.
+	seams  seams
+	db     *planStore // written by the goroutine alone; nil for none
+	last   *planHead  // the newest attempt, nil for none; replaced, never changed
+	ready  *planHead  // the newest that became ready
+	order  *making    // a press that the goroutine has not come to
+	press  uint64     // counts the presses: what belongs to an earlier one changes nothing
+	cancel context.CancelFunc
+	drop   bool  // the sign-in is over, and the database goes
+	files  int64 // how many the plan that is being made has found
+	asked  int64 // and how many of them the library has answered for
+}
+
+// seams are what tests change of a planner.
+type seams struct {
+	walk   func(string, fs.WalkDirFunc) error
+	look   time.Duration // the longest a disk of the music is waited for
+	listen time.Duration // from one look whether somebody listens to the next
+	yield  time.Duration // the longest wait for whoever does
+}
+
+// newPlanner reads the plan that j's data directory holds. One that was being
+// made when the bridge stopped is no plan, and one whose sign-in is over goes.
+func newPlanner(ctx context.Context, j *Job) *planner {
+	p := &planner{j: j, wake: make(chan struct{}, 1), busy: map[string]chan struct{}{}, cancel: func() {},
+		seams: seams{walk: fsutil.WalkConfigured, look: 2 * time.Minute, listen: 2 * time.Second, yield: 30 * time.Second}}
+	if _, ok := j.library(); !ok {
+		p.drop = true
+		return p
+	}
+	db, err := openPlans(ctx, j.dir, false)
+	if err == nil && db == nil {
+		return p
+	}
+	var heads []*planHead
+	if err == nil {
+		if heads, err = db.heads(ctx); err != nil {
+			_ = db.db.Close()
+		}
+	}
+	if err != nil {
+		if ctx.Err() == nil {
+			logger.Warn("cloud copy: the plan cannot be read", "file", PlanFileName, "cause", fsutil.ErrorWithoutPath(err))
+		}
+		p.last = &planHead{State: PlanStopped, Reason: reasonOwnFiles}
+		return p
+	}
+	p.db = db
+	for _, h := range heads {
+		switch h.State {
+		case PlanReady:
+			p.ready = h
+		case PlanMaking:
+			h.State, h.Reason = PlanStopped, reasonRestarted
+		}
+		p.last = h
+	}
+	return p
+}
+
+// run takes up each press until ctx ends.
+func (p *planner) run(ctx context.Context) {
+	defer func() {
+		if p.db != nil {
+			_ = p.db.db.Close()
+		}
+	}()
+	for ctx.Err() == nil {
+		work, cancel := context.WithCancel(ctx)
+		p.j.mu.Lock()
+		m, drop, db := p.order, p.drop, p.db
+		p.order, p.drop, p.cancel = nil, false, cancel
+		if drop {
+			p.db = nil
+		}
+		p.j.mu.Unlock()
+		if drop {
+			p.remove(db)
+		}
+		if m != nil {
+			m.make(work)
+		} else {
+			p.tidy(work)
+			select {
+			case <-p.wake:
+			case <-ctx.Done():
+			}
+		}
+		cancel()
+	}
+}
+
+// remove closes db, nil for none, and removes the database.
+func (p *planner) remove(db *planStore) {
+	if db != nil {
+		_ = db.db.Close()
+	}
+	if err := removePlans(p.j.dir); err != nil {
+		logger.Warn("cloud copy: the plan of an earlier sign-in is still on the disk", "file", PlanFileName, "cause", fsutil.ErrorWithoutPath(err))
+	}
+}
+
+// tidy removes what plans that are over have left in the database, in parts.
+func (p *planner) tidy(ctx context.Context) {
+	p.j.mu.Lock()
+	db, last, ready := p.db, int64(0), int64(0)
+	if p.last != nil {
+		last = p.last.id
+	}
+	if p.ready != nil {
+		ready = p.ready.id
+	}
+	p.j.mu.Unlock()
+	for more := db != nil; more; {
+		var err error
+		if more, err = db.tidy(ctx, last, ready); err != nil && ctx.Err() == nil {
+			logger.Warn("cloud copy: an earlier plan is still in the database", "file", PlanFileName, "cause", err)
+		}
+	}
+}
+
+// settle makes change, unless a press came after the one it belongs to.
+func (p *planner) settle(press uint64, change func()) {
+	p.j.mu.Lock()
+	defer p.j.mu.Unlock()
+	if press == p.press {
+		change()
+	}
+}
+
+// pressed ends what the goroutine is at and wakes it, for a caller that holds mu.
+func (p *planner) pressed() {
+	p.press++
+	p.cancel()
+	select {
+	case p.wake <- struct{}{}:
+	default:
+	}
+}
+
+// forget drops every plan, whose sign-in is over, for a caller that holds mu.
+func (p *planner) forget() {
+	p.last, p.ready, p.order, p.drop = nil, nil, nil, true
+	p.pressed()
+}
+
+// MayPlan is nil where Plan would begin a plan now.
+func (j *Job) MayPlan() error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.mayPlan()
+}
+
+func (j *Job) mayPlan() error {
+	if j.broken != "" {
+		return ErrUnavailable
+	}
+	if _, ok := j.library(); !ok {
+		return ErrNotSignedIn
+	}
+	if last := j.plans.last; last != nil && last.State == PlanMaking {
+		return ErrPlanning
+	}
+	return nil
+}
+
+// Plan begins a plan of choice. The one before it stays until this one is ready.
+func (j *Job) Plan(here Here, choice Choice) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if err := j.mayPlan(); err != nil {
+		return err
+	}
+	lib, _ := j.library()
+	p := j.plans
+	p.pressed()
+	p.last = &planHead{State: PlanMaking, Made: j.clock.now().UTC(), Kind: choice.Kind, IDs: choice.IDs, Names: choice.Names,
+		Library: lib.URL, Grant: lib.Grant}
+	p.files, p.asked = 0, 0
+	p.order = &making{planner: p, seams: p.seams, press: p.press, here: here, choice: choice, head: *p.last,
+		before: map[int]fs.FileInfo{}}
+	return nil
+}
+
+// CancelPlan ends the plan that is being made, where one is.
+func (j *Job) CancelPlan() error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.broken != "" {
+		return ErrUnavailable
+	}
+	if p := j.plans; p.last != nil && p.last.State == PlanMaking {
+		over := *p.last
+		over.State = PlanCancelled
+		p.last, p.order = &over, nil
+		p.pressed()
+	}
+	return nil
+}
+
+// refused takes the library's word that the permission l is over: the sign-in
+// ends as after a sign-out, the account service confirms it, and the plan has
+// stopped for that reason.
+func (j *Job) refused(l Library) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if now, ok := j.library(); !ok || now.Grant != l.Grant {
+		return // a sign-out, or another sign-in, came first
+	}
+	over := *j.plans.last
+	over.State, over.Reason = PlanStopped, reasonOver
+	j.pressed(j.rec.ending(reasonOver), false)
+	j.plans.last = &over
+}
+
+// stopped is why a plan cannot be made: a reason of stopWords, and the folder it
+// is about, as the library names it.
+type stopped struct {
+	reason, folder string
+	cause          error
+}
+
+func (s *stopped) Error() string {
+	if s.cause == nil {
+		return s.reason
+	}
+	return fsutil.ErrorWithoutPath(s.cause)
+}
+
+func stop(reason string) error { return &stopped{reason: reason} }
+
+// making is one plan while it is made, its goroutine's own.
+type making struct {
+	*planner
+	seams  seams
+	press  uint64
+	here   Here
+	choice Choice
+	head   planHead
+	before map[int]fs.FileInfo // what each library folder was at the first look
+	max    int64               // the largest file that the library takes
+	halves int                 // the requests made to find what the library cannot read
+}
+
+// make makes the plan. It is on the disk before it is shown as ready, and takes
+// the place of the one before only then. One that was cancelled, or that the
+// bridge's stop ended, writes no more: its head on the disk says that it was
+// being made.
+func (m *making) make(ctx context.Context) {
+	err := m.run(ctx)
+	h, files := m.head, int64(0)
+	h.State = PlanReady
+	if err != nil {
+		h.State, h.Reason = PlanStopped, reasonOwnFiles
+		if why := (*stopped)(nil); errors.As(err, &why) {
+			h.Reason, h.Folder = why.reason, why.folder
+		}
+	}
+	if h.id != 0 && ctx.Err() == nil {
+		if failed := m.db.finish(ctx, &h); failed != nil && err == nil {
+			h.State, h.Reason, err = PlanStopped, reasonOwnFiles, failed
+		}
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	m.settle(m.press, func() {
+		m.last, files = &h, m.files
+		if h.State == PlanReady {
+			m.ready = &h
+		}
+	})
+	if err != nil {
+		logger.Warn("cloud copy: "+h.words().is, "reason", h.Reason, "cause", fsutil.ErrorWithoutPath(err))
+		return
+	}
+	logger.Info("cloud copy: "+h.words().is, "files", files, "toSend", h.Groups[GroupToSend].Count, "bytes", h.Groups[GroupToSend].Bytes)
+}
+
+func (m *making) run(ctx context.Context) (err error) {
+	if m.head.Epoch, err = m.here.Store.BackupEpoch(ctx); err != nil {
+		return err
+	}
+	for _, root := range m.choice.From.Roots() {
+		m.head.Roots = append(m.head.Roots, planRoot{Name: filepath.Base(root), Path: filepath.Clean(root)})
+	}
+	if m.db == nil {
+		db, err := openPlans(ctx, m.j.dir, true)
+		if err != nil {
+			return err
+		}
+		m.j.mu.Lock()
+		m.db = db
+		m.j.mu.Unlock()
+	}
+	if err := m.db.begin(ctx, &m.head); err != nil {
+		return err
+	}
+	room, err := m.capacity(ctx)
+	if err != nil {
+		return err
+	}
+	m.max = room.MaxFileBytes
+	if err := m.list(ctx); err != nil {
+		return err
+	}
+	return m.compare(ctx)
+}
