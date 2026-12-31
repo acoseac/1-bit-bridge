@@ -453,6 +453,9 @@ func rootStands(root string) error {
 // unreadable logs why rel in root could not be looked at, and is
 // ErrLibraryUnreadable.
 func unreadable(root, rel string, err error) error {
+	// rel is a client's text. It holds no line break once ValidateRelPath has let it
+	// through; written as one line here, that does not rest on every caller.
+	rel = strings.ReplaceAll(strings.ReplaceAll(rel, "\n", `\n`), "\r", `\r`)
 	logger.Error("the library cannot be read", "root", root, "path", rel, "err", fsutil.ErrorWithoutPath(err))
 	return ErrLibraryUnreadable
 }
@@ -481,10 +484,20 @@ func (s standing) String() string {
 
 // look says what is at rel in root. It follows no link below the root, at the
 // file or on its way, as no scan does: what lies behind one is not the
-// library's, and a file placed there would not be found. folders holds the
-// folders the same request has looked at before.
+// library's, and a file placed there would not be found. It looks through the
+// root's own handle, so no path, and no folder swapped for a link in between, leads
+// it out of the root. folders holds the folders of root the same request has looked
+// at before.
 func look(root, rel string, folders map[string]bool) (fs.FileInfo, standing, error) {
-	at, rest, deeper := root, rel, true
+	dir, err := fsutil.OpenRoot(root)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, nothing, nil // stands is what says that a root is gone
+	case err != nil:
+		return nil, nothing, err
+	}
+	defer dir.Close()
+	at, rest, deeper := "", rel, true
 	for deeper {
 		var name string
 		name, rest, deeper = strings.Cut(rest, "/")
@@ -492,7 +505,7 @@ func look(root, rel string, folders map[string]bool) (fs.FileInfo, standing, err
 		if deeper && folders[at] {
 			continue
 		}
-		info, err := os.Lstat(at)
+		info, err := dir.Lstat(at)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 			return nil, nothing, nil

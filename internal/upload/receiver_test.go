@@ -672,7 +672,7 @@ func TestAFolderThatCannotBeReadHoldsUpItsOwnFiles(t *testing.T) {
 		}
 		wantLines(t, "what lies prepared after the sessions that were not begun", prepared(), was)
 		wantLines(t, "the commit", b.commit(t, s.ID), []string{
-			"failed " + in.path + ": lstat: permission denied", stored(other),
+			"failed " + in.path + ": statat: permission denied", stored(other),
 			"failed " + below.path + ": lstat: permission denied", "failed " + led.path + ": " + fsutil.ErrInDataDir.Error()})
 		wantLines(t, "the bridge's own folder", treeOf(t, b.at("state")), nil)
 
