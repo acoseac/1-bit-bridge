@@ -146,6 +146,10 @@ type playerAlbumDTO struct {
 	// — the tile then renders without a badge rather than with a wrong
 	// one.
 	Variants *albumCoverage `json:"variants,omitempty"`
+
+	// Favorite marks the album an album's own page is about (heartMarks).
+	// A grid says nothing of it: its tiles have no heart.
+	Favorite bool `json:"favorite,omitempty"`
 }
 
 type playerAlbumsResponse struct {
@@ -969,6 +973,10 @@ type playerTrackDTO struct {
 	// queue it played before.
 	ArtworkMBID    *string `json:"artworkMBID,omitempty"`
 	ArtworkVersion string  `json:"artworkVersion,omitempty"`
+
+	// Favorite marks a song that is one (heartMarks). A search hit and a
+	// folder's row say it under the same name.
+	Favorite bool `json:"favorite,omitempty"`
 }
 
 // playerVariantDTO is one cached sidecar as the UI needs it.
@@ -1121,6 +1129,7 @@ func (s *Server) apiPlayerAlbumDetail(w http.ResponseWriter, r *http.Request) {
 		AtlasEnabled: cfg.Atlas.Enabled,
 		SnapshotAt:   snapshotStamp(cat.BuiltAt),
 	}
+	resp.Album.Favorite = s.hearts(r.Context()).album(id)
 	if cfg.Atlas.Enabled {
 		resp.Release = s.releaseAbout(r.Context(), album.ReleaseMBID)
 	}
@@ -1215,11 +1224,12 @@ type playerSearchHitDTO struct {
 }
 
 type playerSearchTrackDTO struct {
-	Path    string `json:"path"`
-	Title   string `json:"title"`
-	Artist  string `json:"artist,omitempty"`
-	Album   string `json:"album,omitempty"`
-	AlbumID string `json:"albumId,omitempty"`
+	Path     string `json:"path"`
+	Title    string `json:"title"`
+	Artist   string `json:"artist,omitempty"`
+	Album    string `json:"album,omitempty"`
+	AlbumID  string `json:"albumId,omitempty"`
+	Favorite bool   `json:"favorite,omitempty"`
 }
 
 type playerSearchResponse struct {
@@ -1292,8 +1302,9 @@ func (s *Server) apiPlayerSearch(w http.ResponseWriter, r *http.Request) {
 		logger.Error("player search: tracks", "err", err)
 	default:
 		resp.TracksAvailable = true
+		hearts := s.hearts(r.Context())
 		for _, h := range hits {
-			t := playerSearchTrackDTO{Path: h.Path, Title: h.Title, Artist: h.Artist, Album: h.Album}
+			t := playerSearchTrackDTO{Path: h.Path, Title: h.Title, Artist: h.Artist, Album: h.Album, Favorite: hearts.song(h.Path)}
 			if id, ok := cat.AlbumIDForPath(h.Path); ok {
 				t.AlbumID = id
 			}

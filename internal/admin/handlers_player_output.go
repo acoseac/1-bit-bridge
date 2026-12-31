@@ -563,8 +563,13 @@ func (s *Server) apiPlayerOutputDACs(w http.ResponseWriter, r *http.Request) {
 // it, playerBodyUnread. route is the write's name in that log line, one of
 // the playerRoute constants.
 func decodePlayerBody(w http.ResponseWriter, r *http.Request, route string, v any) bool {
+	return decodePlayerBodyWithin(w, r, route, adminMaxBodyBytes, v)
+}
+
+// decodePlayerBodyWithin is decodePlayerBody for a body of at most limit bytes.
+func decodePlayerBodyWithin(w http.ResponseWriter, r *http.Request, route string, limit int64, v any) bool {
 	body := &bodyReader{r: r.Body}
-	dec := json.NewDecoder(http.MaxBytesReader(w, body, adminMaxBodyBytes))
+	dec := json.NewDecoder(http.MaxBytesReader(w, body, limit))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
 		switch {
@@ -606,6 +611,8 @@ const (
 	playerRouteOpenHome = "player_openhome"
 	playerRouteDAC      = "player_dac"
 	playerRouteTone     = "player_tone"
+	playerRoutePlaylist = "player_playlist"
+	playerRouteFavorite = "player_favorite"
 )
 
 // The classes of a body-read failure, the one word of the reader's error the

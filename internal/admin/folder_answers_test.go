@@ -309,6 +309,12 @@ func TestEveryWriteShowsInTheVeryNextFolderAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 	q := countFolderQueries(t, srv)
+	heart := func(p string, on bool) func() error {
+		return func() error {
+			_, err := st.SetFavorite(ctx, manifest.ConsoleDeviceToken, manifest.FavoriteChange{Track: &manifest.FavoriteTrackRow{Path: p}, Favorite: on})
+			return err
+		}
+	}
 
 	const copied, copyID = "MusicB/Album3/01.flac", "upscaled-v2-192000-24"
 	for _, step := range []struct {
@@ -352,6 +358,8 @@ func TestEveryWriteShowsInTheVeryNextFolderAnswer(t *testing.T) {
 		{"copies of DSD switched on", "?path=MusicD", func() error { dsdCopies.Store(true); return nil }},
 		{"the ALAC decoder gone", "?path=MusicD", func() error { alacDecoder.Store(false); return nil }},
 		{"the ALAC decoder back", "?path=MusicD", func() error { alacDecoder.Store(true); return nil }},
+		{"a song made a favorite", "?path=MusicA%2FAlbum1", heart("MusicA/Album1/01.flac", true)},
+		{"a favorite no more", "?path=MusicA%2FAlbum1", heart("MusicA/Album1/01.flac", false)},
 	} {
 		t.Run(step.name, func(t *testing.T) {
 			// Nothing is left of the step before, whose failure would else be this one's.
@@ -372,6 +380,24 @@ func TestEveryWriteShowsInTheVeryNextFolderAnswer(t *testing.T) {
 				t.Errorf("the answer after the write is\n%s\nand computed apart\n%s", got, want)
 			}
 		})
+	}
+}
+
+// TestAHeartCostsNoPageOfFoldersItsAnswer: a page with no song of its own says
+// nothing of favorites, so a heart leaves its kept answer be. On a large library
+// that is the page people wait for.
+func TestAHeartCostsNoPageOfFoldersItsAnswer(t *testing.T) {
+	srv, _, _ := newTestServer(t)
+	browseTestSeed(t, srv)
+	q := countFolderQueries(t, srv)
+	before := folderBody(t, srv, "?path=MusicA")
+	if _, err := srv.deps.Manifest.SetFavorite(t.Context(), manifest.ConsoleDeviceToken,
+		manifest.FavoriteChange{Track: &manifest.FavoriteTrackRow{Path: "MusicA/Album1/01.flac"}, Favorite: true}); err != nil {
+		t.Fatal(err)
+	}
+	asked := q.asked.Load()
+	if got := folderBody(t, srv, "?path=MusicA"); got != before || q.asked.Load() != asked {
+		t.Errorf("after a heart the page of folders cost %d queries and is\n%s\nbefore it was\n%s", q.asked.Load()-asked, got, before)
 	}
 }
 
