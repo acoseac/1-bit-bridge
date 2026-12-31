@@ -94,11 +94,11 @@ type planner struct {
 
 	// Under the Job's mu.
 	seams  seams
-	db     *planStore // written by the goroutine alone; nil for none
-	last   *planHead  // the newest attempt, nil for none; replaced, never changed
-	ready  *planHead  // the newest that became ready
-	order  *making    // a press that the goroutine has not come to
-	press  uint64     // counts the presses: what belongs to an earlier one changes nothing
+	db     *planStore            // written by the goroutine alone; nil for none
+	last   *planHead             // the newest attempt, nil for none; replaced, never changed
+	ready  *planHead             // the newest that became ready
+	order  func(context.Context) // what a press asks for that the goroutine has not come to
+	press  uint64                // counts the presses: what belongs to an earlier one changes nothing
 	cancel context.CancelFunc
 	drop   bool  // the sign-in is over, and the database goes
 	files  int64 // how many the plan that is being made has found
@@ -163,7 +163,7 @@ func (p *planner) run(ctx context.Context) {
 	for ctx.Err() == nil {
 		work, cancel := context.WithCancel(ctx)
 		p.j.mu.Lock()
-		m, drop, db := p.order, p.drop, p.db
+		order, drop, db := p.order, p.drop, p.db
 		p.order, p.drop, p.cancel = nil, false, cancel
 		if drop {
 			p.db = nil
@@ -172,8 +172,8 @@ func (p *planner) run(ctx context.Context) {
 		if drop {
 			p.remove(db)
 		}
-		if m != nil {
-			m.make(work)
+		if order != nil {
+			order(work)
 		} else {
 			p.tidy(work)
 			select {
@@ -272,8 +272,8 @@ func (j *Job) Plan(here Here, choice Choice) error {
 	p.last = &planHead{ID: rand.Text(), State: PlanMaking, Made: j.clock.now().UTC(), Kind: choice.Kind, IDs: choice.IDs, Names: choice.Names,
 		Library: lib.URL, Grant: lib.Grant}
 	p.files, p.asked = 0, 0
-	p.order = &making{planner: p, seams: p.seams, press: p.press, here: here, choice: choice, head: *p.last,
-		before: map[int]fs.FileInfo{}}
+	m := &making{task: p.task(here, *p.last), choice: choice}
+	m.again, p.order = m.fewTimes, m.make
 	return nil
 }
 
@@ -324,17 +324,33 @@ func (s *stopped) Error() string {
 
 func stop(reason string) error { return &stopped{reason: reason} }
 
-// making is one plan while it is made, its goroutine's own.
-type making struct {
+// task is what the goroutine is at for one press, with what every such thing needs
+// of this bridge and of the library: a look at a library folder, a question to the
+// library, a wait.
+type task struct {
 	*planner
 	seams  seams
 	press  uint64
 	here   Here
-	choice Choice
-	head   planHead
+	head   planHead            // the plan
 	before map[int]fs.FileInfo // what each library folder was at the first look
-	max    int64               // the largest file that the library takes
 	halves int                 // the requests made to find what the library cannot read
+	// again comes after the tried-th request in a row that a is no answer to, for
+	// the reason why. It waits, d where the task has nothing better to do, or
+	// answers what ends the task.
+	again func(ctx context.Context, a answer, why string, tried int, d time.Duration) error
+}
+
+// task is for a press just made, about the plan h, for a caller that holds mu.
+func (p *planner) task(here Here, h planHead) task {
+	return task{planner: p, seams: p.seams, press: p.press, here: here, head: h, before: map[int]fs.FileInfo{}}
+}
+
+// making is one plan while it is made.
+type making struct {
+	task
+	choice Choice
+	max    int64 // the largest file that the library takes
 }
 
 // make makes the plan. It is on the disk before it is shown as ready, and takes
