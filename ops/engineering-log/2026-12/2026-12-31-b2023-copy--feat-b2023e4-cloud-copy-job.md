@@ -89,18 +89,18 @@ Each break below was made alone, on a copy built in through `go test -overlay`, 
 | Break | Test |
 |---|---|
 | whatever plan is ready is copied | `TestTheConsoleCopiesAPlan` and `TestWhatAPressOnACopyIsRefusedFor` |
-| a compared file that is gone there is sent | `TestWhatAWordOfTheLibraryComesTo`, `TestTheBridgeCanDieAnywhereInACopy` and nine more |
+| a compared file that is gone there is sent | `TestWhatAWordOfTheLibraryComesTo`, `TestTheBridgeCanDieAnywhereInACopy` and eleven more |
 | a recovered outcome is dated anew | `TestAnOutcomeKeepsItsTime` and `TestTheBridgeCanDieAnywhereInACopy` |
-| a cancelled copy goes on after a restart | `TestTheBridgeCanDieInACancel` |
-| a cancel is answered before the disk has it | `TestTheConsoleCancelsACopy`, `TestACancelAtAnyMoment` and two more |
-| a file of another group is sent | `TestACopyOfAPlan`, `TestThePagesOfACopy` and three more |
+| a cancelled copy goes on after a restart | `TestTheBridgeCanDieInACancel` and `TestASessionThatACancelLeavesBehind` |
+| a cancel is answered before the disk has it | `TestTheConsoleCancelsACopy`, `TestACancelAtAnyMoment` and four more |
+| a file of another group is sent | `TestACopyOfAPlan`, `TestThePagesOfACopy` and four more |
 | the outcomes and the end of the record in two steps | `TestTheDiskKeepsEachWord` |
-| `received` is called copied | `TestFilesThatTurnStoredAreProgress` and nine more |
-| a file is not read again before it is called copied | `TestAFileThatChangesInACopyIsNotCalledCopied` |
+| `received` is called copied | `TestTheDiskKeepsEachWord`, `TestTheBridgeCanDieAnywhereInACopy` and nine more |
+| a file is not read again before it is called copied | `TestAFileThatChangesInACopyIsNotCalledCopied` and `TestADiskThatHangsInTheMiddleOfACopy` |
 | files are judged while their folder is away | `TestADiskThatHangsInTheMiddleOfACopy` and `TestALibraryFolderThatGoesInTheMiddleOfACopy` |
 | the old token after a sign-out | `TestASignOutAtAnyMoment` and two more |
-| a new session for `unknown` unasked | `TestTheOneLaterTry` and `TestWhatAWordOfTheLibraryComesTo` |
-| a third try | `TestTheOneLaterTry` and `TestWhatAWordOfTheLibraryComesTo` |
+| a new session for `unknown` unasked | `TestTheOneLaterTry`, `TestWhatAWordOfTheLibraryComesTo` and one more |
+| a third try | `TestTheOneLaterTry`, `TestWhatAWordOfTheLibraryComesTo` and one more |
 | a day without the library ends the copy as finished | `TestADayWithoutAStepForwardPausesTheCopy` and `TestALibraryThatStoresNothingPausesTheCopy` |
 | the first `not-available` pauses the copy | `TestALibraryThatCannotJustNowIsWaitedFor` and three more |
 | `failed` at the second commit, although it settled a file | `TestALibraryThatBringsInOneFileACommit`, `TestALibraryThatTakesOneFileACommit` and two more |
