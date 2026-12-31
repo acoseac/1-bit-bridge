@@ -97,14 +97,16 @@ func albumKeyOf(artist, album string, year int) favAlbumKey {
 	return favAlbumKey{artist: artist, album: album, year: year}
 }
 
-// maxFavoriteTracks and maxFavoriteAlbums match the API body caps. A
-// legacy merge adds a whole body onto what is already stored, so the
-// merged result is capped here, leaving room for the tombstones already
-// stored: a revisioned echo counts live rows and tombstones together.
-// Existing keys are kept ahead of new ones.
+// MaxFavoriteTracks, MaxFavoriteAlbums and MaxFavoritesBodyBytes are what a
+// phone's PUT may hold (internal/api's bounds). A legacy merge adds a whole
+// body onto what is already stored, so the merged result is capped here,
+// leaving room for the tombstones already stored: a revisioned echo counts
+// live rows and tombstones together. Existing keys are kept ahead of new
+// ones. The console's own new favorite is refused past them (SetFavorite).
 const (
-	maxFavoriteTracks = 50000
-	maxFavoriteAlbums = 10000
+	MaxFavoriteTracks     = 50000
+	MaxFavoriteAlbums     = 10000
+	MaxFavoritesBodyBytes = 16 << 20
 )
 
 func trackKeyOfRow(t FavoriteTrackRow) favTrackKey {
@@ -516,7 +518,13 @@ func (s *Store) noteFavoriteDevice(ctx context.Context, deviceToken string, nowN
 	return tx.Commit()
 }
 
+// noteFavoriteDeviceTx records a device that syncs its favorites, which the
+// full export lists and the clean-up of removal marks asks about. The console
+// is no such device, so none of its writes is noted.
 func noteFavoriteDeviceTx(ctx context.Context, tx *sql.Tx, deviceToken string, nowNS int64, legacy bool) error {
+	if deviceToken == ConsoleDeviceToken {
+		return nil
+	}
 	var legacyAt *int64
 	if legacy {
 		legacyAt = &nowNS
@@ -720,8 +728,8 @@ func mergeLegacyFavorites(doc FavoritesDocument, save FavoritesSave) FavoritesDo
 		}
 		albums[k] = a
 	}
-	next.Tracks = capFavoriteRows(doc.Tracks, save.Tracks, tracksFromIndex(tracks), maxFavoriteTracks-len(doc.Tombstones), trackKeyOfRow)
-	next.Albums = capFavoriteRows(doc.Albums, save.Albums, albumsFromIndex(albums), maxFavoriteAlbums-len(doc.AlbumTombstones), albumKeyOfRow)
+	next.Tracks = capFavoriteRows(doc.Tracks, save.Tracks, tracksFromIndex(tracks), MaxFavoriteTracks-len(doc.Tombstones), trackKeyOfRow)
+	next.Albums = capFavoriteRows(doc.Albums, save.Albums, albumsFromIndex(albums), MaxFavoriteAlbums-len(doc.AlbumTombstones), albumKeyOfRow)
 	return next
 }
 

@@ -135,14 +135,15 @@ func (s *Server) apiSmartPlaylistRegenerateOne(w http.ResponseWriter, r *http.Re
 // smartMixSavedByToken is the device_token provenance stamped on playlists
 // created from the admin console's "Save as playlist" affordance. The
 // playlists table requires a non-empty last-writer token; the admin console
-// is not a paired device, so a fixed sentinel stands in. It is never exposed
-// on /v1 (wire summaries carry no device token) and renders as the
-// "admin-co…" prefix on the Data page.
-const smartMixSavedByToken = "admin-console"
+// is not a paired device, so a fixed sentinel stands in: the one the store
+// has for every write of the console's. It is never exposed on /v1 (wire
+// summaries carry no device token) and renders as the "admin-co…" prefix on
+// the Data page.
+const smartMixSavedByToken = manifest.ConsoleDeviceToken
 
-// maxSavedPlaylistNameLen mirrors internal/api's maxPlaylistNameLen so an
+// maxSavedPlaylistNameLen is internal/api's maxPlaylistNameLen, so an
 // admin-saved playlist can't exceed what the wire write path accepts.
-const maxSavedPlaylistNameLen = 1024
+const maxSavedPlaylistNameLen = manifest.MaxPlaylistNameLen
 
 // newPlaylistUUID mints a canonical lowercase UUID v4 string. LOAD-BEARING
 // shape: the iOS restore path parses playlist ids with UUID(uuidString:) and

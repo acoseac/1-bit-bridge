@@ -275,6 +275,13 @@ func writePlaylist(ctx context.Context, tx *sql.Tx, s *Store, deviceToken string
 	if _, err := tx.ExecContext(ctx, `DELETE FROM playlist_items WHERE playlist_id = ?`, p.ID); err != nil {
 		return err
 	}
+	return insertPlaylistItems(ctx, tx, p.ID, items)
+}
+
+// insertPlaylistItems adds rows to a playlist, each at its own position, and
+// touches none that is there: the one way an entry is written, by a PUT once
+// it has deleted the old ones and by AddToPlaylist, which deletes none.
+func insertPlaylistItems(ctx context.Context, tx *sql.Tx, id string, items []PlaylistItemRow) error {
 	stmt, err := tx.PrepareContext(ctx, `
 		INSERT INTO playlist_items
 			(playlist_id, position, path, origin_fingerprint, origin_path, title, artist)
@@ -285,7 +292,7 @@ func writePlaylist(ctx context.Context, tx *sql.Tx, s *Store, deviceToken string
 	}
 	defer stmt.Close()
 	for _, it := range items {
-		if _, err := stmt.ExecContext(ctx, p.ID, it.Position, nullable(it.Path),
+		if _, err := stmt.ExecContext(ctx, id, it.Position, nullable(it.Path),
 			nullable(it.OriginFingerprint), nullable(it.OriginPath),
 			nullable(it.Title), nullable(it.Artist)); err != nil {
 			return err
