@@ -338,7 +338,9 @@ saved, and the variable sets the setting again at the next start.
 | `BRIDGE_MUSICBRAINZ_BASE_URL` | `enrich.musicbrainzBaseURL` | Advanced. Point enrichment at a self-hosted Atlas metadata service instead of public MusicBrainz. Set together with the CoverArt override below. The Deezer artist-photo lookups still go to Deezer. |
 | `BRIDGE_COVERART_BASE_URL` | `enrich.coverArtBaseURL` | Advanced. Cover-art source base URL; pair it with the MusicBrainz override above. |
 | `BRIDGE_CLOUD_COPY_ENABLED` | `cloudCopy.enabled` | `true`/`false`, off when unset. Lets the console sign this bridge in to 1-bit Cloud, show what a copy of its music there would take, and copy it. The console has no page for this yet, and the bridge asks `https://cloud.1-bit.app` nothing before somebody starts a sign-in. A change takes effect once the container is recreated with it (`docker compose up -d`). The permission is kept in the data directory and in no backup: keep that on its volume, and sign out before you turn this off or remove the volume, since the permission otherwise stays in the account. |
-| `BRIDGE_UPLOAD_RECEIVER` | `upload.receiver` | `true`/`false`, off when unset. Lets another bridge copy music into the first library folder, with a token made by `docker exec <container> bridge pair --upload-only --grant <word> --name <name>`; so far a bridge sends music only to a library in 1-bit Cloud, to no other bridge of yours. The library has to be mounted writable: with the `:ro` mount of the shipped `compose.yaml` the bridge refuses every upload. Leave it off where the library is a mount of remote storage (below). The bridge's [README](https://github.com/acoseac/1-bit-bridge#music-from-another-bridge) has the rest. |
+| `BRIDGE_UPLOAD_RECEIVER` | `upload.receiver` | `true`/`false`, off when unset. Lets another bridge copy music into the first library folder, with a token made by `docker exec <container> bridge pair --upload-only --grant <word> --name <name>`; so far a bridge sends music only to a library in 1-bit Cloud, to no other bridge of yours. The library has to be mounted writable: with the `:ro` mount of the shipped `compose.yaml` the bridge refuses every upload. Where the library is a mount of remote storage, leave it off unless the next variable is set (below). The bridge's [README](https://github.com/acoseac/1-bit-bridge#music-from-another-bridge) has the rest. |
+| `BRIDGE_UPLOAD_RECEIVER_PROOF_FILE` | `upload.receiverProofFile` | For a library that is a mount of remote storage: the absolute path, in the container, of the file in which a program of yours says what that storage holds. Bind-mount the folder it lies in, not the file alone: a file mounted by itself stays the old one after your program has replaced it. It needs `BRIDGE_UPLOAD_STAGING_DIR` as well, on a local disk. The bridge's [README](https://github.com/acoseac/1-bit-bridge#a-library-on-mounted-remote-storage) says what the program has to write. |
+| `BRIDGE_UPLOAD_RECEIVER_MAX_BACKLOG_BYTES` | `upload.receiverMaxBacklogBytes` | How many bytes from another bridge may wait for that program's word, 21474836480 (20 GiB) when unset. |
 
 The `true`/`false` variables above are parsed with Go's `strconv.ParseBool`:
 `true`/`false` (also `1`/`0`, `t`/`f`). A value it can't parse — `yes`,
@@ -797,9 +799,10 @@ net.core.default_qdisc = fq
 
 Mounting the library itself (e.g. an rclone/B2 FUSE mount) is a host
 concern — mount it on the host and bind-mount the path in, as
-`/mnt/music` above. Leave `BRIDGE_UPLOAD_RECEIVER` off on such a library:
-a file the mount says it has written may not have reached the storage
-behind it, so the bridge could tell another bridge that a file is stored
+`/mnt/music` above. Leave `BRIDGE_UPLOAD_RECEIVER` off on such a library
+unless `BRIDGE_UPLOAD_RECEIVER_PROOF_FILE` is set: a file the mount says
+it has written may not have reached the storage behind it, so without
+that proof the bridge could tell another bridge that a file is stored
 when it is not.
 
 For the full security model — firewalling, the admin-console

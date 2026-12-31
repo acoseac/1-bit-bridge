@@ -269,7 +269,7 @@ The same "verify before acting" rule the DeepSeek triage runs on applies to the 
 
 - **`windows.Errno` vs `syscall.Errno`.** `x/sys/windows/aliases.go` declares `type Errno = syscall.Errno` (an **alias**), so `errors.Is(err, windows.WSAEADDRINUSE)` matches, and stdlib `syscall` on Windows has no `WSAEADDRINUSE`: the suggested fix **would not compile**. Read `isAddrInUse`'s comment before re-raising. → History-Workflow.md
 - **"URL parser differential" via a backslash in the authority.** Go's `net/url` REFUSES `\` in a host (`invalid character "\\" in host name`), so guards proposed "after `url.Parse`" against a backslash host are unreachable dead code. A regression TEST asserting refusal is still worth taking (it survives a future Go relaxing the parse); the guard is not.
-- **A "compilation failure" claim that is really a test failure.** `os.Geteuid` IS defined on Windows (returns -1); `GOOS=windows go test -c -o /dev/null <pkg>` settles it in seconds, and the PR's own `test (windows-latest)` leg is the evidence to cite. → History-Workflow.md
+- **A "compilation failure" claim that is really a test failure.** `os.Geteuid` IS defined on Windows (returns -1); `GOOS=windows go test -c -o /dev/null <pkg>` settles it in seconds, and the PR's own `test (windows-latest, …)` legs are the evidence to cite. → History-Workflow.md
 
 Take the accurate half of a wrong finding when there is one — the backslash and Windows-fixture cases both yielded a useful test even though the proposed code change was rejected. And **reply on the thread with the evidence when declining**, so the same claim doesn't cost a fresh investigation next quarter.
 

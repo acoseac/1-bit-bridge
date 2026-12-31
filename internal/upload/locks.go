@@ -53,13 +53,16 @@ func (k *keyedLocks) take(key string, wait bool) func() {
 	var once sync.Once
 	return func() {
 		once.Do(func() {
-			e.mu.Unlock()
+			// The count first, the key after it: whoever waited for the key
+			// and gave it back finds it free with take, not still counted by
+			// the one before.
 			k.mu.Lock()
 			e.refs--
 			if e.refs == 0 {
 				delete(k.m, key)
 			}
 			k.mu.Unlock()
+			e.mu.Unlock()
 		})
 	}
 }

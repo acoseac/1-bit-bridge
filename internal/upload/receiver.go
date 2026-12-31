@@ -27,8 +27,10 @@ import (
 // Whoever reads "copied" at the sending bridge may delete the only other copy.
 // So a file is called stored only where this bridge received or read its bytes
 // itself, names their SHA-256, and has synced the file and every folder from its
-// own up to the library's. Every doubt goes the other way: received, present or
-// absent. And nothing the library holds is ever replaced, renamed or removed.
+// own up to the library's, or, on a mount of remote storage, where the storage has
+// shown the file (receiver_proof.go). Every doubt goes the other way: received,
+// present or absent. And nothing the library holds is ever replaced, renamed or
+// removed.
 
 // The states a file is answered with. A question (Receiver.Check) answers with
 // the first six, a commit (Receiver.Commit) with the last four.
@@ -37,8 +39,8 @@ const (
 	StateAbsent   = "absent"   // nothing is there
 	StateConflict = "conflict" // something else is there
 	StatePresent  = "present"  // a file of that size is there, and no receipt is of it
-	StateReceived = "received" // a receipt is of it; its folders are not synced yet
-	StateStored   = "stored"   // a receipt is of it, and it and its folders are synced
+	StateReceived = "received" // a receipt is of it; its folders are not synced yet, or its storage has not shown it
+	StateStored   = "stored"   // a receipt is of it, and it and its folders are synced, or its storage has shown it
 	StateExists   = "exists"   // something was there already, and stays as it was
 	StateFailed   = "failed"   // it is not in the library, or not known to be
 )
@@ -88,6 +90,11 @@ type receiving struct {
 	step     func(name string)                                     // told what a commit has done so far; a test's
 	lstat    func(name string) (fs.FileInfo, error)                // os.Lstat: whether the storage takes a name (unplaceable)
 
+	// With a proof document alone (WithReceiverProof), how a file gets its name.
+	claim   func(name string) (*os.File, error)   // claimPath: a new, empty file, never one that is there
+	setTime func(name string, at time.Time) error // setModTime
+	replace func(from, to string) error           // atomicwrite.RenameWithRetry
+
 	// lost is every file whose sync has failed, as lostFile: a second sync would
 	// vouch for bytes the disk may not have.
 	lost *sync.Map
@@ -112,6 +119,9 @@ func newReceiving() receiving {
 		probe:    atomicwrite.ProbeDurable,
 		step:     func(string) {},
 		lstat:    os.Lstat,
+		claim:    claimPath,
+		setTime:  setModTime,
+		replace:  atomicwrite.RenameWithRetry,
 		lost:     new(sync.Map),
 	}
 }
@@ -323,6 +333,9 @@ type FileAnswer struct {
 func (r *Receiver) Check(ctx context.Context, files []FileQuery) ([]FileAnswer, error) {
 	m := r.m
 	root, err := m.resolveRoot("")
+	if err == nil {
+		err = m.ready(ctx, root)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -352,6 +365,8 @@ func (r *Receiver) Check(ctx context.Context, files []FileQuery) ([]FileAnswer, 
 			info, what, err := look(root, f.Path, folders)
 			rec, known := receipts[f.Path]
 			switch {
+			case err == nil && what == nothing && known && m.proves(root) && m.waits(rec):
+				a.State, a.Reason = StateConflict, reasonWaits
 			case err == nil && what == nothing || errors.Is(err, syscall.ENAMETOOLONG):
 				if a.State, a.Reason = StateAbsent, m.unplaceable(root, f.Path); a.Reason != "" {
 					a.State = StateRefused
@@ -379,15 +394,23 @@ func (r *Receiver) Check(ctx context.Context, files []FileQuery) ([]FileAnswer, 
 // words name no path of the host.
 func (m *Manager) unfit(root string, f FileQuery) string {
 	clean, err := ValidateRelPath(f.Path)
-	switch {
-	case err != nil:
+	if err != nil {
 		return strings.TrimPrefix(err.Error(), ErrInvalidPath.Error()+": ")
-	case !norm.NFC.IsNormalString(clean):
-		return reasonNotNFC
-	case m.dataDir.Names(root, filepath.Join(root, filepath.FromSlash(clean))):
+	} else if why := m.unfitName(root, clean); why != "" {
+		return why
+	} else if m.dataDir.Names(root, filepath.Join(root, filepath.FromSlash(clean))) {
 		return reasonInDataDir
 	}
 	return m.unfitSize(f.Size)
+}
+
+// unfitName is why a file of the path rel, which is one, is not taken from another bridge
+// for what it is called, and empty where it is.
+func (m *Manager) unfitName(root, rel string) string {
+	if !norm.NFC.IsNormalString(rel) {
+		return reasonNotNFC
+	}
+	return m.unprovable(root, rel)
 }
 
 // unplaceable is why no commit could bring the file rel into root, whatever was sent
@@ -570,6 +593,8 @@ func notStored(err error) string {
 		return "it is not known yet to be synced to the disk"
 	case errors.Is(err, errIndex):
 		return errIndex.Error()
+	case errors.Is(err, errNotProved):
+		return errNotProved.Error()
 	}
 	return "its folder could not be synced to the disk yet: " + pathless(err)
 }
@@ -595,7 +620,11 @@ func (m *Manager) settle(ctx context.Context, rec manifest.UploadReceipt, synced
 // always the whole chain, since nothing remembers which of them is new. synced
 // holds the answers of a request that read its receipts, and so found their
 // files in place, before its first sync; without one each folder is synced here.
+// No sync does it for a file that waits for the proof document (errNotProved).
 func (m *Manager) syncUp(rec manifest.UploadReceipt, synced map[string]error) error {
+	if m.byProof(rec) {
+		return errNotProved
+	}
 	top := filepath.Clean(rec.Root)
 	for at := fileOf(rec); at != top && at != filepath.Dir(at); at = filepath.Dir(at) {
 		dir := filepath.Dir(at)

@@ -321,13 +321,18 @@ func TestShardFlagsCannotOverrideTags(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, edit := range []string{
-		"RACE_FLAGS=(-race -timeout 30m -tags other)",
-		"RACE_FLAGS=(-race -timeout 30m)\nRACE_FLAGS+=(-tags other)",
-	} {
-		put(t, root, name, strings.Replace(string(b), "RACE_FLAGS=(-race -timeout 30m)", edit, 1))
-		if err := checkBuildTags(root); err == nil {
-			t.Fatal("overriding shard tags accepted")
+	for _, flags := range []string{"TEST_FLAGS=(-race -timeout 30m)", "TEST_FLAGS=(-timeout 45m)"} {
+		if strings.Count(string(b), flags) != 1 {
+			t.Fatalf("mutation missed: %s", flags)
+		}
+		for _, edit := range []string{
+			strings.TrimSuffix(flags, ")") + " -tags other)",
+			flags + "\n    TEST_FLAGS+=(-tags other)",
+		} {
+			put(t, root, name, strings.Replace(string(b), flags, edit, 1))
+			if err := checkBuildTags(root); err == nil {
+				t.Fatalf("overriding shard tags accepted: %s", edit)
+			}
 		}
 	}
 }

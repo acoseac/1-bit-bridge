@@ -160,6 +160,12 @@ type Config struct {
 	// filedReceiver is upload.receiver as that file writes it, before any
 	// variable, which the same writers save (backlog B2023). Clone copies it.
 	filedReceiver bool
+	// filedReceiverProof and filedReceiverBacklog are
+	// upload.receiverProofFile and upload.receiverMaxBacklogBytes as that file
+	// writes them, before any variable, which the same writers save (backlog
+	// B2023). Clone copies them.
+	filedReceiverProof   string
+	filedReceiverBacklog int64
 }
 
 // OutputConfig is the bridge reporting the player beside it. MPD is
@@ -694,6 +700,24 @@ type UploadConfig struct {
 	// change takes a restart, and no console page or API shows or writes it. A
 	// demo bridge receives nothing whatever it says.
 	Receiver bool `yaml:"receiver,omitempty"`
+
+	// ReceiverProofFile names the document in which another program lists the
+	// files the storage behind the library has shown it, for a first library
+	// root that is a mount of remote storage, where a synced file is not a
+	// stored one yet (backlog B2023; internal/upload, receiver_proof.go). With
+	// it the receiver brings a file in by a claim and a plain rename, answers
+	// `received`, and says `stored` on that document's word alone; this bridge
+	// must be the only writer there, and StagingDir must be set. Absolute, never
+	// resolved beside the config file. Empty, the default, changes nothing. Read
+	// at startup only, with Receiver on and on no demo (CheckUploadReceiverProof),
+	// and no console page or API shows or writes it.
+	ReceiverProofFile string `yaml:"receiverProofFile,omitempty"`
+
+	// ReceiverMaxBacklogBytes is how much may wait for that document before the
+	// receiver asks its senders to wait as well: 0 and anything below it are
+	// internal/upload's default, 20 GiB. It means nothing without
+	// ReceiverProofFile, and is read, shown and written as that one is.
+	ReceiverMaxBacklogBytes int64 `yaml:"receiverMaxBacklogBytes,omitempty"`
 }
 
 // AtlasConfig governs the optional rich-tier Atlas metadata integration
@@ -3318,6 +3342,8 @@ func loadData(path string, data []byte) (*Config, error) {
 	cfg.filedLibraryLimitFile = cfg.Upload.LibraryLimitFile
 	cfg.filedCloudCopy = cfg.CloudCopy
 	cfg.filedReceiver = cfg.Upload.Receiver
+	cfg.filedReceiverProof = cfg.Upload.ReceiverProofFile
+	cfg.filedReceiverBacklog = cfg.Upload.ReceiverMaxBacklogBytes
 	cfg.applyDefaults()
 	cfg.applyEnvOverrides()
 	absPath, err := filepath.Abs(path)
@@ -3462,6 +3488,12 @@ func (c *Config) resolvePaths(baseDir string) {
 	c.Upscale.TempDir = ResolvePath(baseDir, c.Upscale.TempDir)
 	c.Upload.StagingDir = ResolvePath(baseDir, c.Upload.StagingDir)
 	c.Upload.LibraryLimitFile = ResolvePath(baseDir, c.Upload.LibraryLimitFile)
+	// The one path that is not resolved: serve refuses a relative one
+	// (CheckUploadReceiverProof), since the program that writes the document
+	// has a folder of its own to resolve it in (backlog B2023).
+	if filepath.IsAbs(c.Upload.ReceiverProofFile) {
+		c.Upload.ReceiverProofFile = filepath.Clean(c.Upload.ReceiverProofFile)
+	}
 	// Direct media's paths (backlog B1004), so a variable's relative or
 	// unclean path resolves and cleans as the file's does, and libraryRoot
 	// compares with libraryRoots as both are written here.
@@ -4525,6 +4557,54 @@ func (c *Config) CheckUploadStagingOverlap(chosen ...string) error {
 // the live holder has saved it (KeepFiledSwitches).
 func (c *Config) CheckFiledStagingOverlap(chosen string) error {
 	return (&Config{Upload: UploadConfig{StagingDir: c.filedStagingAt}}).CheckUploadStagingOverlap(chosen)
+}
+
+// CheckUploadReceiverProof refuses an upload.receiverProofFile the bridge could
+// not use as it stands, naming the settings and no path (backlog B2023): a
+// relative one, one whose folder, its links resolved, lies in the library, where
+// whoever may write music could write the proof of it, and one without an
+// upload.stagingDir, since a mount that answers every sync with success keeps no
+// record of what is on its way. It opens nothing: the document comes and goes
+// with the program that writes it. Serve and its settings check ask it of the
+// config they start with, and whatever adds a library root before it changes
+// anything: chosen is a folder the config does not name yet. Without a receiver,
+// and on a demo, which never receives, the setting has no effect, and nothing is
+// refused.
+func (c *Config) CheckUploadReceiverProof(chosen ...string) error {
+	file := c.Upload.ReceiverProofFile
+	switch {
+	case file == "" || !c.Upload.Receiver || c.Demo.Enabled:
+		return nil
+	case !filepath.IsAbs(file):
+		return errors.New("upload.receiverProofFile: it must be an absolute path")
+	case fsutil.IsUnderAny(filepath.Dir(file), slices.Concat(chosen, c.LibraryRoots)) != "":
+		return errors.New("upload.receiverProofFile: it must not lie in a library folder")
+	case c.Upload.StagingDir == "":
+		return errors.New("upload.receiverProofFile needs upload.stagingDir too, a folder on a disk of this machine's own: set both, or neither")
+	}
+	return nil
+}
+
+// CheckFiledReceiverProof refuses a folder about to join the library that holds
+// the upload.receiverProofFile the config file at path names now, whatever a
+// variable of this process says: a save leaves that one in the file
+// (filedEnvValues, KeepFiledSwitches), and a start without the variable would not
+// come up on it. Such a start can lose the other variables too, so it is asked
+// where this process or the file receives music, and spared where both are a
+// demo's. A file that cannot be read or decoded refuses nothing here: the save
+// refuses it itself.
+func (c *Config) CheckFiledReceiverProof(path, chosen string) error {
+	var own Config
+	raw, err := readConfigFile(path)
+	if err != nil || DecodeFile(raw, &own) != nil {
+		return nil
+	}
+	file := own.Upload.ReceiverProofFile
+	receives := (own.Upload.Receiver || c.Upload.Receiver) && !(own.Demo.Enabled && c.Demo.Enabled)
+	if receives && filepath.IsAbs(file) && fsutil.IsUnderAny(filepath.Dir(file), []string{chosen}) != "" {
+		return errors.New("upload.receiverProofFile as the config file has it: it must not lie in a library folder")
+	}
+	return nil
 }
 
 // maxCustomEndpointHostLen caps the per-entry hostname at the RFC 1035

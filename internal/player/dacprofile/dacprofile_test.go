@@ -378,10 +378,10 @@ func TestNoTwoProfilesMatchOneIdentity(t *testing.T) {
 // so the FiiO BTR17's (B1116), the FiiO BTR15's (B1143), the Fosi Audio
 // MD3's (B1179), the iBasso Jr. Macaron's (B1197), the Questyle M12i's
 // (B1301), the FiiO Q1 Mark II's (B1340), the Questyle M15i's (B1420), the
-// iBasso DC07 Ultra's (B1777) and the Snowsky Melody's (B1786), each of them
-// added as an iOS-only row, are also held by their IDs: no match alternative,
-// native claim or timing, which a match given one would allow while taking it
-// out of the rows tried.
+// iBasso DC07 Ultra's (B1777), the Snowsky Melody's (B1786) and the FiiO K13
+// R2R's (B2035), each of them added as an iOS-only row, are also held by their
+// IDs: no match alternative, native claim or timing, which a match given one
+// would allow while taking it out of the rows tried.
 func TestAnIOSOnlyRowMatchesNoUnit(t *testing.T) {
 	db := mustDefault(t)
 	iosOnly := map[string]bool{}
@@ -407,7 +407,7 @@ func TestAnIOSOnlyRowMatchesNoUnit(t *testing.T) {
 	if len(iosOnly) == 0 {
 		t.Fatal("the embedded database holds no iOS-only row, so nothing was checked")
 	}
-	for _, id := range []string{"fiio.btr17", "fiio.btr15", "fosiaudio.md3", "ibasso.jrmacaron", "questyle.m12i", "fiio.q1markii", "questyle.m15i", "ibasso.dc07ultra", "snowsky.melody"} {
+	for _, id := range []string{"fiio.btr17", "fiio.btr15", "fosiaudio.md3", "ibasso.jrmacaron", "questyle.m12i", "fiio.q1markii", "questyle.m15i", "ibasso.dc07ultra", "snowsky.melody", "fiio.k13r2r"} {
 		if i := slices.IndexFunc(db.Profiles, func(p Profile) bool { return p.ID == id }); i < 0 {
 			t.Errorf("the embedded database holds no %s row", id)
 		} else if p := db.Profiles[i]; p.Match == nil || len(p.Match) != 0 || p.Native != nil || p.Timing != nil {
@@ -419,6 +419,43 @@ func TestAnIOSOnlyRowMatchesNoUnit(t *testing.T) {
 		if p, ok := db.Match(u); ok && iosOnly[p.ID] {
 			t.Errorf("the unit %q is known as the iOS-only row %s", u.Key.Canonical(), p.ID)
 		}
+	}
+}
+
+// TestAListeningNamesTheRunItsRowCameFrom: a row whose DoP claim rests on a
+// wizard submission names the same run, its day, app and iOS alike, in its
+// source, at the head of its ios line and, by the day, in each of its dop
+// line's submission clauses. The export carries the clauses' days alone, so a
+// source naming another run would change nothing the parity reads (B2035).
+func TestAListeningNamesTheRunItsRowCameFrom(t *testing.T) {
+	const wizard = "wizard submission "
+	seen := 0
+	for _, p := range mustDefault(t).Profiles {
+		if p.DoP == nil || p.DoP.Source.Kind != SourceListening || !strings.HasPrefix(p.DoP.Source.Ref, wizard) {
+			continue
+		}
+		seen++
+		ref := p.DoP.Source.Ref
+		if !slices.ContainsFunc(p.Provenance, func(line string) bool { return strings.HasPrefix(line, "ios: "+ref+": ") }) {
+			t.Errorf("%s: no ios line opens with its listening, %q", p.ID, ref)
+		}
+		day, _, _ := strings.Cut(strings.TrimPrefix(ref, wizard), " ")
+		clauses := 0
+		for _, c := range p.Credits() {
+			if c.Kind != "submission" {
+				continue
+			}
+			clauses++
+			if c.Date != day {
+				t.Errorf("%s: %q credits the submission of %s, its listening that of %s", p.ID, c.clause, c.Date, day)
+			}
+		}
+		if clauses == 0 {
+			t.Errorf("%s: its dop line credits no submission", p.ID)
+		}
+	}
+	if seen == 0 {
+		t.Fatal("no row rests on a wizard submission, so nothing was checked")
 	}
 }
 

@@ -6801,7 +6801,8 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		upload.WithLibraryLimitFile(cfg.Upload.LibraryLimitFile),
 		upload.WithDataDir(dataDir),
 		upload.WithRootGuard(writeGuard),
-		upload.WithReceipts(manifestStore))
+		upload.WithReceipts(manifestStore),
+		receiverProof(cfg, manifestStore))
 	// A restore and a commit of one path share the commit's destination lock.
 	// Trash is built first (the 507 needs it), so the bind is applied after
 	// the upload manager exists.
@@ -7305,7 +7306,7 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 	}
 
 	// Music from another bridge, where upload.receiver is on as serve starts.
-	if cfg.Upload.Receiver && !cfg.Demo.Enabled {
+	if takesUploads(cfg) {
 		startUploadReceiver(scanCtx, &bgWriters, apiSrv, uploadMgr, scanner, adminSrv.InvalidateLibraryCatalog)
 	}
 

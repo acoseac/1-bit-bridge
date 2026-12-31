@@ -118,6 +118,7 @@ func (s *Server) receiver(r *http.Request) *upload.Receiver {
 
 type uploadCapacityDTO struct {
 	AvailableBytes  *int64 `json:"availableBytes,omitempty"` // left out where it cannot be told
+	BacklogBytes    *int64 `json:"backlogBytes,omitempty"`   // left out where no proof document is asked (upload.WithReceiverProof)
 	MaxFileBytes    int64  `json:"maxFileBytes"`
 	MaxSessionFiles int    `json:"maxSessionFiles"`
 	ChunkBytes      int64  `json:"chunkBytes"`
@@ -233,8 +234,13 @@ func (s *Server) uploadCapacity(w http.ResponseWriter, r *http.Request) {
 		writeUploadFailure(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, uploadCapacityDTO{AvailableBytes: c.Available, MaxFileBytes: c.MaxFileBytes,
-		MaxSessionFiles: c.MaxSessionFiles, ChunkBytes: c.ChunkBytes})
+	backlog, err := s.receiver(r).Backlog(r.Context())
+	if err != nil {
+		writeUploadFailure(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, uploadCapacityDTO{AvailableBytes: c.Available, BacklogBytes: backlog,
+		MaxFileBytes: c.MaxFileBytes, MaxSessionFiles: c.MaxSessionFiles, ChunkBytes: c.ChunkBytes})
 }
 
 // POST /v1/uploads/check
@@ -416,6 +422,9 @@ func writeUploadFailure(w http.ResponseWriter, r *http.Request, err error) {
 			FreeBytes: space.FreeBytes, NeededBytes: space.NeedBytes, ReclaimableBytes: space.ReclaimableBytes})
 	case errors.Is(err, upload.ErrNoSpace): // the probe failed, which is not "full"
 		writeErrorLog(w, r, http.StatusServiceUnavailable, "space_unknown", "this bridge cannot tell how much room it has", withoutPath{err})
+	case errors.Is(err, upload.ErrBacklogFull): // nothing has failed: what waits is confirmed by itself
+		w.Header().Set("Retry-After", "60")
+		writeError(w, http.StatusTooManyRequests, "backlog_full", "too much of what this bridge received still waits for the storage to confirm it; ask again later")
 	case errors.Is(err, upload.ErrTooLarge):
 		writeError(w, http.StatusRequestEntityTooLarge, "too_large", err.Error())
 	case errors.Is(err, upload.ErrInvalidPath):

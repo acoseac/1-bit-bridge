@@ -2932,6 +2932,29 @@ var migrations = []migration{
 			ON upload_receipts(root, path) WHERE stored_at IS NULL;
 		`,
 	},
+	{
+		// v67 keeps with each receipt what proves its file stored (backlog
+		// B2023): 0, this bridge's own sync, as for every row there is, or 1,
+		// the proof document of a library on mounted remote storage
+		// (upload.receiverProofFile). The step changes no receipt. The partial
+		// index holds the rows that wait for that document alone, the one that
+		// waits longest first, with the sizes that are added up each time and the
+		// two columns its WHERE names, without which that sum reads every row too.
+		//
+		// Append-only / idempotent per the ladder contract.
+		version: 67,
+		name:    "upload_receipts.proof (what proves a received file stored)",
+		sql:     `-- the column is added in post() for idempotency, and its index after it; see migration v9 docblock`,
+		post: func(db *sql.DB) error {
+			if err := addColumnsIfMissing(db, "upload_receipts",
+				tableColumn{"proof", "ALTER TABLE upload_receipts ADD COLUMN proof INTEGER NOT NULL DEFAULT 0"}); err != nil {
+				return err
+			}
+			_, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_upload_receipts_unproven
+				ON upload_receipts(root, received_at, path, size, stored_at, proof) WHERE stored_at IS NULL AND proof = 1`)
+			return err
+		},
+	},
 }
 
 func migrateIdentifiedHistoryV64(db *sql.DB) error {
