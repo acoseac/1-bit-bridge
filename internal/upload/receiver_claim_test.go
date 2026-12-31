@@ -408,8 +408,11 @@ func TestStorageThatKeepsNoClaimIsRefusedAtOnce(t *testing.T) {
 
 func (b *mountedBridge) wantBacklog(t *testing.T, when string, want int64) {
 	t.Helper()
-	if got, err := b.Receiver(sender).Backlog(t.Context()); err != nil || got == nil || *got != want {
-		t.Errorf("%s the backlog is %v (%v), want %d", when, got, err, want)
+	got, err := b.Receiver(sender).Backlog(t.Context())
+	if err != nil || got == nil {
+		t.Errorf("%s the backlog is not told (%v), want %d", when, err, want)
+	} else if *got != want {
+		t.Errorf("%s the backlog is %d, want %d", when, *got, want)
 	}
 }
 
