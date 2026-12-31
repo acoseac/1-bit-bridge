@@ -4736,6 +4736,11 @@ S.TestTheMenuClosesWithItsPage = async () => {
   win.dispatchEvent({ type: "pagehide", persisted: true });
   await settle();
   check("so does a page the browser keeps for Back", !menu().open);
+  await openSong(0);
+  menu().escape();
+  await openSong(1);
+  check("another song's opened before the browser has told of the closing stands, whole", menu().open && menu().textContent.startsWith("Song 2") && menuItems().length === 4, menu().textContent);
+  await escapes();
   await navigate(doc.getElementById("primary-nav").querySelector('a[href="/stats"]'));
   await back();
   check("back from an operator page there is one menu and one message line still", !!songRow(0) && [doc.querySelectorAll("dialog"), doc.querySelectorAll(".player-say")].every((n) => n.length === 1));
@@ -5033,6 +5038,14 @@ S.TestWhatComesUnderAnOpenMenuIsSaidAsItCloses = async () => {
     posts.set(HEARTS, saves);
     if (!error) { await openSong(1); await pressItem("Remove from favorites"); await advance(6000); }
   }
+  // The browser tells of a menu's closing in a task of its own: an answer can come before that.
+  const list = await pressedIn(0, TO_LIST, "Add to playlist…", LIST);
+  await escapes();
+  heart = await pressedIn(1, HEARTS, "Add to favorites");
+  await list();
+  posts.set(HEARTS, () => { menu().escape(); return noAnswer(); });
+  await heart();
+  check("an error that comes just as the menu closes is said, not the success that waited there", !menu().open && said() === unknown && !dismissal().hidden, said());
 };
 
 S.TestANameRefusedOnceItsMenuIsClosedIsSaidOnTheLine = async () => {
@@ -5041,8 +5054,9 @@ S.TestANameRefusedOnceItsMenuIsClosedIsSaidOnTheLine = async () => {
   const taken = "A playlist has that name already.";
   const bad = "A playlist needs a name, at most 1,024 bytes long.";
   for (const [answer, words] of [[refuses(409, "playlist_name_taken", taken, { id: "n", name: "Late Night" }), taken], [refuses(400, "bad_name", bad), bad]]) {
-    for (const another of [false, true]) {
-      posts.set(LISTS, answer);
+    // The browser tells of a closing in a task of its own, so the last of these finds the field there still.
+    for (const [when, another, own] of [["with no menu open, said at once"], ["said as another song's menu closes", true], ["said where its own menu closes just as it comes", false, true]]) {
+      posts.set(LISTS, (e) => { if (own) menu().escape(); return answer(e); });
       await openSong(0);
       await pressItem("Add to playlist…");
       await pressItem("New playlist…");
@@ -5050,7 +5064,7 @@ S.TestANameRefusedOnceItsMenuIsClosedIsSaidOnTheLine = async () => {
       const release = hold(LISTS);
       menu().querySelector("form").fire("submit");
       await settle();
-      await escapes();
+      if (!own) await escapes();
       if (another) await openSong(1);
       const before = menu().textContent;
       release();
@@ -5059,7 +5073,7 @@ S.TestANameRefusedOnceItsMenuIsClosedIsSaidOnTheLine = async () => {
         check(`under another song's menu, which stays as it is: ${words}`, menu().open && menu().textContent === before && before.startsWith("Song 2") && said() === "", [menu().textContent, said()]);
         await escapes();
       }
-      check(`${another ? "said as that one closes" : "with no menu open, said at once"}, until it is dismissed: ${words}`, !menu().open && said() === words && !dismissal().hidden, [said(), dismissal().hidden]);
+      check(`${when}, until it is dismissed: ${words}`, !menu().open && said() === words && !dismissal().hidden, [said(), dismissal().hidden]);
       await open(dismissal());
     }
   }

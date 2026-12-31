@@ -50,9 +50,9 @@ func TestANewPlaylistIsNamedAndATakenNameOffered(t *testing.T) { menuScenario(t,
 // TestTheMenuClosesWithItsPage: a redraw of its page leaves the menu open; a
 // change of the page, a press beside it, its Download and a page the browser
 // keeps for Back close it. The focus goes back to its button, or to the
-// page's heading where that is gone; and a page swapped in over an operator
-// page brings no second menu.
-func TestTheMenuClosesWithItsPage(t *testing.T) { menuScenario(t, 8) }
+// page's heading where that is gone; a menu opened as another closes stands;
+// and a page swapped in over an operator page brings no second menu.
+func TestTheMenuClosesWithItsPage(t *testing.T) { menuScenario(t, 9) }
 
 // TestASavesAnswerFindsThePageAsItIsThen: a list drawn again while a heart's
 // request is out has the heart, one whose rows were read before the save too;
@@ -129,13 +129,14 @@ func TestAnAnswerClosesOnlyTheMenuItWasPressedIn(t *testing.T) { menuScenario(t,
 
 // TestWhatComesUnderAnOpenMenuIsSaidAsItCloses: the page under a menu is inert,
 // so what comes meanwhile is said once it closes, for six seconds from then; of
-// several an error before a success, until it is dismissed, else the latest.
-func TestWhatComesUnderAnOpenMenuIsSaidAsItCloses(t *testing.T) { menuScenario(t, 11) }
+// several, one that comes as it closes among them, an error before a success,
+// until it is dismissed, else the latest.
+func TestWhatComesUnderAnOpenMenuIsSaidAsItCloses(t *testing.T) { menuScenario(t, 12) }
 
 // TestANameRefusedOnceItsMenuIsClosedIsSaidOnTheLine: the words that stand beside
 // the name's field while its menu is open are said on the line once it is
-// closed, and another song's menu stays as it is.
-func TestANameRefusedOnceItsMenuIsClosedIsSaidOnTheLine(t *testing.T) { menuScenario(t, 6) }
+// closed, by an Escape as they come too, and another song's menu stays as it is.
+func TestANameRefusedOnceItsMenuIsClosedIsSaidOnTheLine(t *testing.T) { menuScenario(t, 8) }
 
 // TestAHeartTakenAwayLeavesItsSongOnTheFavorites: on the Favorites page the
 // song stays where it is, without its heart, so that a second press undoes a

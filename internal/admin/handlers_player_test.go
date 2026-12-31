@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/config"
+	"github.com/acoseac/1-bit-bridge/internal/logging/loggingtest"
 	"github.com/acoseac/1-bit-bridge/internal/manifest"
 	"github.com/acoseac/1-bit-bridge/internal/transcode"
 )
@@ -650,6 +651,45 @@ func TestASongTheSearchFoundIsARowLikeAnyOther(t *testing.T) {
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("hit %d, %s:\n got %v\nwant %v", i, h.Path, got, want)
 		}
+	}
+}
+
+// TestASearchWhoseRowsCannotBeReadKeepsItsHits: every song the search found is
+// there, in its order, with what the index says of it, as before they were rows,
+// and the log says why there is no more.
+func TestASearchWhoseRowsCannotBeReadKeepsItsHits(t *testing.T) {
+	srv, _, _ := newTestServer(t)
+	seedCollectionLibrary(t, srv.deps.Manifest)
+	search := func() (hits []map[string]any) {
+		t.Helper()
+		w, body := playerGet(t, srv, "/api/player/search?q=Artist")
+		if w.Code != http.StatusOK || body["tracksAvailable"] != true {
+			t.Fatalf("= %d %s", w.Code, w.Body)
+		}
+		for _, hit := range body["tracks"].([]any) {
+			hits = append(hits, hit.(map[string]any))
+		}
+		return hits
+	}
+	want := search()
+	for _, hit := range want {
+		if hit["play"] == nil || hit["albumId"] == nil {
+			t.Fatalf("premise: each hit is a row, of an album: %v", hit)
+		}
+		maps.DeleteFunc(hit, func(field string, _ any) bool {
+			return !slices.Contains([]string{"path", "title", "artist", "album", "albumId"}, field)
+		})
+	}
+	// The rows join this table, and neither the index nor the catalog, made by now, reads it.
+	if _, err := libraryDB(t, srv).ExecContext(t.Context(), `ALTER TABLE upnp_track_routing RENAME TO gone`); err != nil {
+		t.Fatal(err)
+	}
+	logs := loggingtest.Record(t)
+	if got := search(); len(got) == 0 || !reflect.DeepEqual(got, want) {
+		t.Errorf("with no rows to read:\n got %v\nwant %v", got, want)
+	}
+	if len(logs.Carrying("player search: the songs' rows")) == 0 {
+		t.Error("the log doesn't say that the rows cannot be read")
 	}
 }
 
