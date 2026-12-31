@@ -34,9 +34,9 @@ func (m *heartMarks) song(path string) bool {
 // album reports whether the album of that id is one.
 func (m *heartMarks) album(id string) bool { return m != nil && m.albums[id] }
 
-// readHearts is the marks as they stand now. The rows are read once for each
-// change of the favorites, whoever asks first: every other call reads the
-// revision alone.
+// readHearts is the marks as they stand now. The rows are read again only after
+// a change of the favorites: a call that finds the marks of this revision reads
+// the revision alone.
 func (s *Server) readHearts(ctx context.Context) (*heartMarks, error) {
 	have := s.heartsRead.Load()
 	doc, same, err := s.deps.Manifest.ReadFavoritesIfUnchanged(ctx, func(epoch string, revision int64, stored bool) bool {

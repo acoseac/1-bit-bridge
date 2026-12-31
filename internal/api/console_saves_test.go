@@ -1,12 +1,21 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/acoseac/1-bit-bridge/internal/admin"
+	"github.com/acoseac/1-bit-bridge/internal/auth"
+	"github.com/acoseac/1-bit-bridge/internal/config"
+	bridgefs "github.com/acoseac/1-bit-bridge/internal/fs"
 	"github.com/acoseac/1-bit-bridge/internal/manifest"
 )
 
@@ -156,6 +165,105 @@ func TestAPhonesPutOverAnOldReadMeetsTheConsolesSong(t *testing.T) {
 	var now playlistDTO
 	answerOf(t, srv, http.MethodGet, route, token, dt, "", http.StatusOK, &now)
 	requireItems(t, "the playlist", now.Items, want)
+}
+
+// consoleOver is the console over store: it sends one save as the console's page
+// does, and answers its status and body.
+func consoleOver(t *testing.T, store *manifest.Store) func(route string, body any) (int, map[string]any) {
+	t.Helper()
+	dir := t.TempDir()
+	cfg := &config.Config{
+		LibraryRoots: []string{t.TempDir()}, DataDir: dir,
+		ListenAddress: "127.0.0.1:7788", AdminAddress: "127.0.0.1:7789",
+	}
+	tokens, err := auth.OpenStore(filepath.Join(dir, "tokens.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	console, err := admin.New(admin.Deps{
+		CfgHolder: config.NewRuntimeConfig(cfg), CfgPath: filepath.Join(dir, "bridge.yaml"),
+		Auth: tokens, UploadTokens: auth.NewUploadStore(filepath.Join(dir, "upload-tokens.json")), Manifest: store,
+		Scanner: manifest.NewScanner(cfg.LibraryRoots, store, ""), Resolver: bridgefs.New(cfg.LibraryRoots),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func(route string, body any) (int, map[string]any) {
+		t.Helper()
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, route, bytes.NewReader(raw))
+		req.RemoteAddr, req.Host = "127.0.0.1:51000", cfg.AdminAddress
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		console.Handler().ServeHTTP(rec, req)
+		var answer map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &answer); err != nil {
+			t.Fatalf("POST %s = %d %q", route, rec.Code, rec.Body)
+		}
+		return rec.Code, answer
+	}
+}
+
+// TestWhatTheConsoleSavedIsTheSameAfterAPhonesPut: a PUT writes each backslash
+// of a path as a slash, so an entry for a song whose file name holds one would
+// name another song after it: here the one beside it. The console saves no such
+// song, and a phone that sends back what it read changes nothing.
+func TestWhatTheConsoleSavedIsTheSameAfterAPhonesPut(t *testing.T) {
+	token, dt, srv := newPlaylistTestServer(t)
+	store := srv.playlistStore.(*manifest.Store)
+	srv.WithFavoritesStore(store)
+	const odd, other, fine = `Mix/Side A\B.flac`, "Mix/Side A/B.flac", "Mix/02.flac"
+	for _, path := range []string{odd, other, fine} {
+		if err := store.UpsertTrack(t.Context(), &manifest.Track{
+			Path: path, Title: path, Artist: "Artist", Codec: "FLAC", Size: 1000, ModTime: time.Unix(1, 0),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save := consoleOver(t, store)
+	code, made := save("/api/player/playlists", map[string]any{"name": "Late Night", "tracks": []string{odd, fine}})
+	id, _ := made["id"].(string)
+	if code != http.StatusOK || id == "" {
+		t.Fatalf("a new playlist = %d %v", code, made)
+	}
+	for _, path := range []string{odd, fine} {
+		save("/api/player/favorites", map[string]any{"track": path, "favorite": true})
+	}
+
+	route := "/v1/playlists/" + id
+	var list, listAfter playlistDTO
+	answerOf(t, srv, http.MethodGet, route, token, dt, "", http.StatusOK, &list)
+	sent := list
+	sent.BaseLastModifiedAt, sent.LastModifiedAt = &list.LastModifiedAt, list.LastModifiedAt+1
+	var stored playlistStoredResponse
+	answerOf(t, srv, http.MethodPut, route, token, dt, appJSON(t, sent), http.StatusOK, &stored)
+	answerOf(t, srv, http.MethodGet, route, token, dt, "", http.StatusOK, &listAfter)
+	requireItems(t, "the playlist after the phone's PUT", listAfter.Items, list.Items)
+
+	var hearts, heartsAfter favoritesDTO
+	answerOf(t, srv, http.MethodGet, "/v1/favorites", token, dt, "", http.StatusOK, &hearts)
+	back := hearts
+	back.BaseRevision, back.LastModifiedAt = &hearts.Revision, 1767139200000000000
+	var kept favoritesStoredResponse
+	answerOf(t, srv, http.MethodPut, "/v1/favorites", token, dt, appJSON(t, back), http.StatusOK, &kept)
+	answerOf(t, srv, http.MethodGet, "/v1/favorites", token, dt, "", http.StatusOK, &heartsAfter)
+	if !slices.Equal(heartsAfter.Tracks, hearts.Tracks) {
+		t.Errorf("the favorites after the phone's PUT are %+v\nand were %+v", heartsAfter.Tracks, hearts.Tracks)
+	}
+
+	saved := make([]string, 0, 4)
+	for _, it := range list.Items {
+		saved = append(saved, it.Path)
+	}
+	for _, f := range hearts.Tracks {
+		saved = append(saved, f.Path)
+	}
+	if want := []string{fine, fine}; !slices.Equal(saved, want) {
+		t.Errorf("the console saved %q, want %q: in the playlist, and as a favorite", saved, want)
+	}
 }
 
 func requireItems(t *testing.T, what string, got, want []playlistItemDTO) {

@@ -103,8 +103,10 @@ func TestAHeartShowsOnEveryListOfThePlayer(t *testing.T) {
 	want("before", false)
 	seedFavorites(t, srv.deps.Manifest, []manifest.FavoriteTrackRow{{Path: "/a/ALPHA/01.FLAC", FavoritedAt: 1}}, nil)
 	want("with a phone's heart", true)
-	if rows := heartedRows(t, srv, "/api/player/favorites"); rows[plain] {
-		t.Errorf("the Favorites page marks %v", rows)
+	// The Favorites page looks an entry up by its path as it is written, so it
+	// has no row for this one: it counts it.
+	if _, page := playerGet(t, srv, "/api/player/favorites"); page["unresolvedTracks"] != 1.0 || len(page["tracks"].([]any)) != 0 {
+		t.Errorf("the Favorites page counts %v songs it can't show, beside %v: want the one", page["unresolvedTracks"], page["tracks"])
 	}
 	saved(t, srv, favoriteRoute, map[string]any{"track": hearted, "favorite": false})
 	want("with the heart taken away", false)
@@ -167,10 +169,10 @@ func TestAHeartBesideItsRemovalIsNone(t *testing.T) {
 	}
 }
 
-// TestTheFavoritesAreReadOnceForEachChange: the rows of the favorites are read
-// for the first list after a change and kept for all the others, whichever
-// device or console changed them.
-func TestTheFavoritesAreReadOnceForEachChange(t *testing.T) {
+// TestTheMarksReadStandUntilTheFavoritesChange: the marks made for the first
+// list after a change are the very ones every later list uses, and a change
+// brings new ones.
+func TestTheMarksReadStandUntilTheFavoritesChange(t *testing.T) {
 	srv, lists := heartLists(t)
 	askAll := func() *heartMarks {
 		t.Helper()
@@ -182,7 +184,7 @@ func TestTheFavoritesAreReadOnceForEachChange(t *testing.T) {
 				first = now
 			}
 			if now == nil || now != first {
-				t.Fatalf("GET %s read the favorites again, with nothing changed", target)
+				t.Fatalf("GET %s made the marks anew, with nothing changed", target)
 			}
 		}
 		return first

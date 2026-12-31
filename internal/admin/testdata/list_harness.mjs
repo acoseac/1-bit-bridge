@@ -4662,10 +4662,10 @@ S.TestANewPlaylistIsNamedAndATakenNameOffered = async () => {
   posts.set(LISTS, refuses(409, "playlist_name_taken", "There is one.", { id: "a", name: "<b>Late</b> & Night" }));
   await submit("<B>LATE</B> & night");
   check("a name that is taken says so, in the name the playlist has", menu().open && alert.textContent.startsWith("There is a playlist “<b>Late</b> & Night” already.") && said() === "", [alert.textContent, said()]);
-  posts.set(`${LISTS}/a/tracks`, () => ({ body: { id: "a", name: "<b>Late</b> & Night", added: 1, already: 0, leftOut: 0 } }));
+  posts.set(`${LISTS}/a/tracks`, () => ({ body: { id: "a", name: "<b>Late</b> & Night", added: 1, already: 0, leftOut: 0, backslash: 0 } }));
   await pressItem("Add to <b>Late</b> & Night");
   check("and offers to add to that one", same(sentTo(`${LISTS}/a/tracks`), [{ tracks: ["Lib/Menu/01.flac"] }]) && !menu().open && said() === "Added to <b>Late</b> & Night.", [said(), menu().open]);
-  posts.set(LISTS, () => ({ body: { id: "c", name: "Fresh", added: 1, already: 0, leftOut: 0 } }));
+  posts.set(LISTS, () => ({ body: { id: "c", name: "Fresh", added: 1, already: 0, leftOut: 0, backslash: 0 } }));
   await openSong(0);
   await pressItem("Add to playlist…");
   await pressItem("New playlist…");
@@ -4738,8 +4738,10 @@ S.TestASavesAnswerFindsThePageAsItIsThen = async () => {
 S.TestWhatAnAddToAPlaylistSays = async () => {
   await songsAt([song(1), song(2), song(3)]);
   gets.set(NAMES, () => ({ body: { playlists: [{ id: "n", name: "Late Night", count: 3 }] } }));
-  const did = (added, already, leftOut) => () => ({ body: { id: "n", name: "Late Night", added, already, leftOut } });
+  const did = (added, already, leftOut, backslash = 0) => () => ({ body: { id: "n", name: "Late Night", added, already, leftOut, backslash } });
   const gone = "not in this bridge's library any more.";
+  const renamed = "phones can't save a file name with a backslash in it.";
+  const alone = "This song's file name has a backslash in it, which phones can't save. Rename the file first.";
   const unknown = "It isn't known whether this was added: look at the playlist.";
   for (const [album, answer, words, error] of [
     [false, did(1, 0, 0), "Added to Late Night."],
@@ -4750,7 +4752,10 @@ S.TestWhatAnAddToAPlaylistSays = async () => {
     [true, did(0, 3, 0), "They're already in Late Night."],
     [true, did(1, 1, 1), `1 song added to Late Night, 1 was in it already. 1 song was left out: ${gone}`],
     [true, did(1, 0, 2), `1 song added to Late Night. 2 songs were left out: ${gone}`],
+    [true, did(1, 0, 2, 2), `1 song added to Late Night. 2 songs were left out: ${renamed}`],
+    [true, did(0, 1, 2, 1), `They're already in Late Night. 1 song was left out: ${gone} 1 song was left out: ${renamed}`],
     [false, refuses(404, "not_in_library", "This bridge's library doesn't have that any more."), "This bridge's library doesn't have that any more.", true],
+    [false, refuses(400, "backslash_in_name", alone), alone, true],
     [true, refuses(409, "playlist_full", "Nothing was added: the playlist would be larger than a phone can send back."), "Nothing was added: the playlist would be larger than a phone can send back.", true],
     [false, refuses(500, "internal", "internal error"), "The bridge couldn't save this: its log says why.", true],
     [false, noAnswer, unknown, true],
@@ -4832,7 +4837,7 @@ S.TestWhatIsAddedIsTheEditionShown = async () => {
   const [flac, dsd] = [[1, 2, 3].map((n) => song(n, { path: `Lib/Two/FLAC/0${n}.flac` })), [3, 1, 2].map((n) => dsdSong(n, { path: `Lib/Two/DSD/0${n}.dsf` }))];
   await songsAt([...flac, ...dsd]);
   gets.set(NAMES, () => ({ body: { playlists: [{ id: "n", name: "Late Night", count: 3 }] } }));
-  posts.set(`${LISTS}/n/tracks`, (e) => ({ body: { id: "n", name: "Late Night", added: e.body.tracks.length, already: 0, leftOut: 0 } }));
+  posts.set(`${LISTS}/n/tracks`, (e) => ({ body: { id: "n", name: "Late Night", added: e.body.tracks.length, already: 0, leftOut: 0, backslash: 0 } }));
   const pick = async (label) => { playerView().querySelectorAll(".edition-btn").find((b) => b.textContent === label).click(); await settle(); };
   const adds = async () => {
     await open(headButton("⋯"));

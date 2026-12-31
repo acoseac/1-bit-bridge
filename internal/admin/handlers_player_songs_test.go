@@ -23,6 +23,9 @@ const (
 	namesRoute       = "/api/player/playlist-names"
 )
 
+// tracksOf is addTracksRoute for the playlist id.
+func tracksOf(id string) string { return "/api/player/playlists/" + id + "/tracks" }
+
 // menuSave sends one save as the page does, and answers its status and body.
 func menuSave(t *testing.T, srv *Server, route string, body any) (int, map[string]any) {
 	t.Helper()
@@ -154,19 +157,10 @@ func TestEachPlaylistSaveRefusalHasItsWord(t *testing.T) {
 	srv, _, _ := newTestServer(t)
 	seedProvenancePlaylist(t, srv)
 	ctx, st := t.Context(), srv.deps.Manifest
-	const deletedID, fullID = "33333333-3333-4333-8333-333333333333", "44444444-4444-4444-8444-444444444444"
-	for _, p := range []struct {
-		id, name string
-		items    int
-	}{{deletedID, "Gone Fishing", 1}, {fullID, "Everything", manifest.MaxPlaylistItems}} {
-		items := make([]manifest.PlaylistItemRow, p.items)
-		for i := range items {
-			items[i] = manifest.PlaylistItemRow{Position: i, Path: fmt.Sprintf("x/%d", i)}
-		}
-		row := manifest.PlaylistRow{ID: p.id, Name: p.name, LastModifiedAt: time.Now().UnixNano()}
-		if err := st.UpsertPlaylist(ctx, testDeviceToken, row, items); err != nil {
-			t.Fatal(err)
-		}
+	const deletedID = "33333333-3333-4333-8333-333333333333"
+	deleted := manifest.PlaylistRow{ID: deletedID, Name: "Gone Fishing", LastModifiedAt: time.Now().UnixNano()}
+	if err := st.UpsertPlaylist(ctx, testDeviceToken, deleted, []manifest.PlaylistItemRow{{Path: "x/0"}}); err != nil {
+		t.Fatal(err)
 	}
 	if ok, err := st.TombstonePlaylist(ctx, deletedID, testDeviceToken); err != nil || !ok {
 		t.Fatalf("TombstonePlaylist = %v, %v", ok, err)
@@ -179,7 +173,6 @@ func TestEachPlaylistSaveRefusalHasItsWord(t *testing.T) {
 	for i := range many {
 		many[i] = fmt.Sprintf("x/%d.flac", i)
 	}
-	tracksOf := func(id string) string { return "/api/player/playlists/" + id + "/tracks" }
 	for _, c := range []struct {
 		name, route string
 		body        map[string]any
@@ -199,7 +192,6 @@ func TestEachPlaylistSaveRefusalHasItsWord(t *testing.T) {
 		{"a playlist that never was", tracksOf("55555555-5555-4555-8555-555555555555"), map[string]any{"tracks": one}, http.StatusNotFound, "not_found"},
 		{"a deleted one", tracksOf(deletedID), map[string]any{"tracks": one}, http.StatusNotFound, "not_found"},
 		{"an id longer than any", tracksOf(strings.Repeat("a", maxPlayerCollectionID+1)), map[string]any{"tracks": one}, http.StatusBadRequest, "bad_request"},
-		{"one that holds all a phone can send", tracksOf(fullID), map[string]any{"tracks": one}, http.StatusConflict, errCodePlaylistFull},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			status, got := menuSave(t, srv, c.route, c.body)
@@ -223,8 +215,134 @@ func TestEachPlaylistSaveRefusalHasItsWord(t *testing.T) {
 	}
 }
 
-// TestFiveThousandSongsGoInAtOnce is the edge the table above has the other
-// side of.
+// fullSizeOnly leaves a fixture of 50,000 rows to the builds without the race
+// detector, which finds nothing in a test on one goroutine and makes the rows
+// cost many times as much.
+func fullSizeOnly(t *testing.T) {
+	t.Helper()
+	if raceBuild {
+		t.Skip("50,000 rows are for a build without the race detector")
+	}
+}
+
+// TestAFullPlaylistTakesNoOtherSong is the refusal the table above leaves out,
+// since it takes as many entries as a phone can send.
+func TestAFullPlaylistTakesNoOtherSong(t *testing.T) {
+	fullSizeOnly(t)
+	srv, _, _ := newTestServer(t)
+	seedCollectionLibrary(t, srv.deps.Manifest)
+	const fullID = "44444444-4444-4444-8444-444444444444"
+	items := make([]manifest.PlaylistItemRow, manifest.MaxPlaylistItems)
+	for i := range items {
+		items[i] = manifest.PlaylistItemRow{Position: i, Path: fmt.Sprintf("x/%d", i)}
+	}
+	row := manifest.PlaylistRow{ID: fullID, Name: "Everything", LastModifiedAt: time.Now().UnixNano()}
+	if err := srv.deps.Manifest.UpsertPlaylist(t.Context(), testDeviceToken, row, items); err != nil {
+		t.Fatal(err)
+	}
+	status, got := menuSave(t, srv, tracksOf(fullID), map[string]any{"tracks": []string{"D/Delta/01.flac"}})
+	if status != http.StatusConflict || got["error"] != errCodePlaylistFull {
+		t.Fatalf("= %d %v, want 409 %s", status, got, errCodePlaylistFull)
+	}
+	if words, _ := got["message"].(string); words == "" {
+		t.Error("the refusal says nothing the page can show")
+	}
+	if _, after := storedItems(t, srv, fullID); !slices.Equal(after, items) {
+		t.Errorf("the refusal left %d entries, want the %d there were, as they were", len(after), len(items))
+	}
+}
+
+// A song whose file name holds a backslash, which Linux and macOS allow, and one
+// in such a folder.
+const (
+	backslashSong   = `Odd/Side A\B.flac`
+	backslashFolder = `Odd\Ends/01.flac`
+)
+
+// TestASongAPhoneWouldRenameIsNotSaved: a phone's PUT writes each backslash of a
+// path as a slash, so an entry for such a song would name another song, or none,
+// after the next of them. Beside others it is left out and counted apart from
+// what the library doesn't have. Where nothing is left to save, the refusal says
+// why.
+func TestASongAPhoneWouldRenameIsNotSaved(t *testing.T) {
+	srv, _, _ := newTestServer(t)
+	seedProvenancePlaylist(t, srv)
+	seedTracks(t, srv.deps.Manifest,
+		fixtureTrack(backslashSong, "Side A", "Odd", 44100, 16), fixtureTrack(backslashFolder, "One", "Ends", 44100, 16))
+	const fine, gone = "D/Delta/01.flac", "Gone/01.flac"
+
+	made := saved(t, srv, newPlaylistRoute, map[string]any{"name": "Mixed", "tracks": []string{backslashSong, fine, gone, backslashFolder}})
+	numbers(t, made, 1, 0, 3)
+	if made["backslash"] != 2.0 {
+		t.Errorf("%v of the 3 left out are said to be so for a backslash, want 2", made["backslash"])
+	}
+	if _, items := storedItems(t, srv, made["id"].(string)); len(items) != 1 || items[0].Path != fine {
+		t.Errorf("the new playlist holds %+v, want %s alone", items, fine)
+	}
+	added := saved(t, srv, addTracksRoute, map[string]any{"tracks": []string{fine, backslashSong}})
+	numbers(t, added, 1, 0, 1)
+	if added["backslash"] != 1.0 {
+		t.Errorf("%v left out for a backslash, want 1", added["backslash"])
+	}
+
+	const (
+		one     = "This song's file name has a backslash in it, which phones can't save. Rename the file first."
+		several = "None of these songs can be saved: phones can't save a file name with a backslash in it. Rename the files first."
+	)
+	_, before := storedItems(t, srv, provPlaylistID)
+	live := livePlaylists(t, srv)
+	for _, c := range []struct {
+		name, route string
+		body        map[string]any
+		words       string
+	}{
+		{"a new playlist of it alone", newPlaylistRoute, map[string]any{"name": "Odd", "tracks": []string{backslashSong}}, one},
+		{"it alone into a playlist", addTracksRoute, map[string]any{"tracks": []string{backslashSong}}, one},
+		{"it alone, named twice", addTracksRoute, map[string]any{"tracks": []string{backslashSong, backslashSong}}, one},
+		{"a song in such a folder", addTracksRoute, map[string]any{"tracks": []string{backslashFolder}}, one},
+		{"its heart", favoriteRoute, map[string]any{"track": backslashSong, "favorite": true}, one},
+		{"two such songs", addTracksRoute, map[string]any{"tracks": []string{backslashSong, backslashFolder}}, several},
+		{"one beside a song that is gone", addTracksRoute, map[string]any{"tracks": []string{gone, backslashSong}}, several},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			status, got := menuSave(t, srv, c.route, c.body)
+			if status != http.StatusBadRequest || got["error"] != "backslash_in_name" || got["message"] != c.words {
+				t.Errorf("= %d %v\nwant 400 backslash_in_name, %q", status, got, c.words)
+			}
+		})
+	}
+	if _, after := storedItems(t, srv, provPlaylistID); !slices.Equal(after, before) {
+		t.Errorf("a refusal changed the playlist: %+v", after)
+	}
+	if n := livePlaylists(t, srv); n != live {
+		t.Errorf("%d live playlists after the refusals, %d before", n, live)
+	}
+	if doc, err := srv.deps.Manifest.ReadFavorites(t.Context()); err != nil || doc.Stored {
+		t.Errorf("the refused heart left a document: %+v, %v", doc, err)
+	}
+	// Such a path that the library doesn't have is a song that is gone.
+	if status, got := menuSave(t, srv, addTracksRoute, map[string]any{"tracks": []string{`Gone\01.flac`}}); status != http.StatusNotFound || got["error"] != errCodeNotInLibrary {
+		t.Errorf("a path the library doesn't have = %d %v", status, got)
+	}
+}
+
+// TestAHeartOnASongAPhoneWouldRenameComesOff: no released build could give it
+// one, and what is stored is not rewritten. A press takes it off as any other.
+func TestAHeartOnASongAPhoneWouldRenameComesOff(t *testing.T) {
+	srv, _, _ := newTestServer(t)
+	seedTracks(t, srv.deps.Manifest, fixtureTrack(backslashSong, "Side A", "Odd", 44100, 16))
+	seedFavorites(t, srv.deps.Manifest, []manifest.FavoriteTrackRow{{Path: backslashSong, FavoritedAt: 1}}, nil)
+	if got := saved(t, srv, favoriteRoute, map[string]any{"track": backslashSong, "favorite": false}); got["changed"] != true || got["favorite"] != false {
+		t.Errorf("taking the heart off answered %v", got)
+	}
+	doc, err := srv.deps.Manifest.ReadFavorites(t.Context())
+	if err != nil || len(doc.Tracks) != 0 || len(doc.Tombstones) != 1 || doc.Tombstones[0].Path != backslashSong {
+		t.Errorf("stored %+v, %v: want no heart, and the mark of its removal", doc, err)
+	}
+}
+
+// TestFiveThousandSongsGoInAtOnce is the edge the table of refusals has the
+// other side of.
 func TestFiveThousandSongsGoInAtOnce(t *testing.T) {
 	srv, _, _ := newTestServer(t)
 	paths := make([]string, maxSavedTracks)

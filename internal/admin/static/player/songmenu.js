@@ -270,8 +270,11 @@ function addedWords(r, many) {
     words = `${many ? `${plural(r.added, "song")} added` : "Added"} to ${r.name}` +
       `${r.already ? `, ${r.already} ${were(r.already)} in it already` : ""}.`;
   }
-  if (!r.leftOut) return words;
-  return `${words} ${plural(r.leftOut, "song")} ${were(r.leftOut)} left out: not in this bridge's library any more.`;
+  for (const [n, why] of [
+    [r.leftOut - r.backslash, "not in this bridge's library any more"],
+    [r.backslash, "phones can't save a file name with a backslash in it"],
+  ]) if (n) words += ` ${plural(n, "song")} ${were(n)} left out: ${why}.`;
+  return words;
 }
 
 // ---- Favorites ----

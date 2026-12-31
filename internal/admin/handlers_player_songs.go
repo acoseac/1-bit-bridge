@@ -18,9 +18,9 @@ import (
 // These are a person's real playlists and favorites, and every phone takes this
 // bridge's copy of them. A list that a page sent back would lose whatever the
 // page could not show and whatever a phone changed since, on every device. So a
-// page says what to add or to change, and the store works on what it holds, in
-// one transaction. Songs are named by their paths, and their titles and artists
-// are the library's own.
+// page says what to add or to change, and the store works on what it holds, with
+// no other writer between its read and its write. Songs are named by their
+// paths, and their titles and artists are the library's own.
 
 // maxSavedTracks is how many songs one request may name.
 const maxSavedTracks = 5000
@@ -29,6 +29,7 @@ const maxSavedTracks = 5000
 const (
 	errCodeDemoReadOnly  = "demo_read_only"
 	errCodeNotInLibrary  = "not_in_library"
+	errCodeBackslash     = "backslash_in_name"
 	errCodeBadName       = "bad_name"
 	errCodeNameTaken     = "playlist_name_taken"
 	errCodePlaylistFull  = "playlist_full"
@@ -91,13 +92,16 @@ func (s *Server) apiPlayerPlaylistNames(w http.ResponseWriter, r *http.Request) 
 }
 
 // playerPlaylistSavedDTO is what became of the songs a request named, in
-// numbers: put in, in the playlist before, and not in this library.
+// numbers: put in, in the playlist before, and left out. Of those left out,
+// Backslash are in this library, under a name phones can't save, and the others
+// are not in it.
 type playerPlaylistSavedDTO struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Added   int    `json:"added"`
-	Already int    `json:"already"`
-	LeftOut int    `json:"leftOut"`
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Added     int    `json:"added"`
+	Already   int    `json:"already"`
+	LeftOut   int    `json:"leftOut"`
+	Backslash int    `json:"backslash"`
 }
 
 // playerNameTakenDTO is the refusal of a name that a playlist has, with that
@@ -119,7 +123,7 @@ func (s *Server) apiPlayerPlaylistCreate(w http.ResponseWriter, r *http.Request)
 	if !decodePlayerBodyWithin(w, r, playerRoutePlaylist, controlMaxBodyBytes, &body) {
 		return
 	}
-	songs, leftOut, ok := s.librarySongs(w, r, body.Tracks)
+	songs, left, ok := s.librarySongs(w, r, body.Tracks)
 	if !ok {
 		return
 	}
@@ -129,7 +133,7 @@ func (s *Server) apiPlayerPlaylistCreate(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	done, err := s.deps.Manifest.CreatePlaylist(r.Context(), manifest.ConsoleDeviceToken, id, body.Name, songs)
-	answerPlaylistSave(w, r, id, done, leftOut, err)
+	answerPlaylistSave(w, r, id, done, left, err)
 }
 
 // apiPlayerPlaylistAdd handles POST /api/player/playlists/{id}/tracks: the
@@ -146,21 +150,21 @@ func (s *Server) apiPlayerPlaylistAdd(w http.ResponseWriter, r *http.Request) {
 	if !decodePlayerBodyWithin(w, r, playerRoutePlaylist, controlMaxBodyBytes, &body) {
 		return
 	}
-	songs, leftOut, ok := s.librarySongs(w, r, body.Tracks)
+	songs, left, ok := s.librarySongs(w, r, body.Tracks)
 	if !ok {
 		return
 	}
 	done, err := s.deps.Manifest.AddToPlaylist(r.Context(), manifest.ConsoleDeviceToken, id, songs)
-	answerPlaylistSave(w, r, id, done, leftOut, err)
+	answerPlaylistSave(w, r, id, done, left, err)
 }
 
 // answerPlaylistSave says what became of a save into the playlist id.
-func answerPlaylistSave(w http.ResponseWriter, r *http.Request, id string, done manifest.PlaylistAdded, leftOut int, err error) {
+func answerPlaylistSave(w http.ResponseWriter, r *http.Request, id string, done manifest.PlaylistAdded, left songsLeftOut, err error) {
 	var taken *manifest.PlaylistNameTaken
 	switch {
 	case err == nil:
 		writeJSON(w, http.StatusOK, playerPlaylistSavedDTO{
-			ID: id, Name: done.Name, Added: done.Added, Already: done.Already, LeftOut: leftOut,
+			ID: id, Name: done.Name, Added: done.Added, Already: done.Already, LeftOut: left.all, Backslash: left.backslash,
 		})
 	case errors.As(err, &taken):
 		writeJSON(w, http.StatusConflict, playerNameTakenDTO{
@@ -178,30 +182,39 @@ func answerPlaylistSave(w http.ResponseWriter, r *http.Request, id string, done 
 	}
 }
 
+// songsLeftOut is how many songs of a request are not saved, and how many of
+// those the library has, under a path with a backslash in it.
+type songsLeftOut struct{ all, backslash int }
+
 // librarySongs is the songs a request names, each once and in its order, as the
-// library has them, and how many it names that the library doesn't serve. ok is
-// false once it has refused: a request that names none, too many or no path at
-// all, and one of whose songs none is in the library.
+// library has them, and how many it leaves out. ok is false once it has refused:
+// a request that names none, too many or no path at all, and one none of whose
+// songs can be saved.
 //
 // A song that plays from another bridge or a media server is one like any
 // other: GET /v1/manifest gives it to phones under this path
 // (TestARoutedSongGoesWhereAPhoneFindsIt).
-func (s *Server) librarySongs(w http.ResponseWriter, r *http.Request, paths []string) (songs []manifest.PlaylistSong, leftOut int, ok bool) {
+//
+// A song with a backslash in its path, which Linux and macOS allow, is left out.
+// The PUT of a playlist or of the favorites writes each one as a slash, so after
+// a phone's next save the entry would name another song or none
+// (TestWhatTheConsoleSavedIsTheSameAfterAPhonesPut).
+func (s *Server) librarySongs(w http.ResponseWriter, r *http.Request, paths []string) (songs []manifest.PlaylistSong, left songsLeftOut, ok bool) {
 	switch {
 	case len(paths) == 0:
 		writeError(w, http.StatusBadRequest, "bad_request", "No song was named.")
-		return nil, 0, false
+		return nil, left, false
 	case len(paths) > maxSavedTracks:
 		writeError(w, http.StatusBadRequest, errCodeTooManyTracks, "At most 5,000 songs can be added at a time.")
-		return nil, 0, false
+		return nil, left, false
 	case slices.ContainsFunc(paths, func(p string) bool { return p == "" || len(p) > maxControlPathBytes }):
 		writeError(w, http.StatusBadRequest, errCodeBadTrack, "A song is named by its path in the library.")
-		return nil, 0, false
+		return nil, left, false
 	}
 	rows, err := s.deps.Manifest.CatalogTrackRowsForPaths(r.Context(), paths)
 	if err != nil {
 		saveFailed(w, r, "the songs to save cannot be read", err)
-		return nil, 0, false
+		return nil, left, false
 	}
 	served := make(map[string]manifest.CatalogTrackRow, len(rows))
 	for _, row := range rows {
@@ -213,17 +226,29 @@ func (s *Server) librarySongs(w http.ResponseWriter, r *http.Request, paths []st
 			continue
 		}
 		named[p] = true
-		if row, there := served[p]; there {
+		row, there := served[p]
+		if there && !strings.Contains(p, `\`) {
 			songs = append(songs, manifest.PlaylistSong{Path: row.Path, Title: row.Title, Artist: row.Artist})
-		} else {
-			leftOut++
+			continue
+		}
+		left.all++
+		if there {
+			left.backslash++
 		}
 	}
-	if len(songs) == 0 {
+	switch {
+	case len(songs) > 0:
+		return songs, left, true
+	case left.backslash == 0:
 		writeError(w, http.StatusNotFound, errCodeNotInLibrary, "This bridge's library doesn't have that any more.")
-		return nil, 0, false
+	case left.all == 1:
+		writeError(w, http.StatusBadRequest, errCodeBackslash,
+			"This song's file name has a backslash in it, which phones can't save. Rename the file first.")
+	default:
+		writeError(w, http.StatusBadRequest, errCodeBackslash,
+			"None of these songs can be saved: phones can't save a file name with a backslash in it. Rename the files first.")
 	}
-	return songs, leftOut, true
+	return nil, left, false
 }
 
 // playerFavoriteSavedDTO is a heart as it is now, and whether this request is

@@ -58,10 +58,12 @@ func TestTheMenuClosesWithItsPage(t *testing.T) { menuScenario(t, 8) }
 func TestASavesAnswerFindsThePageAsItIsThen(t *testing.T) { menuScenario(t, 3) }
 
 // TestWhatAnAddToAPlaylistSays: the words of every answer, for one song and
-// for an album's; a refusal's are the bridge's own, and an answer that did not
-// come, or is not the bridge's, says that nobody knows. What is sent names the
-// songs to add, once, and never the playlist's list.
-func TestWhatAnAddToAPlaylistSays(t *testing.T) { menuScenario(t, 26) }
+// for an album's; a song that is gone and one whose file name a phone can't
+// save are each left out for their own reason; a refusal's words are the
+// bridge's own, and an answer that did not come, or is not the bridge's, says
+// that nobody knows. What is sent names the songs to add, once, and never the
+// playlist's list.
+func TestWhatAnAddToAPlaylistSays(t *testing.T) { menuScenario(t, 32) }
 
 // TestAnAlbumsHeartIsItsOwn: the heart in an album's head is the album's, no
 // song's, pressed or not in words too, and keeps the focus through its save;

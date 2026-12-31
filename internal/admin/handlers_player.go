@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/acoseac/1-bit-bridge/internal/ctxerr"
 	"github.com/acoseac/1-bit-bridge/internal/librarycat"
 	"github.com/acoseac/1-bit-bridge/internal/manifest"
 )
@@ -1223,7 +1224,11 @@ type playerSearchHitDTO struct {
 	ArtworkVersion string `json:"artworkVersion,omitempty"`
 }
 
+// playerSearchTrackDTO is a song the search found: what the search's index says
+// of it, and beside that all a list's row says, where the library serves a row
+// of it. Where both name one thing, the index's word is the one sent.
 type playerSearchTrackDTO struct {
+	*playerTrackDTO
 	Path     string `json:"path"`
 	Title    string `json:"title"`
 	Artist   string `json:"artist,omitempty"`
@@ -1302,14 +1307,36 @@ func (s *Server) apiPlayerSearch(w http.ResponseWriter, r *http.Request) {
 		logger.Error("player search: tracks", "err", err)
 	default:
 		resp.TracksAvailable = true
-		hearts := s.hearts(r.Context())
-		for _, h := range hits {
-			t := playerSearchTrackDTO{Path: h.Path, Title: h.Title, Artist: h.Artist, Album: h.Album, Favorite: hearts.song(h.Path)}
-			if id, ok := cat.AlbumIDForPath(h.Path); ok {
-				t.AlbumID = id
-			}
-			resp.Tracks = append(resp.Tracks, t)
-		}
+		resp.Tracks = s.searchedTracks(r, cat, hits)
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// searchedTracks is the songs the search found, in its order. The library's rows
+// are joined by the path, since hydrateTracks leaves out a song it has none for:
+// that one, and every one where the rows can't be read, keeps what the index
+// says of it.
+func (s *Server) searchedTracks(r *http.Request, cat *librarycat.Catalog, hits []manifest.TrackHit) []playerSearchTrackDTO {
+	paths := make([]string, len(hits))
+	for i, h := range hits {
+		paths[i] = h.Path
+	}
+	rows, err := s.hydrateTracks(r, cat, paths)
+	if failure := ctxerr.WithoutCancellation(r.Context(), err); failure != nil {
+		logger.Error("player search: the songs' rows", "err", failure)
+	}
+	byPath := make(map[string]*playerTrackDTO, len(rows))
+	for i := range rows {
+		byPath[rows[i].Path] = &rows[i]
+	}
+	hearts := s.hearts(r.Context())
+	out := make([]playerSearchTrackDTO, len(hits))
+	for i, h := range hits {
+		out[i] = playerSearchTrackDTO{
+			playerTrackDTO: byPath[h.Path],
+			Path:           h.Path, Title: h.Title, Artist: h.Artist, Album: h.Album, Favorite: hearts.song(h.Path),
+		}
+		out[i].AlbumID, _ = cat.AlbumIDForPath(h.Path)
+	}
+	return out
 }

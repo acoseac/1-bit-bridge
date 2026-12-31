@@ -1658,9 +1658,9 @@
   left out: what was left out, refused or broken off keeps the bar's own words,
   and the menu closes over none of them. Under an open dialog the page is inert,
   this line with it, so what a request of the menu has to say closes it first.
-  **The marks** (`heartMarks`) are read once for each change of the favorites and
-  stand on every row of the player's answers. A page that cannot read them leaves
-  them out. What a save changed the page marks itself, from the bridge's answer:
+  **The marks** (`heartMarks`) are read again only after a change of the
+  favorites, and stand on every row of the player's answers. A page that cannot
+  read them leaves them out. What a save changed the page marks itself, from the bridge's answer:
   `paintHearts` goes by the mark a row has and not by its track's flag, which two
   lists can share, an edition's drawn again among them, so that the second would
   stay without its heart.
@@ -1689,7 +1689,7 @@
   `TestEachPlaylistSaveRefusalHasItsWord`, `TestEachFavoriteRefusalHasItsWord`,
   `TestADemoBridgeSavesNothing`, `TestARoutedSongGoesWhereAPhoneFindsIt`,
   `TestAHeartShowsOnEveryListOfThePlayer`,
-  `TestTheFavoritesAreReadOnceForEachChange` and
+  `TestTheMarksReadStandUntilTheFavoritesChange` and
   `TestFavoritesThatCannotBeReadMarkNothing` the routes and the marks.
 
 - **Below 1024px, a rail child that is not inside `.sidebar-drawer` is in

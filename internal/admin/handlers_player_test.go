@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -596,6 +597,59 @@ func TestPlayerSearchTrackHitsCarryTheirAlbum(t *testing.T) {
 	first, _ := tracks[0].(map[string]any)
 	if first["albumId"] == nil || first["albumId"] == "" {
 		t.Errorf("track hit carries no albumId, so it cannot link anywhere playable: %v", first)
+	}
+}
+
+// TestASongTheSearchFoundIsARowLikeAnyOther: a song hit carries every field the
+// Favorites page's row of it does, under the same names, beside those it always
+// had, which keep their values and the search's order. A song the library serves
+// no row of, as the copy left out as a duplicate, has what it had and no more.
+func TestASongTheSearchFoundIsARowLikeAnyOther(t *testing.T) {
+	srv, _, _ := newControlTestServer(t) // the bridge's player runs, so a row says how it plays there
+	ctx, st := t.Context(), srv.deps.Manifest
+	seedCollectionLibrary(t, st)
+	seedTracks(t, st, fixtureTrack("F/Foxtrot/01.flac", "", "Foxtrot", 96000, 24))
+	const left = "C/Charlie/01.flac"
+	if _, err := libraryDB(t, srv).ExecContext(ctx, `UPDATE tracks SET dupe_suppressed = 1 WHERE path = ?`, left); err != nil {
+		t.Fatal(err)
+	}
+	hits, err := st.SearchTracks(ctx, "Artist", 12)
+	if err != nil || len(hits) != 7 {
+		t.Fatalf("premise: the search finds the library's seven songs, not %d (%v)", len(hits), err)
+	}
+	hearts := make([]manifest.FavoriteTrackRow, len(hits))
+	for i, h := range hits {
+		hearts[i] = manifest.FavoriteTrackRow{Path: h.Path, FavoritedAt: int64(i + 1)}
+	}
+	seedFavorites(t, st, hearts, nil)
+	_, favorites := playerGet(t, srv, "/api/player/favorites")
+	rows := map[string]map[string]any{}
+	for _, row := range favorites["tracks"].([]any) {
+		row := row.(map[string]any)
+		rows[row["path"].(string)] = row
+	}
+	if len(rows) != 6 || rows[left] != nil || rows["A/Alpha/01.flac"]["bridge"] == nil {
+		t.Fatalf("premise: the Favorites page lists the six songs served, each with the bridge's way: %v", rows)
+	}
+
+	w, body := playerGet(t, srv, "/api/player/search?q=Artist")
+	found, _ := body["tracks"].([]any)
+	if w.Code != http.StatusOK || body["tracksAvailable"] != true || len(found) != len(hits) {
+		t.Fatalf("= %d %s, want the %d songs", w.Code, w.Body, len(hits))
+	}
+	for i, h := range hits {
+		got := found[i].(map[string]any)
+		want := map[string]any{}
+		maps.Copy(want, rows[h.Path])
+		maps.Copy(want, map[string]any{"path": h.Path, "title": h.Title, "artist": h.Artist, "album": h.Album, "favorite": true})
+		if id, there := catalogFor(t, srv).AlbumIDForPath(h.Path); there != (h.Path != left) {
+			t.Fatalf("premise: %s stands in an album: %v", h.Path, there)
+		} else if there {
+			want["albumId"] = id
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("hit %d, %s:\n got %v\nwant %v", i, h.Path, got, want)
+		}
 	}
 }
 
