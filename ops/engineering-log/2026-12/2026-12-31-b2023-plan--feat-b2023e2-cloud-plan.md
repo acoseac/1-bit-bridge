@@ -90,6 +90,11 @@ through `go test -overlay`, and its test failed:
 | the database's transaction held over a request | `TestNothingWaitsForTheLibraryOrADisk`, by a write of another connection |
 | a song that the walk did not list taken as gone | `TestAListingThatLeavesMusicOutStopsThePlan` |
 
+Three tests were red on GitHub's Windows and one of them on its macOS, by two of the tests' own looks at the disk. The
+wait for the end of the plan's files read each file that it still found, and failed when one went in between: 69 of 150
+runs on macOS before, none after. The look at the music took a folder's time from the listing that names it, which
+Windows brings up to date late. It asks the folder itself now.
+
 ### Left open
 
 - What a listing leaves out is noticed by the songs that the index has there. In a library folder that was never scanned,
