@@ -1,9 +1,13 @@
 package upload
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -54,6 +58,18 @@ func namesToDeclare() (out []declared) {
 	)
 }
 
+// takesLongPaths gives b a storage with room for a path of any length. A Mac takes none of
+// more than 1,024 bytes, and the temporary folder of a test counts in it.
+func takesLongPaths(b *receivingBridge) {
+	b.recv.lstat = func(name string) (fs.FileInfo, error) {
+		info, err := os.Lstat(name)
+		if errors.Is(err, syscall.ENAMETOOLONG) {
+			err = &fs.PathError{Op: "lstat", Path: name, Err: fs.ErrNotExist}
+		}
+		return info, err
+	}
+}
+
 // TestNamesTheStorageCanNeverConfirm: with the setting a name is refused that the storage
 // keeps under another one, or has no room for, since its file would wait for ever. A
 // question about it says so in the same words, and the other file of its session is taken.
@@ -66,6 +82,7 @@ func TestNamesTheStorageCanNeverConfirm(t *testing.T) {
 			if set {
 				b = mounted(t, b).receivingBridge
 			}
+			takesLongPaths(b)
 			for _, n := range namesToDeclare() {
 				why := n.without
 				if set {
@@ -97,6 +114,7 @@ func TestNamesTheStorageCanNeverConfirm(t *testing.T) {
 // other file of the session goes on. Without the setting such a name is taken as ever.
 func TestANameTheStorageCanNeverConfirmIsNotPlaced(t *testing.T) {
 	on, sign := newReceivingBridge(t, true), string(rune(0x2400))
+	takesLongPaths(on)
 	good, before := upFile{"02.flac", pattern(2, 2000)}, upFile{"0" + sign + ".flac", pattern(3, 1000)}
 	bad := []upFile{
 		{"0" + sign + "1.flac", pattern(1, 3000)},
