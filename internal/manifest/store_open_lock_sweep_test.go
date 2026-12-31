@@ -30,6 +30,7 @@ var sqlOpenSites = map[sqlOpenSite]string{
 	{"internal/manifest/test_seams.go", "WriteDatabaseAtVersionForTest"}: "test-only: a fixture's database",
 	{"internal/backup/backuptest/backuptest.go", "*"}:                    "test-only: a package tests alone import",
 	{"internal/manifest/settle.go", "settleConnection"}:                  "a restore's live database, settled before its promotion, under the restore's exclusive hold",
+	{"internal/cloudcopy/plan_store.go", "openPlans"}:                    "the plan of a copy, a database of its own beside the live one (backlog B2023)",
 }
 
 // The admission functions, each with the calls that must come in this order
