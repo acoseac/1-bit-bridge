@@ -1829,7 +1829,7 @@ reviewed census. Round 8 has 42 sites and 51 Markdown files (six with sites),
 adding three reviewed non-Go sites to round 7's 39; no newly discovered bridge
 command needed tags.
 
-The shard's RACE_FLAGS is separately pinned so it cannot override the explicit
+The shard script's TEST_FLAGS (one line per suite) are pinned, so they cannot override the explicit
 tags. Make's override assignment
 prevents command-line or environment drift. make build and build-all run the
 check, as does check-go-version, already part of gate.yml. That gate was chosen
