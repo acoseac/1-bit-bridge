@@ -242,7 +242,7 @@ With `receiverProofFile` set, a file that arrives is `received`, and `stored` on
 - **Your program**, run again and again, for the first folder of `libraryRoots`.
 - **Right clocks**, on this machine and at the storage. If the storage's clock is behind, a file looks older than its upload and stays `received`. If it is ahead, an older file of the same name and size that was still at the storage could pass for the new one. Storage that gives its times in whole seconds is up to a second behind by that alone. A mount that waits a few seconds before it uploads a file makes up for it.
 
-The bridge lists what waits in `unproven.json` in its data directory, and writes the list again when something in it changes:
+The bridge lists what waits in `unproven.json` in its data directory. Only the bridge's own user and root can read that file. The bridge writes it again when something in the list changes, or when the file is gone:
 
 ```json
 {
@@ -270,7 +270,7 @@ Your program looks for these files at the storage and writes the proof:
 
 - `listedAt` is when your program asked the storage. A file that the storage got later than that waits for the next proof.
 - `storedAt` is when the storage got the file, by the storage's own clock. It is not the file's modification time.
-- At most 5,000 files and 4 MiB, and no other members.
+- At most 5,000 files and 4 MiB, and no other members. Write the names in plain UTF-8: with `\u` escapes for the letters beyond ASCII a proof can be three times as large.
 - Write a new file beside the old one and rename it over that, so that the bridge never reads half a proof. The bridge's user has to be able to read it.
 - `receiverProofFile` is its absolute path, outside the library and not a link.
 

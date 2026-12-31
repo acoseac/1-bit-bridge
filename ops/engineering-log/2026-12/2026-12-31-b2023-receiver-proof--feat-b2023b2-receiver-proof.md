@@ -89,6 +89,21 @@ the database lost the receipt. After a start without the setting the commit of t
 it and called it `stored`, though nothing but the mount had spoken for it. The test was seen failing with that answer,
 and then a session kept how its files are proved.
 
+One more reading brought five faults of less weight. Each was seen in a test that failed first:
+
+- The day for which a receipt keeps the path of a file that has gone was counted by the path. A file that one pass had
+  missed, and that was back and stored at the next, left its time behind, so what came to the path later could lose its
+  receipt at once. The day goes by the receipt now.
+- A claim went by the key of the destination's lock, which folds case. Of `Cover.jpg` and `cover.jpg` in one session the
+  second was answered `exists` with nothing there. A claim goes by the path as it is written now.
+- A pass that was under way as the bridge stopped went on through all of its files, thousands perhaps, with a look at
+  the mount for each. Its loops end between two files now.
+- A list that somebody took away was not written again before something in it changed. A program that moves it away to
+  read it would have waited for ever.
+- The list's place in the row, by which it moves on past files that are never confirmed, was set before the list was
+  written. A database that did not answer just then, or a write that failed, began the count again or passed files
+  over. It is set with the list that was written now.
+
 Then the finished code was broken in one place at a time, and put back:
 
 | Break | Tests that failed |
@@ -107,6 +122,11 @@ Then the finished code was broken in one place at a time, and put back:
 | the receipt is not asked how it is proved | `TestAReceiptKeepsHowItIsProved` and 2 more |
 | a landed file is received anew | `TestAReceiptTakesItsTimeFromTheClaim` |
 | a session forgets how its files are proved | `TestASessionBegunWithTheSettingCallsNothingStoredByASync` |
+| what has gone goes by its path | `TestAFileMissedOnceLeavesTheNextOneItsDay` |
+| a claim goes by the key of its lock | `TestTwoNamesThatDifferByCaseBothArrive` |
+| a pass does not hear that the bridge stops, in each of its three loops | `TestAPassEndsAsTheBridgeStops` |
+| a list that is gone is not written again | `TestWhatWaitsIsWrittenDown` |
+| a list that was not written moves on all the same | `TestAListThatWasNotWrittenMovesNothingOn` |
 
 Sixteen more breaks, of that session, the setting, the store, the routes, the console and serve's wiring, were each
 caught by the test that was written for it.
