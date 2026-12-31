@@ -634,6 +634,9 @@ func TestAFileThatChangesWhileItIsReadHasNoReceipt(t *testing.T) {
 			chtimes(t, at, time.Now().Add(time.Second)) // the clock of a file can be coarse
 		},
 		"another of its size in its place": func(t *testing.T, at string) {
+			if runtime.GOOS == "windows" {
+				t.Skip("Windows lets nothing take the place of a file that is open for reading")
+			}
 			putFile(t, at+".theirs", pattern(2, copied))
 			must(t, os.Rename(at+".theirs", at))
 		},

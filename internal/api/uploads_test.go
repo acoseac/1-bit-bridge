@@ -665,7 +665,7 @@ func TestTheProtocolSaysWhatTheUploadRoutesAnswer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, section, found := strings.Cut(string(raw), "\n### Music from another bridge (additive; `cloudCopyReceiverV1`)\n")
+	_, section, found := strings.Cut(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n### Music from another bridge (additive; `cloudCopyReceiverV1`)\n")
 	section, _, ended := strings.Cut(section, "\n### ")
 	if !found || !ended {
 		t.Fatal("PROTOCOL.md has no such section")
