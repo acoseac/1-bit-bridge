@@ -76,7 +76,7 @@ var reasonWords = map[string]said{
 // do once a write of it has failed.
 const (
 	notOnDisk        = " This is not on this bridge's disk yet."
-	signOutNotOnDisk = " The sign-out is not on this bridge's disk yet: a restart before then can bring the sign-in back."
+	signOutNotOnDisk = " The sign-out may not be on this bridge's disk yet: until it is, a restart can bring the sign-in back."
 	checkTheDisk     = " Check that this bridge's disk is neither full nor read-only."
 )
 
@@ -141,14 +141,13 @@ func (j *Job) say(st *Status) {
 	switch why := reasonWords[st.Reason]; {
 	case j.rec.step == stepNone && j.rec.reason != "":
 		w = reasonWords[j.rec.reason]
-		if j.rec.forgotten && j.rec.reason != reasonForgotten {
-			also := reasonWords[reasonForgotten]
-			w = said{w.is + " " + also.is, w.next + " " + also.next}
-		}
 	case st.Reason != "" && over:
 		w.is += " " + why.is
 	case st.Reason != "":
 		w = said{w.is + " " + why.is, why.next}
+	}
+	if also := reasonWords[reasonForgotten]; j.rec.forgotten && w != also {
+		w = said{w.is + " " + also.is, w.next + " " + also.next}
 	}
 	switch {
 	case st.NotSaved && over:

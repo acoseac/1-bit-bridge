@@ -406,7 +406,7 @@ func TestASignOutWhoseWriteFails(t *testing.T) {
 			broken.Store(true)
 			st, err := r.Job.SignOut(t.Context(), false)
 			if err != nil || !st.NotSaved || st.State != StateEnding ||
-				!strings.Contains(st.Message, "The sign-out is not on this bridge's disk yet") {
+				!strings.Contains(st.Message, "The sign-out may not be on this bridge's disk yet") {
 				t.Fatalf("the sign-out: %v, %+v", err, st)
 			}
 			if _, ok := r.Job.Library(); ok {
@@ -489,7 +489,7 @@ func TestAFileThatCannotBeRemovedKeepsThePlace(t *testing.T) {
 	}
 	r.Waits(minWait)
 	st := r.Is(StateEnding, reasonNotSaved)
-	if !st.NotSaved || !strings.Contains(st.Message, "its permission is over") || !strings.Contains(st.Message, "not on this bridge's disk yet") {
+	if !st.NotSaved || !strings.Contains(st.Message, "its permission is over") || !strings.Contains(st.Message, "may not be on this bridge's disk yet") {
 		t.Errorf("a removal that failed: %+v", st)
 	}
 	if _, err := r.Job.SignIn("again"); !errors.Is(err, ErrTaken) {

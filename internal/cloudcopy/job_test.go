@@ -281,6 +281,7 @@ func TestAForgottenSignInOutlivesTheNextThatFails(t *testing.T) {
 		r.Script.Answer("ask, too often")
 		r.SignIn()
 		r.Waits(tooOften)
+		saysSo(t, r.Is(StateAsking, reasonBusy))
 		if _, err := r.Job.SignOut(t.Context(), false); err != nil {
 			t.Fatal(err)
 		}
@@ -314,6 +315,7 @@ func TestAForgottenSignInOutlivesTheNextThatFails(t *testing.T) {
 		if f := r.File(); f["step"] != stepWaiting || f["forgotten"] != true {
 			t.Fatalf("the file of the new sign-in: %v", f)
 		}
+		saysSo(t, r.Is(StateWaiting, ""))
 		return r
 	}
 	t.Run("signed out before it is approved", func(t *testing.T) {

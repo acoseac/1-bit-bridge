@@ -155,7 +155,7 @@ func (j *Job) SignIn(name string) (Status, error) {
 // permission and then forgets the sign-in. SignOut waits for the first of these
 // alone, so what it answers says whether the disk has the sign-out. With
 // forget, which only a sign-out that is under way takes, the bridge stops
-// asking the service: the permission stays in the owner's account.
+// asking the service: the permission may stay in the owner's account.
 func (j *Job) SignOut(ctx context.Context, forget bool) (Status, error) {
 	tried, err := j.signOut(forget)
 	if tried != nil {
@@ -354,7 +354,7 @@ func (j *Job) ask(ctx context.Context, press uint64, rec record) time.Duration {
 	case a.status == http.StatusNotFound:
 		refused = reasonServiceOff
 	}
-	if refused != "" { // there is no grant to end, and nothing is on the disk
+	if refused != "" { // there is no grant to end, and nothing of this request is on the disk
 		j.settle(press, func() { j.set(rec.none(refused), true) })
 		return 0
 	}
