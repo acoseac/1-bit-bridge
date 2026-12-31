@@ -241,3 +241,8 @@ The record behind each rule is in `ops/engineering-log.md` (backlog B451, 2026-1
   for each play, or with a bare `path`, which is `t.path` there and lets
   every path through; and don't count on the drop after the lookup, which
   refills no place.** → History-rules-smart-mixes.md
+- **Where a stored mix that cannot be read must not pass for an empty one,
+  ask `smartMixTracks`, which says so; the console's pages ask
+  `smartMixTracksForView`, which shows none** (2026-12-31, backlog B2023:
+  the plan of a copy to 1-bit Cloud, `cloudcopy.md`). Test:
+  `TestAMixThatCannotBeReadIsNoEmptyMix`.
