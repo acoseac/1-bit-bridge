@@ -10,10 +10,27 @@ import (
 	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/api"
+	"github.com/acoseac/1-bit-bridge/internal/config"
 	"github.com/acoseac/1-bit-bridge/internal/ctxerr"
 	"github.com/acoseac/1-bit-bridge/internal/fsutil"
+	"github.com/acoseac/1-bit-bridge/internal/logging"
 	"github.com/acoseac/1-bit-bridge/internal/upload"
 )
+
+// takesUploads is whether this start opens the routes for music from another bridge.
+func takesUploads(cfg *config.Config) bool { return cfg.Upload.Receiver && !cfg.Demo.Enabled }
+
+// receiverProof has the upload manager wait for the word of the storage where
+// upload.receiverProofFile says so. Only what other bridges send is waited for, so on
+// a bridge that takes nothing from them the setting changes nothing, and that is said.
+func receiverProof(cfg *config.Config, waiting upload.WaitingReceipts) upload.Option {
+	file := cfg.Upload.ReceiverProofFile
+	if file != "" && !takesUploads(cfg) {
+		logging.Component("upload").Info("upload.receiverProofFile has no effect: this bridge takes no music from other bridges")
+		file = ""
+	}
+	return upload.WithReceiverProof(file, cfg.Upload.ReceiverMaxBacklogBytes, waiting)
+}
 
 // startUploadReceiver lets another bridge send music to apiSrv, through the
 // console's own manager: one manager has the locks, the sessions and the count for
