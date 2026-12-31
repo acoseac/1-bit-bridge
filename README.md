@@ -106,6 +106,19 @@ Before (or any time after) running `bridge init`, `bridge doctor` prints a punch
 
 **Metrics** — the admin listener also serves Prometheus text at [http://127.0.0.1:7789/metrics](http://127.0.0.1:7789/metrics): SQLite lock waits, enrichment cache hit rates, conversion-job durations, log-event counts. Always on, and loopback-only like the rest of the console; on a public-mode bridge a signed-in session reads it, and a scraper needs its address in `metrics.allowCidrs` and a direct connection (loopback is not implied there, since a proxy on the same host connects from it too). The Diagnostics page shows the current values; point a scraper at `/metrics` if you want history.
 
+## Playlists and favorites in the web player
+
+The console's web player plays your library in the browser, or on the bridge's own player where there is one. Every song on the page of an album, a playlist or a mix, and on the Favorites page, has a **⋯** button at the end of its row, which opens the song's menu:
+
+- **Add to this browser's queue**, or **Add to the bridge's queue**, whichever output is chosen in the player bar. If that output can't play the song, the menu says why.
+- **Add to playlist…** puts the song at the end of one of your playlists or into a new one. A song that is in the playlist already is not added again. The menu makes no second playlist of a name, because the app tells playlists apart by their names. It offers to add to the one that has the name instead.
+- **Add to favorites**, or **Remove from favorites**. A favorite has a heart after its title.
+- **Download**, the song's file as it is.
+
+An album's page has a heart for the album beside **Add to queue**, and a **⋯** that puts the songs it shows into a playlist. A line above the player bar says what each of these did.
+
+These are the playlists and favorites of the 1-bit app. A change made here reaches a phone the next time the app syncs with the bridge, and everything else in them stays as it is. To take songs out of a playlist or to change their order, use the app. A demo bridge offers neither playlists nor favorites here.
+
 ## Backup and restore
 
 `bridge backup` captures the bridge identity and library state while it runs.

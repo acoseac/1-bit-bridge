@@ -160,3 +160,72 @@
   `TestABridgeAnswerTheBridgeCannotTakeRecordsNothing`,
   `TestTheProtocolsReasonTableIsTheRoutes` and `TestExportIOSMediaURLFixtures`
   pin it.
+
+- **…and what the web console saves of a playlist or of the favorites goes into
+  what is stored, by a phone's identity, in one read and one write of the store:
+  `AddToPlaylist`, `CreatePlaylist` and `SetFavorite`** (2026-12-31, backlog
+  B2040; the entries on a playlist's delete and on the favorites' revisions are
+  the ones it goes on from). Every phone takes the bridge's copy of these two
+  documents. A list that a page sent back would lose, on every device, what the
+  page could not show, such as an entry of another source or a song this library
+  does not have, and what a phone changed since the page was drawn. So the
+  console says what to add or to change, and the store works on what it holds,
+  under `Store.mu` and in one transaction.
+  **An add** writes new rows alone, after the highest stored position: a phone's
+  positions may have gaps, and they are part of the table's key. A song is in
+  the playlist already where an entry without an origin has its `SongKey`, what
+  a phone knows a song by: its path without a leading slash, in lower case as
+  Swift writes it, an accented letter one letter however it is composed. Nothing
+  to add writes nothing, not the stamp and not the last writer. An add that
+  writes moves the stamp as a PUT with a base does, so a PUT over an older read
+  is a `409` `base_mismatch`, and that phone meets the new songs.
+  **A new playlist** is refused where a live one has its name
+  (`PlaylistNameTaken`, with that one's id), which is asked in the transaction
+  that writes: a phone takes a playlist's name for what the playlist is, and one
+  that receives a second of that name can delete its own. The names are compared
+  trimmed and in Go, by Unicode's folding, since SQLite's folds ASCII alone. The
+  mixes' "Save as playlist" keeps the path it had.
+  **The bounds are a phone's PUT's** (`MaxPlaylistItems`,
+  `MaxPlaylistBodyBytes`, `MaxFavoriteTracks`, `MaxFavoriteAlbums`,
+  `MaxFavoritesBodyBytes`, which `internal/api` takes from here): the next phone
+  that changes the document sends the whole of it back. The body is counted at
+  the most a phone's encoder writes for it, a slash as two bytes. What does not
+  fit is refused whole. Taking a favorite away never is.
+  **A favorite goes by a phone's key, not by the table's.** The tables key an
+  entry by its exact strings, so a live entry and a removal mark of one song can
+  stand side by side in two spellings, and a phone reads a key that is both as
+  removed. So a song is a favorite only while no mark of its key stands, in any
+  spelling (`FavoritesDocument.Hearts`, which the console's marks and its
+  Favorites page read). Making it one takes every such mark away. Taking it away
+  takes every live entry of its key, and each leaves a mark in its own spelling,
+  in place of one that has that very key. An album goes by the catalog's id for
+  it in the same way. An entry with an origin is another source's and is never
+  touched.
+  **It is never a legacy save**, which would hold back the clean-up of removal
+  marks for 90 days. And the console is no device that syncs:
+  `noteFavoriteDeviceTx` notes none of its writes (`ConsoleDeviceToken`), which
+  the full export would list among the devices, and a page that names the last
+  writer says "this console".
+  **Don't write a playlist back from what a page shows, take an entry of another
+  origin for this bridge's song, bring a deleted playlist back, make a second
+  live playlist of one name (its ends trimmed, its capitals compared in Go),
+  write past what a phone's PUT may hold, save a heart as a legacy save, leave a
+  removal mark in another spelling beside a new heart or a live entry in another
+  spelling past its removal, read a song that is live and marked as removed as a
+  favorite, or note the console as a device that syncs.**
+  `TestAnAddKeepsEveryStoredEntry`, `TestAnAddOfNothingNewWritesNothing`,
+  `TestAnAddsStampIsAlwaysLaterThanTheStoredOne`,
+  `TestAnAddBetweenAPhonesReadAndItsPutIsNotLost`,
+  `TestTwoAddsAtOnceLoseNothing`,
+  `TestAnAddNeverBringsADeletedPlaylistBack`,
+  `TestAPlaylistStaysWhatAPhoneCanSendBack`,
+  `TestNoSecondPlaylistOfOneNameIsMade`,
+  `TestSongKeyIsWhatAPhoneKnowsASongBy`, `TestAHeartGoesByAPhonesIdentity`,
+  `TestAnAlbumIsKnownByItsArtistTitleAndYear`,
+  `TestAPhonesNextSaveMeetsTheConsolesHeart`,
+  `TestTheConsoleIsNoDeviceThatSyncs`,
+  `TestTheFavoritesStayWhatAPhoneCanSendBack`,
+  `TestAPhoneCanSendBackAPlaylistTheConsoleFilled`,
+  `TestAPhoneCanSendBackFavoritesTheConsoleFilled`,
+  `TestAPhonesPutOverAnOldReadMeetsTheConsolesSong` and
+  `TestTheConsoleIsNamedWhereItWroteLast` pin it.
