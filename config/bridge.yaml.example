@@ -450,15 +450,30 @@ libraryName: "My Music Library"
 #   folder, with a token that can add music and do nothing else (bridge pair
 #   --upload-only). It is off unless set, whether or not the console's own
 #   uploads are on, and no bridge sends music yet. Nothing in the library is
-#   replaced. Turn it on with the library's disk mounted, and leave it off where
-#   the library's folder is a mount of remote storage: a file written there may
-#   not have reached that storage yet. Read at start-up and refused by an older
-#   release as stagingDir is; BRIDGE_UPLOAD_RECEIVER sets it too. README, "Music
-#   from another bridge", has the rest.
+#   replaced. Turn it on with the library's disk mounted. Where the library's
+#   folder is a mount of remote storage, leave it off unless receiverProofFile is
+#   set: a file written there may not have reached that storage yet. Read at
+#   start-up and refused by an older release as stagingDir is;
+#   BRIDGE_UPLOAD_RECEIVER sets it too. README, "Music from another bridge", has
+#   the rest.
+#   receiverProofFile is for such a library, a mount of remote storage that
+#   nothing but this bridge writes to. It is the absolute path, outside the
+#   library's folders, of a file in which a program of yours says what that
+#   storage holds; the bridge comes with no such program. Music from another
+#   bridge is then called stored only once that file names it. It needs
+#   stagingDir as well, on a disk of this machine, and the bridge does not start
+#   without it. receiverMaxBacklogBytes is how much may wait to be named before
+#   the sending bridge has to wait too: 20 GiB unless set. Both are read at
+#   start-up and refused by an older release as stagingDir is;
+#   BRIDGE_UPLOAD_RECEIVER_PROOF_FILE and
+#   BRIDGE_UPLOAD_RECEIVER_MAX_BACKLOG_BYTES set them too. README, "A library on
+#   mounted remote storage", has the rest.
 # upload:
 #   stagingDir: "/srv/bridge-uploads"
 #   libraryLimitFile: "/srv/bridge/library-limit"
 #   receiver: true
+#   receiverProofFile: "/srv/bridge-proof/proof.json"
+#   receiverMaxBacklogBytes: 21474836480   # 20 GiB
 
 # cloudCopy: for a bridge at home whose owner has a library in 1-bit Cloud. With
 #   enabled on, the console can sign this bridge in there: it asks

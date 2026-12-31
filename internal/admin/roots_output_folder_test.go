@@ -169,6 +169,13 @@ func (lib *servedLibrary) requireRefused(t *testing.T, answer *httptest.Response
 	if answer.Code != http.StatusConflict || !reflect.DeepEqual(got, any(want)) {
 		t.Errorf("the add answered %d %v, want 409 %v", answer.Code, got, want)
 	}
+	lib.requireAsItWas(t, folders, saved)
+}
+
+// requireAsItWas requires the bridge to be as it was before a refused add, as
+// requireRefused says.
+func (lib *servedLibrary) requireAsItWas(t *testing.T, folders map[string][]string, saved []byte) {
+	t.Helper()
 	// A scan the add started may still be reading the library.
 	srvBgScansWait(t, lib.srv)
 	if now := lib.folders(); !reflect.DeepEqual(now, folders) {
@@ -312,6 +319,25 @@ func TestAnOutputFolderSavedWhileAnAddWaitsRefusesTheAdd(t *testing.T) {
 	var finished atomic.Int32
 	sc.SetPostScanHook(func() { finished.Add(1) })
 
+	var saved []byte
+	answer := lib.addWhileAScanStops(t, filepath.Dir(copies), func() {
+		lib.change(t, func(c *config.Config) { c.Upscale.VariantsDir = copies })
+		saved = readFileOrNil(lib.cfgPath)
+	})
+
+	lib.requireRefused(t, answer, holdsCopiesRefusal, folders, saved)
+	if n := finished.Load(); n != 1 {
+		t.Errorf("%d scans finished after the refused add, want 1: the one that makes the stopped scan again", n)
+	}
+}
+
+// addWhileAScanStops asks the console to add folder while a scan is under way,
+// and returns its answer. meanwhile comes to pass after the console first asked
+// for the folder, once the add has stopped that scan and waits for it to let the
+// scanner go.
+func (lib *servedLibrary) addWhileAScanStops(t *testing.T, folder string, meanwhile func()) *httptest.ResponseRecorder {
+	t.Helper()
+	sc := lib.srv.deps.Scanner
 	// The scan under way keeps the scanner until it is let go, stopped or not.
 	parked, release := make(chan struct{}), make(chan struct{})
 	park := sync.OnceFunc(func() { close(parked) })
@@ -340,7 +366,7 @@ func TestAnOutputFolderSavedWhileAnAddWaitsRefusesTheAdd(t *testing.T) {
 	answered := make(chan struct{})
 	running.Go(func() {
 		defer close(answered)
-		answer = lib.add(filepath.Dir(copies))
+		answer = lib.add(folder)
 	})
 	select {
 	case <-stopped:
@@ -349,15 +375,10 @@ func TestAnOutputFolderSavedWhileAnAddWaitsRefusesTheAdd(t *testing.T) {
 	case <-time.After(bgScansWaitBound):
 		t.Fatalf("the add did not stop the scan under way within %v", bgScansWaitBound)
 	}
-	lib.change(t, func(c *config.Config) { c.Upscale.VariantsDir = copies })
-	saved := readFileOrNil(lib.cfgPath)
+	meanwhile()
 	letGo()
 	waitClosed(t, answered, "the add's answer")
-
-	lib.requireRefused(t, answer, holdsCopiesRefusal, folders, saved)
-	if n := finished.Load(); n != 1 {
-		t.Errorf("%d scans finished after the refused add, want 1: the one that makes the stopped scan again", n)
-	}
+	return answer
 }
 
 // TestTheConsoleTakesAFolderBesideTheOutputFolders: an output folder lies in

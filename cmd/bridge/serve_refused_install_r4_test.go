@@ -30,15 +30,16 @@ import (
 func requireTheLatestSchema(t *testing.T, dataDir string, present bool) {
 	t.Helper()
 	if got := latestSchemaPresent(t, dataDir); got != present {
-		t.Errorf("the store has v66's table: %v, want %v", got, present)
+		t.Errorf("the store has v67's column: %v, want %v", got, present)
 	}
 }
 
 // latestSchemaPresent reports whether the store in dataDir has what this
-// build's last migration adds (v66: upload_receipts, backlog B2023; v65's
-// playlists.purged_at and body_digest, backlog B749, until then, v64's
-// playback_history_identified, backlog B1041, before it, and v63's
-// tracks.deezer_pending_query, backlog B761, before that). A new migration
+// build's last migration adds (v67: upload_receipts.proof, backlog B2023;
+// v66's table upload_receipts, backlog B2023 too, until then, v65's
+// playlists.purged_at and body_digest, backlog B749, before it, v64's
+// playback_history_identified, backlog B1041, before that, and v63's
+// tracks.deezer_pending_query, backlog B761, first of these). A new migration
 // names its own here.
 func latestSchemaPresent(t *testing.T, dataDir string) bool {
 	t.Helper()
@@ -48,7 +49,7 @@ func latestSchemaPresent(t *testing.T, dataDir string) bool {
 	}
 	defer raw.Close()
 	var n int
-	if err := raw.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'upload_receipts'`).Scan(&n); err != nil {
+	if err := raw.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('upload_receipts') WHERE name = 'proof'`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	return n == 1
