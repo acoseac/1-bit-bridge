@@ -2,6 +2,7 @@ package admin
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -286,6 +287,137 @@ func TestLoginRateLimitCountsFailures(t *testing.T) {
 	if limiter.Allow(clientIP, "admin") {
 		t.Error("after MaxAttempts failed logins the (IP, user) is NOT locked out — the handler stopped counting failures (B43 wiring regressed)")
 	}
+}
+
+// conflictingProxyHeaders is the one place the logins are counted in whose
+// proxy headers name two addresses, and what their log lines give as ip.
+// Spelled out here, since an operator reads it there.
+const conflictingProxyHeaders = "conflicting-proxy-headers"
+
+// proxyTransport sends each request on with the two headers a proxy names the
+// client's address in.
+type proxyTransport struct {
+	realIP, forwardedFor string
+	next                 http.RoundTripper
+}
+
+func (p proxyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	req = req.Clone(req.Context())
+	req.Header.Set("X-Real-IP", p.realIP)
+	req.Header.Set("X-Forwarded-For", p.forwardedFor)
+	return p.next.RoundTrip(req)
+}
+
+// clientBehindProxy is a browser whose requests reach ts's console with those
+// two headers.
+func clientBehindProxy(ts *httptest.Server, realIP, forwardedFor string) *http.Client {
+	return &http.Client{Transport: proxyTransport{realIP: realIP, forwardedFor: forwardedFor, next: ts.Client().Transport}}
+}
+
+// attemptsLeft is how many more failed logins the limiter allows this address
+// and username. It finds out by spending them, then puts the count back.
+func attemptsLeft(limiter *adminauth.RateLimiter, address, username string) int {
+	left := 0
+	for left < adminauth.RateLimitMaxAttempts && limiter.AllowAndReserve(address, username) {
+		left++
+	}
+	limiter.RecordSuccess(address, username)
+	for range adminauth.RateLimitMaxAttempts - left {
+		limiter.AllowAndReserve(address, username)
+	}
+	return left
+}
+
+// useUp spends every failed login the limiter allows this address and username.
+func useUp(t *testing.T, limiter *adminauth.RateLimiter, address, username string) {
+	t.Helper()
+	for range adminauth.RateLimitMaxAttempts {
+		limiter.AllowAndReserve(address, username)
+	}
+	if limiter.Allow(address, username) {
+		t.Fatalf("%d failed logins of %s are counted, and it is allowed one more", adminauth.RateLimitMaxAttempts, address)
+	}
+}
+
+// TestLoginsWhoseProxyHeadersNameTwoAddressesShareOneCount: the logins on which
+// the two headers name two addresses are counted together, whatever the
+// addresses, and use that one count up at the limiter's own number.
+func TestLoginsWhoseProxyHeadersNameTwoAddressesShareOneCount(t *testing.T) {
+	const same = "203.0.113.7"
+	for _, tc := range []struct {
+		name    string
+		headers func(another string) (realIP, forwardedFor string)
+	}{
+		{"X-Real-IP varies", func(another string) (string, string) { return another, same }},
+		{"X-Forwarded-For varies", func(another string) (string, string) { return same, another }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _, limiter := newPublicTestServer(t, signInPassword)
+			ts := httptest.NewServer(srv.Handler())
+			t.Cleanup(ts.Close)
+
+			for i := range adminauth.RateLimitMaxAttempts {
+				if !limiter.Allow(conflictingProxyHeaders, "admin") {
+					t.Fatalf("the shared count is used up after %d failed logins, want %d", i, adminauth.RateLimitMaxAttempts)
+				}
+				realIP, forwardedFor := tc.headers(fmt.Sprintf("198.51.100.%d", 10+i))
+				client := clientBehindProxy(ts, realIP, forwardedFor)
+				if got := postLogin(client, ts.URL, "admin", "not the password"); got.err != nil || got.status != http.StatusUnauthorized {
+					t.Fatalf("wrong password %d = %d %v, want 401", i+1, got.status, got.err)
+				}
+			}
+			if limiter.Allow(conflictingProxyHeaders, "admin") {
+				t.Errorf("after %d failed logins whose headers name two addresses, the shared count still allows another", adminauth.RateLimitMaxAttempts)
+			}
+		})
+	}
+}
+
+// TestAGoodLoginGivesBackTheCountItIsCountedUnder: a login from an address both
+// headers name is not held up by the shared count, however full, and leaves it
+// as it is. One whose headers name two addresses gives the username its whole
+// number in the shared count back, as every good login does where it is counted
+// (adminauth.RateLimiter.RecordSuccess).
+func TestAGoodLoginGivesBackTheCountItIsCountedUnder(t *testing.T) {
+	srv, _, limiter := newPublicTestServer(t, signInPassword)
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	const address = "203.0.113.7"
+	oneAddress := clientBehindProxy(ts, address, address)
+	twoAddresses := clientBehindProxy(ts, "198.51.100.10", address)
+	signIn := func(client *http.Client) {
+		t.Helper()
+		if got := postLogin(client, ts.URL, "admin", signInPassword); got.err != nil || got.status != http.StatusOK || got.session == "" {
+			t.Fatalf("the right password = %d %v (cookie set: %t), want 200 with a session", got.status, got.err, got.session != "")
+		}
+	}
+	wantShared := func(want int, when string) {
+		t.Helper()
+		if got := attemptsLeft(limiter, conflictingProxyHeaders, "admin"); got != want {
+			t.Errorf("%s: the shared count allows %d more failed logins, want %d", when, got, want)
+		}
+	}
+
+	useUp(t, limiter, conflictingProxyHeaders, "admin")
+	if !limiter.Allow(address, "admin") {
+		t.Errorf("the shared count is used up, and so is the one of %s, which both headers name", address)
+	}
+	signIn(oneAddress)
+	wantShared(0, "used up, then a good login from an address both headers name")
+
+	limiter.RecordSuccess(conflictingProxyHeaders, "admin")
+	const wrong = 3
+	for i := range wrong {
+		if got := postLogin(twoAddresses, ts.URL, "admin", "not the password"); got.err != nil || got.status != http.StatusUnauthorized {
+			t.Fatalf("wrong password %d = %d %v, want 401", i+1, got.status, got.err)
+		}
+	}
+	wantShared(adminauth.RateLimitMaxAttempts-wrong, "three failed logins whose headers name two addresses")
+	signIn(oneAddress)
+	wantShared(adminauth.RateLimitMaxAttempts-wrong, "then a good login from an address both headers name")
+	signIn(twoAddresses)
+	wantShared(adminauth.RateLimitMaxAttempts, "then a good login whose headers name two addresses")
 }
 
 // TestLoginGenericErrorMessage pins the response shape: the wire

@@ -921,17 +921,30 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   a client** (2026-10-31, B604's second round, which kept them rather than
   redact them; Codex on the integrated branch asked for either). `apiLogin`
   logs `ip`, `adminauth.ExtractClientIP`'s answer, which is the limiter's
-  own key: the proxy's `X-Real-IP`, or the right-most valid
-  `X-Forwarded-For`, where `deployment.adminTLSTerminatedByProxy` says a
-  proxy terminates TLS, and the connection's host otherwise, canonical
-  (`canonicalIP`) and without a port, so a header's own spelling never
-  reaches the line; beside it the username, at most 64 bytes
-  (`maxLoginUsernameLen`), and never the password. The console has a login
-  only in public mode, where that address is what an operator or fail2ban
-  blocks. **Don't log the connection's address and port, a forwarded
-  header's text or the password there, and don't add a console line that
-  names a client without a bullet here.**
-  `TestAConsoleLoginRefusalLogsItsSourceAndNothingElseOfTheRequest` pins it.
+  own key: where `deployment.adminTLSTerminatedByProxy` says a proxy
+  terminates TLS, the one address that every line of `X-Real-IP` and the
+  right-most valid `X-Forwarded-For` name between them, and the connection's
+  host where they name none or the switch is off, canonical (`canonicalIP`)
+  and without a port, so a header's own spelling never reaches the line;
+  beside it the username, at most 64 bytes (`maxLoginUsernameLen`), and
+  never the password. The console has a login only in public mode, where
+  that address is what an operator or fail2ban blocks. **Where the proxy's
+  headers name two addresses, the answer is neither but one fixed word,
+  `conflicting-proxy-headers`, so all such logins to a username share one
+  count** (2026-12-30, backlog B1791b): either header first is right behind
+  one common proxy and wrong behind another, and the bridge cannot see which
+  it has, while its operator can make the two agree or send one alone
+  (`docs/deployment/public-vps.md`). **Don't put one of the two headers
+  before the other, compare them but in canonical form, read `X-Real-IP`'s
+  first line alone, answer the connection's address or any other where they
+  disagree, log the connection's address and port, a forwarded header's text
+  or the password there, or add a console line that names a client without a
+  bullet here.**
+  `TestAConsoleLoginRefusalLogsItsSourceAndNothingElseOfTheRequest`,
+  `TestAConsoleLoginWhoseProxyHeadersNameTwoAddressesLogsNeither`,
+  `TestLoginsWhoseProxyHeadersNameTwoAddressesShareOneCount`,
+  `TestAGoodLoginGivesBackTheCountItIsCountedUnder` and
+  `TestExtractClientIPTakesNeitherAddressWhereTheHeadersNameTwo` pin it.
 - **A 5xx body carries a fixed message, never an error's text** (2026-10-16,
   backlog B425). `GET /v1/search` answered a store or FTS failure with the
   error as its message (`search tracks_fts (served): sql: database is

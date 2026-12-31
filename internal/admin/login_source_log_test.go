@@ -17,11 +17,13 @@ import (
 // TestAConsoleLoginRefusalLogsItsSourceAndNothingElseOfTheRequest pins the
 // console's one line that names a client, and what it names. A failed login,
 // and one the limiter refused, are logged at Warn with the source address
-// ExtractClientIP gives, which is the limiter's own key (the proxy's
-// X-Real-IP, or the right-most valid X-Forwarded-For, where
+// ExtractClientIP gives, which is the limiter's own key (the one address the
+// proxy's X-Real-IP and right-most valid X-Forwarded-For name, where
 // deployment.adminTLSTerminatedByProxy says a proxy terminates TLS; the
 // connection's host otherwise), canonical and without a port, beside the
-// username: a security log, the source an operator or fail2ban blocks.
+// username: a security log, the source an operator or fail2ban blocks. Where
+// the two headers name two addresses the line has a fixed word in its place,
+// which the next test pins.
 // B604's second round kept it, as a documented exception to the rule that a
 // log line names no client (Codex on the integrated branch asked for that or
 // a redaction). Nothing else of the request reaches any line: not the
@@ -98,5 +100,40 @@ func TestAConsoleLoginRefusalLogsItsSourceAndNothingElseOfTheRequest(t *testing.
 	}
 	if got := logs.Carrying(append([]string{password, "::ffff:"}, seen...)...); len(got) != 0 {
 		t.Errorf("a line carries the password, the header's own spelling or a connection's address:\n%s", strings.Join(got, "\n"))
+	}
+}
+
+// TestAConsoleLoginWhoseProxyHeadersNameTwoAddressesLogsNeither: such a login's
+// line gives as ip the fixed word it is counted under, and no line at all holds
+// either header's address or the connection's host, since none of the three is
+// known to be the client's. One login has a wrong password, the other the
+// limiter refuses, which waits out adminauth.RateLimitDelay.
+func TestAConsoleLoginWhoseProxyHeadersNameTwoAddressesLogsNeither(t *testing.T) {
+	logs := loggingtest.Record(t)
+	srv, _, limiter := newPublicTestServer(t, signInPassword)
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	const realIP, forwardedFor = "198.51.100.10", "203.0.113.7"
+	client := clientBehindProxy(ts, realIP, forwardedFor)
+	refused := func(which string) {
+		t.Helper()
+		if got := postLogin(client, ts.URL, "admin", "not the password"); got.err != nil || got.status != http.StatusUnauthorized {
+			t.Fatalf("%s = %d %v, want 401", which, got.status, got.err)
+		}
+	}
+	refused("the wrong password")
+	useUp(t, limiter, conflictingProxyHeaders, "admin")
+	refused("the login past the shared count")
+
+	const source = " ip=" + conflictingProxyHeaders + " username=admin"
+	for _, msg := range []string{"admin login failed", "admin login rate-limited"} {
+		if got := logs.Lines(msg); len(got) != 1 || !strings.HasPrefix(got[0], "WARN ") || !strings.Contains(got[0], source) {
+			t.Errorf("%q was logged as %q, want one line at WARN with%s", msg, got, source)
+		}
+	}
+	host := mustParseURL(t, ts.URL).Hostname()
+	if got := logs.Carrying(realIP, forwardedFor, host); len(got) != 0 {
+		t.Errorf("a line carries an address of the two headers or the connection's host:\n%s", strings.Join(got, "\n"))
 	}
 }
