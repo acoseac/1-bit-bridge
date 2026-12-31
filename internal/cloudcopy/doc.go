@@ -3,8 +3,9 @@
 // the owner a code that they approve in the signed-in app, fetches the token
 // that can add music there, keeps it, and gives it back at sign-out. For that
 // library it plans a copy (plan.go): which files a choice of music comes to,
-// which of them the library has, and whether the others fit. Nothing is copied
-// yet, and nothing is asked before somebody pressed a button.
+// which of them the library has, and whether the others fit. Send brings one
+// batch of files into it and says what became of each. Nothing calls Send yet,
+// so nothing is copied, and nothing is asked before somebody pressed a button.
 //
 // Three things hold everywhere in the sign-in. Every step is on the disk,
 // synced, before the next one acts, so a crash between two steps leaves a state
@@ -12,7 +13,7 @@
 // said so, and until then its one place stays taken, since the file is the
 // only copy of the secret that can end the permission. And neither secret is
 // in a log, an error or an answer (Secret), nor sent to another host (service,
-// Library).
+// Library, uploadRequest).
 //
 // Three hold in the plan. Whatever of the choice is not to be sent is counted
 // and named with its reason, and what cannot be looked at stops the plan: a copy

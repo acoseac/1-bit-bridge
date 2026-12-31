@@ -10,8 +10,9 @@ import (
 // library. Every way Go prints or encodes a value prints a redaction instead:
 // String, GoString, Format (every verb) and MarshalText, which encoding/json,
 // yaml and slog all take. The one way out is Reveal. Three places write down
-// what it gives: the file's form (form), the body of a request to the service
-// (proof), and the Authorization header of one to the library (client.do). whole
+// what it gives: the file's form (form), the body of a request to the account
+// service (proof), and the Authorization header of one to the library
+// (client.do for the plan, uploadRequest for the files). whole
 // only looks at it.
 //
 // The value sits behind a pointer, so a Secret that fmt reaches through an
