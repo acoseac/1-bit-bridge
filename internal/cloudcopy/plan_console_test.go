@@ -159,15 +159,7 @@ func TestTheConsoleShowsWhatACopyWouldTake(t *testing.T) {
 	if now := under(t, filepath.Join(there.root, "A")); !slices.Equal(now, theirs) {
 		t.Errorf("the library holds %v, and held %v", now, theirs)
 	}
-	marks := []string{cloudcopy.RecordedSecret, there.token, cloudcopy.RecordedGrant, h.Music, h.Dir}
-	for _, place := range marks[3:] { // and as an answer spells it, which on Windows is otherwise
-		spelled, err := json.Marshal(place)
-		if err != nil {
-			t.Fatal(err)
-		}
-		marks = append(marks, strings.Trim(string(spelled), `"`))
-	}
-	c.saidNothingOf(log, marks...)
+	c.tellsNothing(log, h, there)
 }
 
 // TestThePagesOfAGroup are of one plan: the place behind one is none in the next

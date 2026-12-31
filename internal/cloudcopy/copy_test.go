@@ -17,7 +17,7 @@ import (
 )
 
 // The copies that this package makes of a plan, before the owner's library as the
-// receiver of another bridge is it, and without the console.
+// receiver of another bridge is it, and without the console (copy_console_test.go).
 
 // passing has every wait of h pass at once, and answers what they came to.
 func passing(h *cloudcopy.Home) (waited func() time.Duration) {

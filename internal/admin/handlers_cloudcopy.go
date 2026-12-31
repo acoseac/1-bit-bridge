@@ -14,9 +14,9 @@ import (
 // route answers is its Status, which has no secret in it.
 
 // cloudCopy is the sign-in a route asks, nil once the route is refused. The
-// home-network socket asks for no password, so every route of the sign-in and of
-// the plan is refused there, whatever the state: a visitor could sign this bridge
-// in to an account of their own, and the owner's music would later go to it.
+// home-network socket asks for no password, so every route of the sign-in, of the
+// plan and of the copy is refused there, whatever the state: a visitor could sign
+// this bridge in to an account of their own, and the owner's music would go to it.
 func (s *Server) cloudCopy(w http.ResponseWriter, r *http.Request) *cloudcopy.Job {
 	switch {
 	case onLANSocket(r):

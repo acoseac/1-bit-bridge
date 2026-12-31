@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,6 +23,7 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/atomicwrite"
 	"github.com/acoseac/1-bit-bridge/internal/cloudcopy"
 	"github.com/acoseac/1-bit-bridge/internal/config"
+	"github.com/acoseac/1-bit-bridge/internal/dsn"
 	"github.com/acoseac/1-bit-bridge/internal/logging/loggingtest"
 )
 
@@ -218,11 +220,13 @@ func TestServeOffersTheCloudSignInOnlyWhereItsSwitchIsOn(t *testing.T) {
 			b.serve(t)
 			if tc.file == "" {
 				b.signIn(t, cloudcopy.StateSignedOut)
-				if code, body := b.get(t, "/api/cloud-copy/plan"); code != http.StatusOK || !strings.Contains(body, `"state":"none"`) {
-					t.Errorf("the plan is %d %s, want none", code, body)
+				for _, path := range []string{"/api/cloud-copy/plan", "/api/cloud-copy/copy"} {
+					if code, body := b.get(t, path); code != http.StatusOK || !strings.Contains(body, `"state":"none"`) {
+						t.Errorf("%s is %d %s, want none", path, code, body)
+					}
 				}
 			} else {
-				for _, path := range []string{"/api/cloud-copy/status", "/api/cloud-copy/plan"} {
+				for _, path := range []string{"/api/cloud-copy/status", "/api/cloud-copy/plan", "/api/cloud-copy/copy"} {
 					if code, body := b.get(t, path); code != http.StatusNotFound || !strings.Contains(body, "cloud_copy_disabled") {
 						t.Errorf("%s is %d %s, want 404 for cloud_copy_disabled", path, code, body)
 					}
@@ -234,6 +238,45 @@ func TestServeOffersTheCloudSignInOnlyWhereItsSwitchIsOn(t *testing.T) {
 			b.lockIsFree(t)
 		})
 	}
+}
+
+// interruptedCopy is the database of a copy that was under way as the bridge stopped,
+// written as internal/cloudcopy does, with no more of it than a copy of no files needs. Its
+// plan is of a library folder that no bridge here has: a copy looks at that first, and
+// stops for it before it asks anybody anything.
+const interruptedCopy = `
+	CREATE TABLE plans (id INTEGER PRIMARY KEY AUTOINCREMENT, head TEXT NOT NULL);
+	CREATE TABLE files (id INTEGER PRIMARY KEY, plan INTEGER NOT NULL, outcome TEXT, reason TEXT, digest TEXT, said INTEGER, tries INTEGER);
+	CREATE TABLE copy (id INTEGER PRIMARY KEY, plan INTEGER NOT NULL, head TEXT NOT NULL, batch TEXT NOT NULL, record TEXT NOT NULL);
+	INSERT INTO plans VALUES (1, '{"id":"A-PLAN-OF-THE-SERVE-TESTS","state":"ready","made":"2000-01-01T00:00:00Z","kind":"sources",
+		"ids":["Elsewhere"],"names":["Elsewhere"],"library":"https://library.example","grant":"` + cloudGrant + `",
+		"roots":[{"name":"Elsewhere","path":"/elsewhere"}],"groups":{"to-send":{"count":1,"bytes":1}}}');
+	INSERT INTO copy VALUES (1, 1, '{"state":"running","began":"2000-01-01T00:00:00Z","moved":"2000-01-01T00:00:00Z",
+		"left":{"to-send":{"count":1,"bytes":1}},"outcomes":{}}', 'null', '');
+	PRAGMA user_version = 2;`
+
+// TestServeGoesOnWithACopyThatItsStopInterrupted by itself, once it serves: it hands the
+// copy what one reads of this bridge, without which the copy would stand as under way for
+// good and nothing would come of it.
+func TestServeGoesOnWithACopyThatItsStopInterrupted(t *testing.T) {
+	b := newCloudBridge(t, cloudCopyOn, signInActive)
+	at := filepath.Join(b.data, cloudcopy.PlanFileName)
+	db, err := sql.Open("sqlite", dsn.File(at, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(interruptedCopy); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	b.serve(t)
+	b.until(t, "/api/cloud-copy/copy", `"state":"stopped","reason":"other-folders"`)
+	b.answers(t)
+	stopServed(t, b.servedBridge)
+	b.keeps(t, signInActive)
+	b.lockIsFree(t)
 }
 
 // lockIsFree fails the test unless a next serve could take the data directory's
@@ -262,7 +305,8 @@ func TestServeWithoutItsLockKeepsTheCloudSignInOff(t *testing.T) {
 	if st.Reason != "no-lock" || !strings.Contains(st.Message, "lock") || st.Next == "" || st.LibraryURL != "" {
 		t.Errorf("without the lock the sign-in says %+v", st)
 	}
-	for press, with := range map[string]string{"sign-in": "{}", "sign-out": "{}", "plan": `{"sources": ["Music"]}`, "plan/cancel": "{}"} {
+	for press, with := range map[string]string{"sign-in": "{}", "sign-out": "{}", "plan": `{"sources": ["Music"]}`, "plan/cancel": "{}",
+		"copy": `{"plan": "any"}`, "copy/pause": "{}", "copy/resume": "{}", "copy/cancel": "{}"} {
 		code, body, err := postAdminJSON(t.Context(), "http://"+b.console+"/api/cloud-copy/"+press, with)
 		if err != nil || code != http.StatusServiceUnavailable || !strings.Contains(body, "cloud_copy_unavailable") {
 			t.Errorf("%s without the lock: %d %s (%v), want 503 for cloud_copy_unavailable", press, code, body, err)
@@ -435,8 +479,8 @@ func TestARestoreBringsNoCloudSignInBack(t *testing.T) {
 
 // TestTheHomeNetworkSocketSaysNothingOfTheCloudSignIn: serve's console on the
 // home network, which asks for no password, answers a neighbour, but not about
-// the sign-in or a plan; its loopback socket does. That the presses are refused there too
-// is internal/admin's test, whose sign-in can ask nobody.
+// the sign-in, a plan or a copy; its loopback socket does. That the presses are
+// refused there too is internal/admin's test, whose sign-in can ask nobody.
 func TestTheHomeNetworkSocketSaysNothingOfTheCloudSignIn(t *testing.T) {
 	adminLn := holdAdmin(t)
 	cfg := writeConsoleLANConfig(t, t.TempDir(), adminLn.Addr().String(), "adminLANAddress: \""+serveLANAddr+"\"\n"+cloudCopyOn)
@@ -448,10 +492,12 @@ func TestTheHomeNetworkSocketSaysNothingOfTheCloudSignIn(t *testing.T) {
 		code int
 		says string
 	}{
-		"/api/stats":                               {http.StatusOK, "libraryName"},
-		"/api/cloud-copy/status":                   {http.StatusForbidden, "cloud_copy_not_here"},
-		"/api/cloud-copy/plan":                     {http.StatusForbidden, "cloud_copy_not_here"},
-		"/api/cloud-copy/plan/files?group=to-send": {http.StatusForbidden, "cloud_copy_not_here"},
+		"/api/stats":                                {http.StatusOK, "libraryName"},
+		"/api/cloud-copy/status":                    {http.StatusForbidden, "cloud_copy_not_here"},
+		"/api/cloud-copy/plan":                      {http.StatusForbidden, "cloud_copy_not_here"},
+		"/api/cloud-copy/plan/files?group=to-send":  {http.StatusForbidden, "cloud_copy_not_here"},
+		"/api/cloud-copy/copy":                      {http.StatusForbidden, "cloud_copy_not_here"},
+		"/api/cloud-copy/copy/files?outcome=copied": {http.StatusForbidden, "cloud_copy_not_here"},
 	} {
 		resp, err := neighbour.Get("http://" + serveLANAddr + ":" + lanPortOf(t, adminLn) + path)
 		if err != nil {
