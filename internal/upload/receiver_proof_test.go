@@ -647,8 +647,12 @@ func TestAFileAMountShowsLateIsNotCalledStored(t *testing.T) {
 // TestAStagingFolderThatCannotBeListedKeepsNoCommit: a session in the library itself needs
 // nothing of the staging folder. Without the setting it ends as ever while that cannot be
 // listed, and only a file that it did not place itself is not called stored then. With the
-// setting nothing is answered, since a claim there is not seen.
+// setting nothing is answered, since a claim there is not seen. Windows says of a file in
+// the folder's place that there is no folder, which is no error.
 func TestAStagingFolderThatCannotBeListedKeepsNoCommit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a file in a folder's place reads as no folder there")
+	}
 	f, g := upFile{"Album/01.flac", pattern(1, 3000)}, upFile{"Album/02.flac", pattern(2, 3000)}
 	b := newReceivingBridge(t, false)
 	s := b.send(t, sender, f, g)
