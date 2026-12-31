@@ -168,7 +168,9 @@ func TestThePhoneBarShowsItsTimesAndItsWordsButNoSeek(t *testing.T) {
 // own box as it changes) where --bar-h alone stayed 60px under a bar of three
 // rows, and that the A–Z rail fits between where it sticks, below the
 // shell's top bar where that bar is, and that bar (or the window's foot), its
-// letters shrinking to fit (B1021's item 3).
+// letters shrinking to fit (B1021's item 3). The line that says what an action
+// did (B2040) clears it by that height too, and stands under the page's head on
+// Now Playing, where the bar is the page and has no such height.
 func TestWhatSitsAboveTheBarClearsItAsItRenders(t *testing.T) {
 	css := cssCommentRe.ReplaceAllString(readFile(t, "static/player.css"), "")
 	all := touchRulesOf(css)
@@ -184,6 +186,12 @@ func TestWhatSitsAboveTheBarClearsItAsItRenders(t *testing.T) {
 	}
 	if !panels {
 		t.Error("the output menu and the queue panel do not sit above the bar's rendered height")
+	}
+	if !anyRule(all, ".player-say", "position", "fixed") || !anyRule(all, ".player-say", "bottom", "calc(var(--np-bar-h, var(--bar-h)) + 12px)") {
+		t.Error("the line that says what an action did does not sit above the bar's rendered height")
+	}
+	if now := `body:has(#player-view[data-view="now"]) .player-say`; !anyRule(all, now, "top", "calc(var(--now-top) + var(--space-2))") || !anyRule(all, now, "bottom", "auto") {
+		t.Error("on Now Playing the line that says what an action did is placed by the bar's height, which is the page's there")
 	}
 	rail := false
 	for _, r := range all {
@@ -441,13 +449,13 @@ func TestTheRailTakesAFingerWhereAnyPointerIsCoarse(t *testing.T) {
 	}
 }
 
-// TestTheDSDChipWrapsUnderItsTitleOnAPhone pins B1021's item 5 and the
-// count line's Download at the source: up to 640px a row's reason takes a
-// line of its own under the title and its chip wraps, where its nowrap ran
-// the page sideways; at every width the chip may wrap within a bounded
-// width, so the longer words of this browser's DSD rows run no page
-// sideways where the rows share their columns; and the count line's
-// Download words hide where the Download link does.
+// TestTheDSDChipWrapsUnderItsTitleOnAPhone pins B1021's item 5 at the source:
+// up to 640px a row's reason takes a line of its own under the title and its
+// chip wraps, where its nowrap ran the page sideways; and at every width the
+// chip may wrap within a bounded width, so the longer words of this browser's
+// DSD rows run no page sideways where the rows share their columns. (What the
+// count line says of Download points at the rows' menus, which a phone has
+// too: TestARowsMenuStandsOnItsFirstLineOnAPhone.)
 func TestTheDSDChipWrapsUnderItsTitleOnAPhone(t *testing.T) {
 	phone := playerCSSBlocks(t, "(max-width: 640px)")
 	if !anyRule(phone, ".track-why", "grid-column", "2 / -1") {
@@ -463,14 +471,60 @@ func TestTheDSDChipWrapsUnderItsTitleOnAPhone(t *testing.T) {
 	if !wraps {
 		t.Error("a row's reason chip does not wrap within a bounded width where the rows share their columns")
 	}
-	hidden := false
-	for _, r := range phone {
-		if r.selects(".track-dl") && r.selects(".track-dl-note") && r.declares("display", "none") {
-			hidden = true
+}
+
+// TestARowsMenuStandsOnItsFirstLineOnAPhone (B2040) pins at the source where a
+// phone's row has its "⋯", which holds the song's Download, its queue, its
+// playlists and its heart: on the first line, after the duration, the number,
+// the title's cell, the duration and the button each named to its column, so
+// none falls onto a second line; the title's column the one that gives way
+// (minmax(0, 1fr)) and its words breaking anywhere, so no row runs a 320px page
+// sideways; the facts and the reason under them; the button a finger's 44px,
+// there and wherever any pointer is coarse, taking no more of the row's 8px
+// above and below it than leaves two rows' buttons 8px apart; and no rule at
+// any width hides the button, the title's cell or the heart in it.
+func TestARowsMenuStandsOnItsFirstLineOnAPhone(t *testing.T) {
+	phone := playerCSSBlocks(t, "(max-width: 640px)")
+	for _, w := range [][3]string{
+		{".track", "grid-template-columns", "2.2rem minmax(0, 1fr) auto auto"},
+		{".track", "grid-auto-flow", "row"},
+		{".track-num", "grid-area", "1 / 1"},
+		{".track-name", "grid-area", "1 / 2"},
+		{".track-dur", "grid-area", "1 / 3"},
+		{".track-more", "grid-area", "1 / 4"},
+		{".track-title", "overflow-wrap", "anywhere"},
+		{".track-why", "grid-column", "2 / -1"},
+		{".track-src", "grid-column", "2 / -1"},
+		{".track-meta", "grid-column", "2 / -1"},
+		{".track-variants", "grid-column", "2 / -1"},
+		{".track-size", "grid-column", "2 / -1"},
+	} {
+		if !anyRule(phone, w[0], w[1], w[2]) {
+			t.Errorf("up to 640px %s does not set %s: %s", w[0], w[1], w[2])
 		}
 	}
-	if !hidden {
-		t.Error("up to 640px the count line offers Download where the Download link is hidden")
+	for _, r := range phone {
+		if r.selects(".track") && r.sets("grid-template-columns") && !r.declares("grid-template-columns", "2.2rem minmax(0, 1fr) auto auto") {
+			t.Errorf("up to 640px a second rule lays a row's columns out: %s", strings.TrimSpace(r.decl))
+		}
+	}
+	// The one block that gives the button its size holds at both.
+	finger := mediaRulesOf(t, "static/player.css", "(max-width: 640px), (any-pointer: coarse)")
+	for _, w := range [][2]string{{"min-width", "44px"}, {"min-height", "44px"}, {"margin", "-4px -10px -4px 0"}} {
+		if !anyRule(finger, ".track-more", w[0], w[1]) {
+			t.Errorf("on a phone and under a finger a row's menu button does not set %s: %s", w[0], w[1])
+		}
+	}
+	css := touchRulesOf(cssCommentRe.ReplaceAllString(readFile(t, "static/player.css"), ""))
+	if !anyRule(css, ".track", "padding", "8px 10px") {
+		t.Error("a row's padding is not 8px, of which its menu's button takes 4px above and below it")
+	}
+	for _, r := range css {
+		for _, sel := range []string{".track-more", ".track-name", ".track-title", ".track-heart"} {
+			if r.selects(sel) && (r.declares("display", "none") || r.declares("visibility", "hidden")) {
+				t.Errorf("a rule hides %s: %s { %s }", sel, r.sel, strings.TrimSpace(r.decl))
+			}
+		}
 	}
 }
 

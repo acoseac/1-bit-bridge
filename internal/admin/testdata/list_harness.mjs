@@ -44,15 +44,17 @@
 // tab's history and its session and local storage and makes everything else anew, the
 // modules from a copy of their directory, since node evaluates a module once
 // per URL.
+// A <dialog> is drawn only while it is open, over a page that is inert then
+// (Dialog).
 // The focus as a browser keeps it: a focused element taken out of the document,
 // or a focused control disabled, leaves it on the body, telling nothing; focus()
 // moves it only to an element not disabled with a box, a focusin telling the
 // landing; an element's boxes
 // (getClientRects) none while it or an ancestor is hidden, a case folds it, or
 // player.css hides it under the view's name on Now Playing (styleHides); a
-// data- attribute and its dataset entry one. The bridge's player answers a
-// POST a case sets an answer for (posts), its JSON body on the request's log
-// entry. A script after the boost router, where its Go test hands one over, is
+// data- attribute and its dataset entry one. A POST and a GET a case sets an
+// answer for (posts, gets) are answered by it, a POST's JSON body on the
+// request's log entry. A script after the boost router, where its Go test hands one over, is
 // app.js's setDisabled and its publication on window, run before boot.js as
 // app.js runs before it on a page.
 // The page file, where a case's Go test hands one over (backlog B1998), is a
@@ -199,7 +201,8 @@ class El {
   get target() { return this.attrs.target || ""; }
   get title() { return this.attrs.title || ""; }
   set title(v) { this.attrs.title = String(v); }
-  get textContent() { return this.children.length ? this.children.map((c) => c.textContent).join("") : this.own; }
+  // Its own words, then its children's: a child added after them leaves them.
+  get textContent() { return this.own + this.children.map((c) => c.textContent).join(""); }
   set textContent(v) { for (const c of [...this.children]) this.removeChild(c); this.own = String(v); }
   setAttribute(k, v) {
     this.attrs[k] = String(v);
@@ -280,7 +283,7 @@ class El {
   // and its landing is told (focusin, capture listeners first); a move to the
   // body (a removal, a disable, blur()) tells nothing (CON025).
   focus() {
-    if (!doc || doc.activeElement === this || this.disabled || this.getClientRects().length === 0) return;
+    if (!doc || doc.activeElement === this || this.disabled || (doc.modal && !doc.modal.contains(this)) || this.getClientRects().length === 0) return;
     doc.activeElement = this;
     this.fire("focusin");
   }
@@ -314,6 +317,36 @@ class El {
   play() { return Promise.resolve(); }
   pause() {}
   canPlayType() { return "probably"; }
+}
+// A <dialog> as far as the songs' menu asks one (B2040), in the browser's
+// order: no box until showModal opens it, which makes the rest of the page
+// inert (nothing outside takes the focus) and keeps which element had the
+// focus; close gives it back there, where that still takes it, and tells
+// `close` a task later; Escape tells `cancel`, and closes unless it is
+// prevented.
+class Dialog extends El {
+  constructor() { super("dialog"); this.before = null; }
+  get open() { return this.hasAttribute("open"); }
+  get folded() { return !this.open; }
+  showModal() {
+    if (this.open) return;
+    if (!this.isConnected) throw new Error("showModal of a dialog out of the document");
+    this.before = doc.activeElement;
+    this.setAttribute("open", "");
+    doc.modal = this;
+    doc.activeElement = this;
+    this.fire("focusin");
+  }
+  close() {
+    if (!this.open) return;
+    this.removeAttribute("open");
+    doc.modal = null;
+    if (this.contains(doc.activeElement)) doc.activeElement = doc.body;
+    this.before?.focus();
+    this.before = null;
+    realTimeout(() => this.fire("close"), 0);
+  }
+  escape() { if (!this.fire("cancel").defaultPrevented) this.close(); }
 }
 const text = (s) => { const t = new El("#text"); t.own = String(s); return t; };
 // An <audio> as far as a case follows it across a navigation: paused until a
@@ -418,7 +451,7 @@ function contentName(n) {
     if (x.tagName === "#TEXT") return x.own;
     if (x.attrs["aria-hidden"] === "true" || x.hidden || undrawn(x)) return "";
     if (x.attrs["aria-label"]) return x.attrs["aria-label"];
-    return x.children.length ? x.children.map(said).join("") : x.own;
+    return x.own + x.children.map(said).join("");
   };
   return said(n).replace(/\s+/g, " ").trim();
 }
@@ -744,6 +777,8 @@ function browse(q) {
 function answer(e) {
   const q = e.query;
   const p = e.path;
+  const own = (e.method === "POST" ? posts : gets).get(p);
+  if (own) return own(e);
   if (e.partial) {
     const player = win.__player?.isPlayerPath(p);
     return { body: player ? "SHELL" : "OPERATOR", headers: { "X-Bridge-Active": player ? "player" : "stats", "X-Bridge-Section": player ? "player" : "server" } };
@@ -792,16 +827,17 @@ function answer(e) {
   // and its queue.
   if (bridgeNow && p === "/api/output/player/now") return { body: bridgeNow.now, headers: { "X-Bridge-Clock": SNAP } };
   if (bridgeNow && p === "/api/output/player/queue") return { body: bridgeNow.queue };
-  if (e.method === "POST" && posts.has(p)) return posts.get(p)(e);
   if (p === "/api/library/space" && spaceNow) return { body: spaceNow };
   if (p.startsWith("/api/output/player")) return { status: 503, body: { error: "player_not_offered" } };
   return { status: 404, body: { error: "not_found" } };
 }
 const log = [];
 // The bridge's player a case offers: GET now's state and GET queue's answer;
-// and a POST's answer by its path, where a case sets one (posts).
+// and an answer by its path, where a case sets one, to a POST (posts) or to a
+// GET (gets).
 let bridgeNow = null;
 const posts = new Map();
+const gets = new Map();
 // The rows of Recently deleted, as the bridge lists them now.
 let deletedNow = [];
 // What the bridge says of the library's disk (the sidebar's space meter),
@@ -864,12 +900,13 @@ const listGets = (path) => log.filter((e) => e.path === path && !e.partial);
 // ---- The page ----
 
 let sized = () => {}; // a case's, handed the list of sections of each shell a page file gives
+let pageSeed = {}; // what the server writes into the page (a demo bridge's says so)
 // shell builds templates/player.html's mount points inside main, or, with a
 // page file, the page's own.
 function shell(main) {
   if (PAGE) { main.append(...PAGE.shell.map(grown)); sized(main.querySelector("#player-sections")); return; }
   const seed = mk("script", { type: "application/json", id: "player-seed" });
-  seed.textContent = "{}";
+  seed.textContent = JSON.stringify(pageSeed);
   main.append(seed,
     mk("div", { id: "player-root", class: "player", "data-booting": "1" },
       mk("div", { class: "player-nav" }, mk("nav", { id: "player-sections" })),
@@ -971,7 +1008,7 @@ function makePage(operator = false) {
   else shell(main);
   doc = {
     documentElement: html, body, activeElement: body, listeners: {}, visibilityState: "visible", title: "",
-    createElement: (tag) => (String(tag).toLowerCase() === "audio" ? new Media(tag) : new El(tag)),
+    createElement: (tag) => (tag === "dialog" ? new Dialog() : String(tag).toLowerCase() === "audio" ? new Media(tag) : new El(tag)),
     createElementNS: (_ns, tag) => new El(tag),
     createTextNode: text,
     createDocumentFragment: () => new El("#fragment"),
@@ -4480,6 +4517,524 @@ S.TestTheCurrentSectionStaysInsideTheListInALowWindow = async () => {
   await barAt(230);
   check("and so does a list grown shorter", holds(), list().scrollTop);
   await after("Albums, opened while the focus was on Folders", () => navigate(linksOf("sections")[0]));
+};
+
+// ---- The songs' menu (B2040) ----
+//
+// A song's "⋯", the one <dialog> it opens, what its buttons send, and the line
+// that says what came of it. A case answers a save as the bridge's routes do
+// (handlers_player_songs.go), by its path in `posts`.
+
+const [LISTS, NAMES, HEARTS] = ["playlists", "playlist-names", "favorites"].map((p) => `/api/player/${p}`);
+const APPEND = "/api/output/player/queue/append";
+const HEART = String.fromCodePoint(0x2665, 0xfe0e);
+const song = (n, o = {}) => ({ id: `s${n}`, path: `Lib/Menu/0${n}.flac`, title: `Song ${n}`, artist: `Singer ${n}`, track: n, codec: "FLAC", rateHz: 44100, bits: 16,
+  duration: 200, play: { kind: "universal", contentType: "audio/flac" }, bridge: { way: "pcm" }, ...o });
+const dsdSong = (n, o = {}) => song(n, { path: `Lib/Menu/0${n}.dsf`, codec: "DSF", isDsd: true, rateHz: 2822400, bits: 1,
+  play: { kind: "none", contentType: "audio/x-dsf" }, bridge: { way: "native" }, ...o });
+// songsAt opens the library's first album, its rows these, on that output.
+async function songsAt(songs, output = "browser") {
+  if (output === "bridge") await bridgePlaying();
+  else await rig("/albums");
+  lib.tracks.set(hex(1), songs);
+  await navigate(tile(0));
+}
+const songRow = (i) => playerView().querySelectorAll(".track")[i];
+const heartsShown = () => playerView().querySelectorAll(".track").map((r) => !!r.querySelector(".track-heart"));
+const menu = () => doc.querySelector("dialog");
+const menuItems = () => menu().querySelectorAll(".song-menu-item");
+const itemWords = () => menuItems().map((n) => n.textContent);
+const itemOf = (words) => menuItems().find((n) => n.textContent === words);
+const open = async (more) => { more.click(); await settle(); return more; };
+const openSong = (i) => open(songRow(i).querySelector(".track-more"));
+const headButton = (words) => playerView().querySelector(".detail-actions").querySelectorAll("button").find((b) => b.textContent === words);
+const pressItem = async (words) => { itemOf(words).click(); await settle(); };
+const said = () => doc.querySelector(".player-say-words").textContent;
+const dismissal = () => doc.querySelector(".player-say button");
+const sentTo = (path) => log.filter((e) => e.method === "POST" && e.path === path).map((e) => e.body);
+const refuses = (status, error, message, more = {}) => () => ({ status, body: { error, message, ...more } });
+const saves = (e) => ({ body: { favorite: e.body.favorite, changed: true } });
+const noAnswer = () => { throw new TypeError("Failed to fetch"); };
+
+for (const [name, output, queue, why] of [
+  ["ThisBrowser", "browser", "Add to this browser's queue",
+    ["", "DSD — not playable in a browser · the bridge's player plays it (DSD64, native)", "", "DSD — not playable in a browser"]],
+  ["TheBridge", "bridge", "Add to the bridge's queue", ["", "", "", "A DSD rate the bridge's DAC does not take"]],
+]) {
+  S[`TestASongsMenuOffersWhatTheOutputPlays/${name}`] = async () => {
+    await songsAt([song(1), dsdSong(2), song(3, { favorite: true }), dsdSong(4, { bridge: { way: "none", reason: "dsd_rate_not_played" } })], output);
+    for (let i = 0; i < 4; i++) {
+      const [n, row] = [`Song ${i + 1}`, songRow(i)];
+      const more = row.children.at(-1);
+      check(`${n}: nine cells, the last its menu's button, a character named for the song`, row.children.length === 9 && more.tagName === "BUTTON" &&
+        more.textContent === "⋯" && more.children.length === 0 && same([more.attrs.type, more.attrs["aria-label"]], ["button", `More for ${n}`]), [row.children.length, more.attrs]);
+      const [title, heart] = [".track-title", ".track-heart"].map((sel) => row.querySelector(sel));
+      check(`${n}: its title's button says its title alone, and a favorite's heart stands beside it, in words too`,
+        title.textContent === n && !!heart === (i === 2) && (!heart || (heart.parentNode === title.parentNode && heart.textContent === HEART && heart.attrs["aria-label"] === "Favorite")),
+        [title.textContent, heart?.attrs]);
+      await open(more);
+      const [first] = menuItems();
+      const words = [queue, "Add to playlist…", i === 2 ? "Remove from favorites" : "Add to favorites", "Download"];
+      check(`${n}: its menu names it and its artist, and offers what can be done with it`, menu().open && same(itemWords(), words) &&
+        doc.getElementById(menu().attrs["aria-labelledby"])?.textContent === n && menu().querySelector(".song-menu-by")?.textContent === `Singer ${i + 1}`, [itemWords(), menu().textContent]);
+      const reason = doc.getElementById(first.attrs["aria-describedby"] || "none")?.textContent || "";
+      check(`${n}: the queue is offered where this output plays it, and else says why in the row's words`,
+        first.disabled === !!why[i] && reason === why[i] && (!why[i] || row.querySelector(".track-why").textContent === why[i]), [first.disabled, reason]);
+      check(`${n}: the focus is on the first that can be pressed`, doc.activeElement === menuItems()[why[i] ? 1 : 0], focusOf());
+      check(`${n}: Download is its link`, itemOf("Download").tagName === "A" && itemOf("Download").hasAttribute("download") &&
+        itemOf("Download").attrs.href === `/api/player/download?path=Lib%2FMenu%2F0${i + 1}.${i % 2 ? "dsf" : "flac"}`, itemOf("Download").attrs);
+      menu().escape();
+      await settle();
+      check(`${n}: Escape closes it and gives the focus back to its button`, !menu().open && doc.activeElement === more, focusOf());
+    }
+    check("nothing was sent, and nothing said", log.every((e) => e.method === "GET") && said() === "", said());
+  };
+}
+
+S.TestALongListHasOneMenuAndOneListener = async () => {
+  await rig("/playlists");
+  lib.tracks.set("p0", Array.from({ length: 20000 }, (_, i) => song(i + 1, { path: `Lib/Long/${i + 1}.flac` })));
+  await navigate(tile(0));
+  const list = playerView().querySelector(".tracks");
+  const drawnRows = list.querySelectorAll(".track");
+  check("20,000 rows, each of nine cells that end with a plain button", drawnRows.length === 20000 &&
+    drawnRows.every((r) => r.children.length === 9 && r.children[8].className === "track-more" && r.children[8].children.length === 0), drawnRows.length);
+  const heard = (n) => [n.listeners, n.capturing].flatMap((x) => Object.values(x).flat()).length;
+  check("no row's button has a listener, and the list has one", drawnRows.every((r) => heard(r.children[8]) === 0) && heard(list) === 1, heard(list));
+  const dialogs = doc.querySelectorAll("dialog");
+  check("one menu for the page, outside what a view draws", dialogs.length === 1 && !doc.querySelector("main").contains(dialogs[0]), dialogs.length);
+  await openSong(19999);
+  check("the last row's button opens it for that song", menu().open && menu().textContent.startsWith("Song 20000"), menu().textContent);
+  posts.set(HEARTS, saves);
+  await pressItem("Add to favorites");
+  check("and saves that one", same(sentTo(HEARTS), [{ track: "Lib/Long/20000.flac", favorite: true }]) && !!drawnRows[19999].querySelector(".track-heart"), sentTo(HEARTS));
+};
+
+S.TestAHeartIsGivenAndTakenFromASongsMenu = async () => {
+  // The third row is the first's song, as another device wrote its path.
+  await songsAt([song(1), song(2), song(3, { path: "/lib/menu/01.FLAC" })]);
+  posts.set(HEARTS, saves);
+  const more = songRow(0).querySelector(".track-more");
+  await open(more);
+  const release = hold(HEARTS);
+  const give = itemOf("Add to favorites");
+  await pressItem("Add to favorites");
+  check("while the bridge has not answered: the button disabled, the menu open, nothing said and no heart", give.disabled && menu().open && said() === "" && !heartsShown().includes(true),
+    [give.disabled, said(), heartsShown()]);
+  give.fire("click");
+  await pressItem("Add to playlist…");
+  check("a second press, and one of another button, send and open nothing", sentTo(HEARTS).length === 1 && !!itemOf("Add to favorites"), [sentTo(HEARTS), itemWords()]);
+  release();
+  await settle();
+  check("answered: the song's rows have their heart, without a new load, and the words", same(heartsShown(), [true, false, true]) && said() === "Added to your favorites.", [heartsShown(), said()]);
+  check("the menu is closed, the focus on the song's button", !menu().open && doc.activeElement === more, focusOf());
+  await open(more);
+  check("the menu now offers to take it away", same(itemWords().slice(1), ["Add to playlist…", "Remove from favorites", "Download"]), itemWords());
+  await pressItem("Remove from favorites");
+  check("which says which of the two it wants", same(sentTo(HEARTS), [true, false].map((favorite) => ({ track: "Lib/Menu/01.flac", favorite }))), sentTo(HEARTS));
+  check("and takes the hearts off, in words", !heartsShown().includes(true) && said() === "Removed from your favorites.", [heartsShown(), said()]);
+  // A phone was there first, both ways: the page follows what the bridge has.
+  for (const [i, words, favorite, now] of [[1, "Add to favorites", true, "It's already in your favorites."], [1, "Remove from favorites", false, "It wasn't in your favorites any more."]]) {
+    posts.set(HEARTS, () => ({ body: { favorite, changed: false } }));
+    await openSong(i);
+    await pressItem(words);
+    check(`${words}, as a phone had done already`, said() === now && heartsShown()[i] === favorite, [said(), heartsShown()]);
+  }
+};
+
+S.TestANewPlaylistIsNamedAndATakenNameOffered = async () => {
+  await songsAt([song(1)]);
+  gets.set(NAMES, () => ({ body: { playlists: [{ id: "a", name: "<b>Late</b> & Night", count: 1 }, { id: "b", name: "Morning", count: 12 }] } }));
+  await openSong(0);
+  await pressItem("Add to playlist…");
+  check("New playlist… first, then the playlists by name, each a name and its songs, with no field to filter two",
+    same(itemWords(), ["Back", "New playlist…", "<b>Late</b> & Night · 1 song", "Morning · 12 songs"]) && !menu().querySelector("input"), itemWords());
+  check("a name is text, never markup", itemOf("<b>Late</b> & Night · 1 song").children.length === 1 && !menu().querySelector("b"), menu().textContent);
+  check("the focus is on New playlist…", doc.activeElement === itemOf("New playlist…"), focusOf());
+  await pressItem("New playlist…");
+  const [name, create, alert] = ["input", "form button", '[role="alert"]'].map((sel) => menu().querySelector(sel));
+  check("a named field with Create, the focus in it", doc.activeElement === name && !!name.attrs["aria-label"] && create.textContent === "Create", [focusOf(), create?.textContent]);
+  const submit = async (words) => { name.value = words; create.focus(); menu().querySelector("form").fire("submit"); await settle(); };
+  posts.set(LISTS, refuses(400, "bad_name", "A playlist needs a name, at most 1,024 bytes long."));
+  await submit("  ");
+  check("a name the bridge refuses says so beside the field, which stays, with Create live and focused again",
+    menu().open && alert.textContent === "A playlist needs a name, at most 1,024 bytes long." && !create.disabled && doc.activeElement === create, [alert.textContent, create.disabled, focusOf()]);
+  posts.set(LISTS, refuses(409, "playlist_name_taken", "There is one.", { id: "a", name: "<b>Late</b> & Night" }));
+  await submit("<B>LATE</B> & night");
+  check("a name that is taken says so, in the name the playlist has", menu().open && alert.textContent.startsWith("There is a playlist “<b>Late</b> & Night” already.") && said() === "", [alert.textContent, said()]);
+  posts.set(`${LISTS}/a/tracks`, () => ({ body: { id: "a", name: "<b>Late</b> & Night", added: 1, already: 0, leftOut: 0 } }));
+  await pressItem("Add to <b>Late</b> & Night");
+  check("and offers to add to that one", same(sentTo(`${LISTS}/a/tracks`), [{ tracks: ["Lib/Menu/01.flac"] }]) && !menu().open && said() === "Added to <b>Late</b> & Night.", [said(), menu().open]);
+  posts.set(LISTS, () => ({ body: { id: "c", name: "Fresh", added: 1, already: 0, leftOut: 0 } }));
+  await openSong(0);
+  await pressItem("Add to playlist…");
+  await pressItem("New playlist…");
+  menu().querySelector("input").value = " Fresh ";
+  menu().querySelector("form").fire("submit");
+  menu().querySelector("form").fire("submit");
+  await settle();
+  check("a free name makes it, with the song in it, once", same(sentTo(LISTS).slice(2), [{ name: " Fresh ", tracks: ["Lib/Menu/01.flac"] }]) && !menu().open && said() === "Added to Fresh.",
+    [sentTo(LISTS), said()]);
+};
+
+S.TestTheMenuClosesWithItsPage = async () => {
+  if (!boostScript) return check("app.js's boost router is given", false, "no boost script");
+  await songsAt([song(1), song(2)]);
+  const old = await openSong(1);
+  await drawAgain();
+  check("the page drawn again at its address leaves the menu open, and the focus in it", menu().open && menu().contains(doc.activeElement) && !old.isConnected, [menu().open, focusOf()]);
+  menu().escape();
+  await settle();
+  check("closed then, its button gone: the page's heading has the focus", !menu().open && headingFocused(), focusOf());
+  await openSong(0);
+  await back();
+  check("Back closes it, the heading of the page it leads to with the focus", location.pathname === "/albums" && !menu().open && headingFocused(), [location.pathname, menu().open, focusOf()]);
+  await forward();
+  const more = await openSong(0);
+  menu().fire("pointerdown");
+  menu().fire("click");
+  await settle();
+  check("a press beside it closes it", !menu().open && doc.activeElement === more, focusOf());
+  await openSong(0);
+  itemOf("Download").fire("pointerdown");
+  menu().fire("click");
+  await settle();
+  check("one that began inside it does not", menu().open);
+  const ev = itemOf("Download").fire("click");
+  await settle();
+  check("Download is left to the browser, and closes it", !ev.defaultPrevented && !menu().open && loads.length === 0, [ev.defaultPrevented, menu().open, loads]);
+  await openSong(0);
+  win.dispatchEvent({ type: "pagehide", persisted: true });
+  await settle();
+  check("so does a page the browser keeps for Back", !menu().open);
+  await navigate(doc.getElementById("primary-nav").querySelector('a[href="/stats"]'));
+  await back();
+  check("back from an operator page there is one menu and one message line still", !!songRow(0) && [doc.querySelectorAll("dialog"), doc.querySelectorAll(".player-say")].every((n) => n.length === 1));
+};
+
+S.TestASavesAnswerFindsThePageAsItIsThen = async () => {
+  await songsAt([song(1), song(2)]);
+  posts.set(HEARTS, saves);
+  const press = async (i) => { await openSong(i); const release = hold(HEARTS); await pressItem("Add to favorites"); return async () => { release(); await settle(); }; };
+  let answers = await press(0);
+  await drawAgain();
+  await answers();
+  check("the list drawn again while the request was out has the heart", same(heartsShown(), [true, false]) && !menu().open && said() === "Added to your favorites.", [heartsShown(), said()]);
+  // The album is read before the save, and drawn after it.
+  answers = await press(1);
+  const drawsLate = hold(`/api/player/albums/${hex(1)}`);
+  await drawAgain();
+  await answers();
+  drawsLate();
+  await settle();
+  check("and so has one whose rows were read before the save", heartsShown()[1] === true, heartsShown());
+  answers = await press(0);
+  await back();
+  const left = [location.pathname, menu().open];
+  await answers();
+  check("on a page left meanwhile the menu is closed, and what was done is said there", same(left, ["/albums", false]) && said() === "Added to your favorites.", [left, said()]);
+};
+
+S.TestWhatAnAddToAPlaylistSays = async () => {
+  await songsAt([song(1), song(2), song(3)]);
+  gets.set(NAMES, () => ({ body: { playlists: [{ id: "n", name: "Late Night", count: 3 }] } }));
+  const did = (added, already, leftOut) => () => ({ body: { id: "n", name: "Late Night", added, already, leftOut } });
+  const gone = "not in this bridge's library any more.";
+  const unknown = "It isn't known whether this was added: look at the playlist.";
+  for (const [album, answer, words, error] of [
+    [false, did(1, 0, 0), "Added to Late Night."],
+    [false, did(0, 1, 0), "It's already in Late Night."],
+    [true, did(3, 0, 0), "3 songs added to Late Night."],
+    [true, did(1, 2, 0), "1 song added to Late Night, 2 were in it already."],
+    [true, did(2, 1, 0), "2 songs added to Late Night, 1 was in it already."],
+    [true, did(0, 3, 0), "They're already in Late Night."],
+    [true, did(1, 1, 1), `1 song added to Late Night, 1 was in it already. 1 song was left out: ${gone}`],
+    [true, did(1, 0, 2), `1 song added to Late Night. 2 songs were left out: ${gone}`],
+    [false, refuses(404, "not_in_library", "This bridge's library doesn't have that any more."), "This bridge's library doesn't have that any more.", true],
+    [true, refuses(409, "playlist_full", "Nothing was added: the playlist would be larger than a phone can send back."), "Nothing was added: the playlist would be larger than a phone can send back.", true],
+    [false, refuses(500, "internal", "internal error"), "The bridge couldn't save this: its log says why.", true],
+    [false, noAnswer, unknown, true],
+    [true, () => ({ status: 502, body: null }), unknown, true],
+  ]) {
+    posts.set(`${LISTS}/n/tracks`, answer);
+    const before = sentTo(`${LISTS}/n/tracks`).length;
+    if (album) await open(headButton("⋯"));
+    else await openSong(1);
+    await pressItem("Add to playlist…");
+    const list = itemOf("Late Night · 3 songs");
+    list.click();
+    list.fire("click");
+    await settle();
+    const sent = sentTo(`${LISTS}/n/tracks`).slice(before);
+    check(`${album ? "an album" : "a song"}: ${words}`, said() === words && dismissal().hidden === !error && !menu().open, [said(), dismissal().hidden, menu().open]);
+    check("sent once, the songs to add and no list", same(sent, [{ tracks: album ? [1, 2, 3].map((n) => `Lib/Menu/0${n}.flac`) : ["Lib/Menu/02.flac"] }]), sent);
+  }
+};
+
+S.TestAnAlbumsHeartIsItsOwn = async () => {
+  await songsAt([song(1)]);
+  const heart = () => playerView().querySelector(".btn-heart");
+  const reads = () => [heart().textContent, heart().attrs["aria-pressed"], heart().attrs["aria-label"]];
+  const [empty, full] = [["♡", "false", "Favorite"], [HEART, "true", "Favorite"]];
+  check("an album that is no favorite has an empty heart, not pressed", same(reads(), empty), reads());
+  posts.set(HEARTS, saves);
+  const release = hold(HEARTS);
+  heart().focus();
+  await open(heart());
+  heart().click();
+  check("while the request is out it is disabled, and as it was", heart().disabled && same(reads(), empty) && sentTo(HEARTS).length === 1, [heart().disabled, reads()]);
+  release();
+  await settle();
+  check("then it is pressed, in words too, the focus on it and no song's row marked",
+    same(reads(), full) && !heart().disabled && doc.activeElement === heart() && said() === "Added to your favorites." && !heartsShown().includes(true), [reads(), said(), focusOf()]);
+  await open(headButton("⋯"));
+  check("the album's menu adds its songs to a playlist, under its name and its artist", same(itemWords(), ["Add to playlist…"]) && menu().textContent.startsWith("A Album 0000Artist 000"), menu().textContent);
+  menu().escape();
+  await open(heart());
+  check("a second press takes it away, both naming the album", same(reads(), empty) && said() === "Removed from your favorites." &&
+    same(sentTo(HEARTS), [true, false].map((favorite) => ({ album: hex(1), favorite }))), [reads(), sentTo(HEARTS)]);
+  for (const [answer, words] of [
+    [refuses(409, "favorites_full", "The favorites are full: a phone couldn't send one more back."), "The favorites are full: a phone couldn't send one more back."],
+    [refuses(500, "internal", "internal error"), "The bridge couldn't save this: its log says why."],
+    [noAnswer, "It isn't known whether this was saved: look at your favorites."],
+  ]) {
+    posts.set(HEARTS, answer);
+    await open(heart());
+    check(`a save that fails leaves the heart as it was: ${words}`, same(reads(), empty) && !heart().disabled && said() === words && !dismissal().hidden, [reads(), said()]);
+  }
+  // The album's own answer brings the flag on the next load.
+  lib.albums[0].favorite = true;
+  await drawAgain();
+  check("an album the bridge says is a favorite has a full heart", same(reads(), full), reads());
+};
+
+S.TestAHeartTakenAwayLeavesItsSongOnTheFavorites = async () => {
+  let kept = [song(1, { favorite: true }), song(2, { favorite: true })];
+  gets.set(HEARTS, () => ({ body: { stored: true, albums: [], tracks: structuredClone(kept) } }));
+  posts.set(HEARTS, saves);
+  await rig("/favorites");
+  check("both favorites have their heart", same(heartsShown(), [true, true]), heartsShown());
+  await openSong(0);
+  await pressItem("Remove from favorites");
+  check("the song stays where it is, without its heart", same(heartsShown(), [false, true]) && titleOfSong(0) === "Song 1", heartsShown());
+  await openSong(0);
+  await pressItem("Add to favorites");
+  check("so that a second press undoes a wrong one", same(heartsShown(), [true, true]) && same(sentTo(HEARTS).map((b) => b.favorite), [false, true]), [heartsShown(), sentTo(HEARTS)]);
+  await openSong(0);
+  await pressItem("Remove from favorites");
+  kept = kept.slice(1);
+  await drawAgain();
+  check("until the page is drawn anew", same(heartsShown(), [true]) && titleOfSong(0) === "Song 2", heartsShown());
+};
+const titleOfSong = (i) => songRow(i).querySelector(".track-title").textContent;
+
+S.TestWhatIsAddedIsTheEditionShown = async () => {
+  const [flac, dsd] = [[1, 2, 3].map((n) => song(n, { path: `Lib/Two/FLAC/0${n}.flac` })), [3, 1, 2].map((n) => dsdSong(n, { path: `Lib/Two/DSD/0${n}.dsf` }))];
+  await songsAt([...flac, ...dsd]);
+  gets.set(NAMES, () => ({ body: { playlists: [{ id: "n", name: "Late Night", count: 3 }] } }));
+  posts.set(`${LISTS}/n/tracks`, (e) => ({ body: { id: "n", name: "Late Night", added: e.body.tracks.length, already: 0, leftOut: 0 } }));
+  const pick = async (label) => { playerView().querySelectorAll(".edition-btn").find((b) => b.textContent === label).click(); await settle(); };
+  const adds = async () => {
+    await open(headButton("⋯"));
+    await pressItem("Add to playlist…");
+    await pressItem("Late Night · 3 songs");
+    return sentTo(`${LISTS}/n/tracks`).at(-1).tracks;
+  };
+  const first = await adds();
+  check("the album opens on the edition this browser plays, and adds that one", same(first, flac.map((t) => t.path)) && titleOfSong(0) === "Song 1", first);
+  await pick("DSD64 · 3");
+  const second = await adds();
+  check("the other one picked, it adds that one, in the order it shows", titleOfSong(0) === "Song 3" && same(second, ["03", "01", "02"].map((n) => `Lib/Two/DSD/${n}.dsf`)), second);
+  // Picked back: the first list and this one draw the same songs.
+  await pick("FLAC 44.1/16 · 3");
+  posts.set(HEARTS, saves);
+  await openSong(1);
+  await pressItem("Add to favorites");
+  check("the first picked again, a song's heart is on the list that shows", same(sentTo(HEARTS), [{ track: "Lib/Two/FLAC/02.flac", favorite: true }]) && same(heartsShown(), [false, true, false]), heartsShown());
+};
+
+S["TestAnAddToAQueueSaysWhatWentIn/ThisBrowser"] = async () => {
+  await songsAt([song(1), dsdSong(2), song(3)]);
+  await openSong(0);
+  await pressItem("Add to this browser's queue");
+  check("a song", said() === "Added to this browser's queue." && !menu().open, said());
+  await navigate(button("Add to queue"));
+  check("an album, with how many went in: the queue takes the one it skips too", said() === "3 songs added to this browser's queue.", said());
+  for (const [list, id] of [["playlists", "p0"], ["mixes", "m0"]]) {
+    lib.tracks.set(id, [1, 2, 3].map((n) => song(n, { path: `Lib/${id}/${n}.flac` })));
+    await navigate(doc.getElementById("player-sections").querySelectorAll("a").find((a) => a.dataset.section === list));
+    await navigate(tile(0));
+    await advance(6000);
+    const quiet = said() === "";
+    await navigate(button("Add to queue"));
+    check(`one of the ${list}, from its head`, quiet && location.pathname.endsWith(`/${id}`) && said() === "3 songs added to this browser's queue.", [quiet, location.pathname, said()]);
+  }
+  check("nothing was sent to the bridge", log.every((e) => e.method === "GET"));
+};
+
+S["TestAnAddToAQueueSaysWhatWentIn/TheBridge"] = async () => {
+  await songsAt([song(1), song(2), song(3)], "bridge");
+  const record = (op, o) => ({ tab: op.tab, seq: op.seq, kind: "append", status: "done", effect: "some", sent: 1, of: 1, last: "ok", release: "none", ...o });
+  const answers = (o, status) => posts.set(APPEND, (e) => ({ status, body: { record: record(e.body.op, o), player: JSON.stringify(bridgeNow.now) } }));
+  const notice = () => npBar().querySelector(".np-notice")?.textContent || "";
+  answers({});
+  const release = hold(APPEND);
+  await openSong(1);
+  await pressItem("Add to the bridge's queue");
+  check("nothing is said while the bridge has not answered", said() === "" && menu().open && itemOf("Add to the bridge's queue").disabled, said());
+  release();
+  await settle();
+  check("a song, once its record is done", said() === "Added to the bridge's queue." && !menu().open && same(sentTo(APPEND).map((b) => b.tracks), [["Lib/Menu/02.flac"]]), [said(), sentTo(APPEND)]);
+  answers({ sent: 3, of: 3 });
+  await navigate(button("Add to queue"));
+  check("an album, with the record's number", said() === "3 songs added to the bridge's queue.", said());
+  // What went in in part, or not at all, is the bar's to say, as before.
+  for (const [what, o, words] of [
+    ["tracks left out", { of: 2, leftOut: [{ path: "R/01 X.flac", word: "routed" }] }, "1 of 1 tracks are left out"],
+    ["a refusal", { status: "refused", error: "stale", effect: "none", sent: 0, last: "conflict" }, "The player changed since this page last read it"],
+    ["an add another controller broke off", { status: "changed", sent: 1, of: 3, entries: [21] }, "it holds 1 of the 3 tracks"],
+  ]) {
+    await advance(6000);
+    answers(o);
+    await openSong(0);
+    await pressItem("Add to the bridge's queue");
+    check(`${what}: no success is said, and the bar says what it says`, said() === "" && notice().includes(words) && !menu().open, [said(), notice()]);
+  }
+  // No answer, or one that says the add still runs: nothing until its record is read back.
+  for (const [what, lose] of [["no answer", () => posts.set(APPEND, noAnswer)], ["an answer that it runs", () => answers({ status: "running", effect: "none", sent: 0 }, 202)]]) {
+    await advance(6000);
+    lose();
+    gets.delete("/api/output/player/operation");
+    await navigate(button("Add to queue"));
+    const quiet = said();
+    const { op } = sentTo(APPEND).at(-1);
+    gets.set("/api/output/player/operation", () => ({ body: { epoch: op.epoch, revision: 9, record: record(op, { sent: 3, of: 3 }) } }));
+    bridgeNow.now.revision += 1;
+    win.dispatchEvent({ type: "bridge:player", detail: { data: JSON.stringify({ ...bridgeNow.now, operations: [record(op, { sent: 3, of: 3 })] }), serial: 1 } });
+    await settle();
+    check(`${what}: said once the record says so, not before`, quiet === "" && said() === "3 songs added to the bridge's queue.", [quiet, said()]);
+  }
+};
+
+S.TestASongGoesToTheQueueTheMenuNamed = async () => {
+  await songsAt([song(1), song(2)], "bridge");
+  await openSong(0);
+  // The output moves under the open menu, whose page is drawn again.
+  const release = switchLands();
+  const { currentOutput } = await import(new URL("output.js", dirURL));
+  void currentOutput().pick("browser");
+  release();
+  await settle();
+  const [there, here] = ["Add to the bridge's queue", "Add to this browser's queue"];
+  check("this browser is the output now, under a menu that still names the bridge's queue", npBar().dataset.output === "browser" && menu().open && !!itemOf(there), [npBar().dataset.output, itemWords()]);
+  await pressItem(there);
+  check("a press of it adds to neither, and names the queue it is now", menu().open && !!itemOf(here) && sentTo(APPEND).length === 0 && said() === "", [itemWords(), sentTo(APPEND), said()]);
+  await pressItem(here);
+  check("which the next press adds to", !menu().open && said() === "Added to this browser's queue." && sentTo(APPEND).length === 0, said());
+};
+
+S.TestTheMenuStandsBesideItsButtonInsideTheWindow = async () => {
+  await songsAt([song(1)]);
+  const more = songRow(0).querySelector(".track-more");
+  const box = (left, top, width, height) => () => ({ ...zero, left, top, width, height, right: left + width, bottom: top + height });
+  menu().box = box(0, 0, 320, 300);
+  const spot = () => ["--menu-x", "--menu-y"].map((k) => menu().style.getPropertyValue(k));
+  // The window is 800px high.
+  for (const [where, width, left, top, want] of [
+    ["at the end of a wide row", 1200, 1100, 300, ["776px", "300px"]],
+    ["low in the window", 1200, 1100, 700, ["776px", "492px"]],
+    ["near its left edge", 1200, 20, 300, ["68px", "300px"]],
+    ["in a window with no room on either side", 700, 330, 300, ["372px", "300px"]],
+  ]) {
+    win.innerWidth = width;
+    more.box = box(left, top, 44, 44);
+    await open(more);
+    check(`${where}: beside its button, 8px inside the window at the least`, same(spot(), want), spot());
+    menu().escape();
+    await settle();
+  }
+  win.innerWidth = 1200;
+  more.box = box(1100, 700, 44, 44);
+  await open(more);
+  menu().box = box(0, 0, 320, 700);
+  await pressItem("Add to playlist…");
+  check("a page of it that is taller moves it up", same(spot(), ["776px", "92px"]), spot());
+  layout.innerHeight = 600;
+  win.dispatchEvent({ type: "resize" });
+  check("and so does a window that shrinks, never past its top", same(spot(), ["776px", "8px"]), spot());
+};
+
+S.TestADemoBridgesMenuSavesNothing = async () => {
+  pageSeed = { demo: true };
+  await songsAt([song(1, { favorite: true })]);
+  await openSong(0);
+  check("a song's menu offers its queue and its download alone", same(itemWords(), ["Add to this browser's queue", "Download"]), itemWords());
+  const head = playerView().querySelector(".detail-actions").querySelectorAll("button").map((b) => b.textContent);
+  check("an album's head has neither a heart nor a menu", same(head, ["Play", "Shuffle", "Add to queue"]), head);
+};
+
+S.TestTheMenusPlaylistsAreFoundByName = async () => {
+  await songsAt([song(1)]);
+  const names = ["Été", "Late Night", ...Array.from({ length: 8 }, (_, i) => `List ${i}`)];
+  const answers = () => ({ body: { playlists: names.map((name, i) => ({ id: `n${i}`, name, count: 1 })) } });
+  gets.set(NAMES, answers);
+  const lists = () => itemWords().slice(2).map((w) => w.replace(" · 1 song", ""));
+  await openSong(0);
+  const release = hold(NAMES);
+  await pressItem("Add to playlist…");
+  check("while they are read it says so, New playlist… there to press", menu().textContent.includes("Loading…") && doc.activeElement === itemOf("New playlist…"), menu().textContent);
+  release();
+  await settle();
+  check("ten have no field", same(lists(), names) && !menu().querySelector("input"), lists());
+  names.push("Zebra");
+  await pressItem("Back");
+  check("Back leads to the song's own page", menu().textContent.startsWith("Song 1") && !!itemOf("Download"), menu().textContent);
+  await pressItem("Add to playlist…");
+  const filter = menu().querySelector("input");
+  check("eleven have one, named", same(lists(), names) && filter?.attrs["aria-label"] === "Filter playlists", [lists(), filter?.attrs]);
+  filter.focus();
+  for (const [words, want] of [["ete", ["Été"]], ["NIGHT", ["Late Night"]], ["list", names.slice(2, 10)], ["none of them", []], ["", names]]) {
+    filter.value = words;
+    filter.fire("input");
+    check(`“${words}” finds ${want.length}, the field kept`, same(lists(), want) && doc.activeElement === filter, lists());
+  }
+  menu().escape();
+  gets.set(NAMES, refuses(500, "internal", "internal error"));
+  await openSong(0);
+  await pressItem("Add to playlist…");
+  check("names that can't be read say so, and a new playlist can still be made", menu().textContent.includes("The playlists couldn't be read.") && !!itemOf("New playlist…") && !menu().querySelector("input"), menu().textContent);
+};
+
+S.TestTheMessageStandsForSixSecondsAnErrorUntilDismissed = async () => {
+  await songsAt([song(1), song(2)]);
+  posts.set(HEARTS, saves);
+  const words = doc.querySelector(".player-say-words");
+  check("the line is there before its first words, a status outside what a view draws", words.attrs.role === "status" && words.textContent === "" && !doc.querySelector("main").contains(words), words.attrs);
+  const press = async (i, item) => { await openSong(i); await pressItem(item); };
+  await press(0, "Add to favorites");
+  await advance(5999);
+  const stood = said();
+  await advance(1);
+  check("a message stands for six seconds", stood === "Added to your favorites." && said() === "", [stood, said()]);
+  await press(0, "Remove from favorites");
+  await advance(4000);
+  await press(1, "Add to favorites");
+  await advance(4000);
+  check("a new one takes its place, for six seconds of its own", said() === "Added to your favorites.", said());
+  posts.set(HEARTS, noAnswer);
+  await press(0, "Add to favorites");
+  await advance(60000);
+  check("an error stands until it is dismissed", said().startsWith("It isn't known") && !dismissal().hidden && dismissal().textContent === "Dismiss", [said(), dismissal().hidden]);
+  dismissal().focus();
+  await open(dismissal());
+  check("which empties the line and leaves the focus on the page's heading", said() === "" && dismissal().hidden && headingFocused(), [said(), focusOf()]);
+  posts.set(HEARTS, noAnswer);
+  await press(0, "Add to favorites");
+  posts.set(HEARTS, saves);
+  await press(0, "Add to favorites");
+  check("a message after an error has no Dismiss, and goes by itself", said() === "Added to your favorites." && dismissal().hidden, [said(), dismissal().hidden]);
+  await advance(6000);
+  check("so nothing stands, and the page's own live region never said it", said() === "" && !doc.getElementById("player-live").textContent.includes("favorites"), doc.getElementById("player-live").textContent);
 };
 
 const name = scenarioName;

@@ -17,6 +17,7 @@ import { mount as mountBar, syncNow } from "./nowplaying.js";
 import { el, clear, announce, spriteIcon } from "./ui.js";
 import { wireVariantRefresh, clearVariantRefresh } from "./variants.js";
 import { clearTrackMarks } from "./trackmarks.js";
+import { mountSongMenu, leaveSongMenu, sayQueued } from "./songmenu.js";
 import { abortReads } from "./api.js";
 import {
   renderAlbums, renderAlbum, renderArtists, renderArtist,
@@ -90,8 +91,8 @@ function boot() {
 }
 
 // browserOutputEnv is what the bar's output runs over in a page: the
-// browser's fetch, session storage and clocks, and audio.js's halves of the
-// switch between the two outputs.
+// browser's fetch, session storage and clocks, the line that says what an add
+// did, and audio.js's halves of the switch between the two outputs.
 function browserOutputEnv() {
   // Read apart: a browser that refuses storage throws here. output.js tries each use.
   let storage = null;
@@ -102,6 +103,7 @@ function browserOutputEnv() {
     random: (b) => crypto.getRandomValues(b),
     now: () => Date.now(),
     perf: () => performance.now(),
+    added: (n) => sayQueued(n, "bridge"),
     browser: {
       handover: audio.handover,
       hasQueue: audio.hasQueue,
@@ -156,6 +158,7 @@ export function mountShell() {
   const root = document.getElementById("player-root");
   if (!root) return;
   seed = readSeed();
+  mountSongMenu(seed);
   root.removeAttribute("data-booting");
   renderSections();
   wireSearchInput();
@@ -774,6 +777,9 @@ function route() {
   const titleEl = document.getElementById("player-title");
   if (!view) return;
 
+  // The songs' menu closes with the page it was opened on, before the focus is
+  // decided below (B2040).
+  leaveSongMenu();
   // The page being left, while its DOM and its entry are current: an output
   // change and a redraw route the same entry without pushRoute.
   savePlace();

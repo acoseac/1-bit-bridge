@@ -369,8 +369,9 @@ export function listen(o, { win, doc, onOutput }) {
 /**
  * createOutput is the bar's output over env: fetch, storage (session),
  * random (fills a Uint8Array), now (the wall clock, ms), perf (a monotonic
- * clock, ms), setTimeout/clearTimeout, and browser, the web player as the
- * switch needs it (handover, suspend, resume, take, hasQueue, mediaSession).
+ * clock, ms), setTimeout/clearTimeout, browser, the web player as the
+ * switch needs it (handover, suspend, resume, take, hasQueue, mediaSession),
+ * and added, told how many tracks an add put into the bridge's queue whole.
  */
 export function createOutput(env) {
   const listeners = new Set();
@@ -1468,6 +1469,9 @@ export function createOutput(env) {
       role: "edit",
       kind,
       done(rec, how, mine) {
+        // An add that went in whole is said once its record says so, whatever
+        // was picked since, with the number the record counts (B2040).
+        if (kind === "append" && rec.status === "done" && !rec.leftOut?.length) env.added?.(rec.of);
         if (!mine) return;
         if (phase === PHASE.unconfirmed) phase = PHASE.bridge;
         if (rec.status === "done") line = leftOutLine(rec, scope.tracks?.length) || windowLine(rec) || releaseLine(rec);

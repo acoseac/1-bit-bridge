@@ -2,15 +2,16 @@
 // container it is handed; each is responsible for its own loading and
 // error states.
 
-import { api, coverURL, artistImageURL, collectionCoverURL, bookletURL, downloadURL,
+import { api, coverURL, artistImageURL, collectionCoverURL, bookletURL,
          playlistExportURL, isAborted } from "./api.js";
 import { duration, totalDuration, qualityLabel, formatChip, plural, playFor, failures, rankFor, dsdName,
          bytes, variantKindLabel, variantSkipLabel, timeAgo } from "./format.js";
 import { el, clear, link, cover, chip, spinner, emptyState, errorState, chunkAppend, onVisible, indexRail, aboutBlock, detailTabs, crumbs, announce, setDisabled } from "./ui.js";
 import * as audio from "./audio.js";
 import { variantPanel, onVariantChange } from "./variants.js";
-import { bindTrackMarks } from "./trackmarks.js";
+import { bindTrackMarks, heartMark } from "./trackmarks.js";
 import { chosenOutput, currentOutput, WORDS } from "./output.js";
+import { openSongMenu, albumButtons, sayQueued, saves } from "./songmenu.js";
 
 // ---- Rows by output (B634, §7.6) ----
 //
@@ -34,14 +35,15 @@ function playOn(scope, tracks, start, albumArt) {
 /**
  * Add scope at the end of the output chosen's queue. The browser's takes
  * albumArt too, for where the add selects its track: an album's rows state no
- * cover of their own (B1853).
+ * cover of their own (B1853). What went in is said (B2040): here for this
+ * browser, and for the bridge once the operation's own record has ended, which
+ * the promise answered waits for.
  */
 function addOn(scope, tracks, albumArt) {
   if (chosenOutput() === "bridge") {
-    currentOutput()?.append(scope.album || scope.playlist ? scope : { tracks: tracks.map((t) => t.path) });
-    return;
+    return currentOutput()?.append(scope.album || scope.playlist ? scope : { tracks: tracks.map((t) => t.path) });
   }
-  audio.enqueue(tracks, { albumArt });
+  return sayQueued(audio.enqueue(tracks, { albumArt }), "browser");
 }
 
 /** The Shuffle button: the browser's, disabled with its words for the bridge (§7.5). */
@@ -68,8 +70,8 @@ function shuffleButton(tracks, albumArt) {
  * "3 of 12 can't play in a browser", or on the bridge's player, for the
  * output chosen. In this browser it says how many of those the bridge's
  * player plays, pointing to Output, whose pick says whether it can be chosen
- * now, and offers Download in words the page hides where it hides the link
- * (B1021). Its id names it as the reason of the controls an album disables.
+ * now (B1021), and that their menus hold their Download, at every width
+ * (B2040). Its id names it as the reason of the controls an album disables.
  */
 function unplayableNote(tracks) {
   const output = chosenOutput();
@@ -82,7 +84,7 @@ function unplayableNote(tracks) {
   const them = k < n ? `${k} of them` : (n === 1 ? "it" : "them");
   return el("p", { class: "muted small", attrs }, `${n} of ${tracks.length} can't play in a browser.`,
     k ? ` The bridge's player plays ${them}: choose it under Output, which says whether it can be chosen now.` : null,
-    el("span", { class: "track-dl-note", text: ` Download ${n === 1 ? "it" : "those"} instead.` }));
+    ` Download ${n === 1 ? "it from its menu" : "them from their menus"} instead.`);
 }
 
 const PAGE = 60;
@@ -707,12 +709,13 @@ function watchOutput() {
 // What the bridge's player's control takes a request (handlers_player_control.go),
 // a KiB left to the rest of the body: an edition goes as its paths (its album's
 // id is every edition's), and one past it is refused here, in words of its own,
-// on the toolbar, a title (its list) and a row's Add (its path); an album sent
+// on the toolbar, a title (its list) and a row's menu (its path); an album sent
 // by its id keeps its toolbar, its rows held to the same bounds.
 const SCOPE_WORDS = "This edition is more than the bridge's player takes in one request (20,000 tracks of " +
   "4,096 bytes a path, 8 MiB in all): choose this browser under Output to play it, or add the tracks you want from their rows.";
 const ROW_WORDS = "A row's title here sends more than the bridge's player takes in one request (20,000 tracks of " +
   "4,096 bytes a path, 8 MiB in all): play the album with Play, or add the tracks you want from their rows.";
+const PATH_WORDS = "Its path is longer than the 4,096 bytes the bridge's player takes";
 const fitsAPath = (p) => !!p && utf8.encode(p).length <= 4096;
 function fitsTheBridge(rows) {
   const paths = rows.map((t) => t.path || "");
@@ -846,6 +849,9 @@ export async function renderAlbum(view, ctx) {
   // album's, made once a render (deleteButton), and each paint moves it into
   // its row.
   let del = null;
+  // So are its heart and its "⋯" (B2040), whose menu adds the songs of the
+  // edition shown when it is pressed.
+  const mine = albumButtons(a, albumName, () => shown.rows.map((t) => t.path));
   const paint = () => {
     const ed = shown;
     live = ed.rows.filter((t) => playFor(t, "browser").playable);
@@ -873,7 +879,7 @@ export async function renderAlbum(view, ctx) {
       setDisabled(b, true);
       b.setAttribute("aria-describedby", [b.getAttribute("aria-describedby"), "album-scope"].filter(Boolean).join(" "));
     }
-    if (del) actions.appendChild(del);
+    for (const n of [...mine, del]) if (n) actions.appendChild(n);
     clear(partsBox);
     for (const n of [note, over, actions]) if (n) partsBox.appendChild(n);
     clear(tracksBox);
@@ -1177,11 +1183,29 @@ function trackList(tracks, albumArt, opts = {}) {
     }
     list.appendChild(trackRow(t, i, tracks, albumArt, rowOpts));
   });
+  // One listener for every row's "⋯": a list can hold tens of thousands (B2040).
+  list.addEventListener("click", (ev) => {
+    const more = ev.target.closest(".track-more");
+    if (!more) return;
+    const t = tracks[[...list.querySelectorAll(".track-more")].indexOf(more)];
+    openSongMenu(more, {
+      track: t, title: t.title || t.path, artist: t.artist, paths: () => [t.path],
+      add: () => addOn({}, [t], albumArt), why: () => noQueue(t),
+    });
+  });
   // Every list, not just the album page's: the row that is playing is
   // worth marking wherever a track list is rendered, and binding here is
   // what makes that true without each of the six callers remembering to.
   bindTrackMarks(list, tracks);
   return list;
+}
+
+/** Why the output chosen can't take one song into its queue, in the row's own words, or "". */
+function noQueue(t) {
+  const output = chosenOutput();
+  const pf = playFor(t, output);
+  if (!pf.playable) return pf.chip;
+  return output === "bridge" && !fitsAPath(t.path) ? PATH_WORDS : "";
 }
 
 function trackRow(t, i, all, albumArt, opts = {}) {
@@ -1202,7 +1226,7 @@ function trackRow(t, i, all, albumArt, opts = {}) {
   // TestTrackSubgridColumnsMatchTheRow holds trackRow to it, so a tenth
   // append here would shift every column past it — the regression the
   // column comment in player.css records, where a whole album rendered
-  // its Download links on lines of their own.
+  // its last cells on lines of their own.
   row.appendChild(el("span", { class: "track-num" },
     el("span", { class: "track-n", text: String(num) })));
   // A title whose list is past the bridge's bounds sends nothing, the album
@@ -1215,7 +1239,9 @@ function trackRow(t, i, all, albumArt, opts = {}) {
   if (sends) {
     title.addEventListener("click", () => playOn({}, all, i, albumArt));
   }
-  row.appendChild(title);
+  // A favorite's heart shares the title's cell and is no part of the button
+  // that plays the song, or of its name.
+  row.appendChild(el("span", { class: "track-name" }, title, t.favorite ? heartMark() : null));
   // The reason cell is ALWAYS appended, empty for a playable track, so
   // every row has the same number of cells. That is what lets the list
   // share one grid (see .track's subgrid rule) — with a conditional cell
@@ -1246,30 +1272,10 @@ function trackRow(t, i, all, albumArt, opts = {}) {
   row.appendChild(variantMarks(t));
   row.appendChild(el("span", { class: "track-size", text: bytes(t.sizeBytes) }));
   row.appendChild(el("span", { class: "track-dur", text: duration(t.duration) }));
-  row.appendChild(downloadCell(t, output, playable, opts.bound));
+  // The song's menu (B2040): a character, no icon, and no listener of its own.
+  row.appendChild(el("button", { class: "track-more", text: "⋯",
+    attrs: { type: "button", "aria-label": `More for ${t.title || t.path}`, "aria-haspopup": "dialog" } }));
   return row;
-}
-
-/**
- * A row's Download cell, and with the bridge's player chosen its own Add to
- * queue beside it in that cell, so the row keeps its columns (§7.5); where
- * the album page asks (bound), a path past the bridge's bound for one
- * disables it, the page's words saying why (B1023).
- */
-function downloadCell(t, output, playable, bound = false) {
-  const dl = el("a", {
-    class: "track-dl", text: "Download",
-    attrs: { href: downloadURL(t.path), download: "" },
-  });
-  if (output !== "bridge") return dl;
-  const long = bound && !fitsAPath(t.path);
-  const add = el("button", {
-    class: "track-add", text: "Add",
-    attrs: { type: "button", "aria-label": `Add ${t.title || t.path} to the bridge's queue`, ...(long ? { "aria-describedby": "album-scope" } : {}) },
-    on: { click: () => currentOutput()?.append({ tracks: [t.path] }) },
-  });
-  setDisabled(add, !playable || long);
-  return el("span", { class: "track-dl-cell" }, dl, add);
 }
 
 /**
@@ -2021,7 +2027,8 @@ export async function renderFavorites(view, ctx) {
           `${plural(lostAlbums + lostTracks, "favorite")} came from another bridge, ` +
           "a device's own files, or something removed since — none of them live here.")
       : emptyState("No favorites yet",
-          "Hearts sync from the 1-bit app when a device backs them up to this bridge."));
+          "Hearts sync from the 1-bit app when a device backs them up to this bridge" +
+          (saves() ? ", and a song's menu or an album's page adds them here." : ".")));
     return;
   }
 
@@ -2113,8 +2120,9 @@ export async function renderPlaylists(view, ctx) {
     countNoun: "playlist",
     filter: true,
     whole: true,
-    emptyTitle: "No playlists backed up",
-    emptyDetail: "Playlists appear here when a paired device has playlist backup switched on.",
+    emptyTitle: "No playlists yet",
+    emptyDetail: "Playlists appear here when a paired device has playlist backup switched on" +
+      (saves() ? ", or when you make one from a song's menu." : "."),
     // The banner slot, not a section appended after the grid — and that
     // is the whole point. renderPagedList paints the banner on the EMPTY
     // view too, and "every playlist was just deleted" is exactly the
@@ -2141,7 +2149,7 @@ export async function renderPlaylists(view, ctx) {
  *
  * A FAILED read does get a retry, unlike the scope banner. The state that
  * matters is the one this panel exists for: every playlist deleted, the
- * grid showing "No playlists backed up", and nothing on the page saying
+ * grid showing "No playlists yet", and nothing on the page saying
  * anything was ever there. Staying silent then is the page telling the
  * reader their library was never backed up (CodeRabbit on #942). An
  * ABORT is not a failure — the reader navigated away — and stays silent.
@@ -2481,13 +2489,15 @@ function playlistSubtitle(c) {
  * and every other console surface key on, so it has to stay
  * recoverable — but it is a hex string, and putting it in the line
  * would make the line about the identifier instead of the device.
+ *
+ * What this console wrote last (B2040) was changed here, backed up by nothing.
  */
 function collectionProvenance(c) {
   const when = timeAgo(c.updatedAt);
   if (!c.deviceName && !c.deviceTokenPrefix && !when) return null;
   const who = c.deviceName || c.deviceTokenPrefix;
   const text = who
-    ? `Backed up by ${who}${when ? ` · ${when}` : ""}`
+    ? `${who === "this console" ? "Changed on" : "Backed up by"} ${who}${when ? ` · ${when}` : ""}`
     : `Backed up ${when}`;
   const node = el("p", { class: "detail-provenance muted small", text });
   if (c.deviceTokenPrefix) node.title = c.deviceTokenPrefix;
@@ -3261,7 +3271,7 @@ function browseTrackRow(t) {
     }
   }
   return el("div", { class: "row" },
-    el("span", { class: "row-title", text: t.name }),
+    el("span", { class: "row-title", text: t.name }, t.favorite ? heartMark() : null),
     marks,
     el("span", { class: "row-meta", text:
       [t.codec, bytes(t.sizeBytes)].filter(Boolean).join(" · ") }));
@@ -3403,7 +3413,7 @@ export async function renderSearch(view, ctx) {
     results.appendChild(el("h3", { class: "section-head", text: "Tracks" }));
     const list = el("div", { class: "rows" });
     tracks.forEach((t) => {
-      const label = el("span", { class: "row-title", text: t.title || t.path });
+      const label = el("span", { class: "row-title", text: t.title || t.path }, t.favorite ? heartMark() : null);
       const meta = el("span", { class: "row-meta",
         text: [t.artist, t.album].filter(Boolean).join(" \u00b7 ") });
       // A track hit links to its ALBUM: that is where it can be played,
