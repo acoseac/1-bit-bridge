@@ -11,7 +11,7 @@ name: gate
 # Structure: vet / test-race / build-all / go-version run as FOUR PARALLEL
 # JOBS (they share no state) so wall time is the slowest single step, not
 # the sum — the prior single sequential job ran ~20 min. `test-race` is
-# itself a matrix of nine shards (see its own comment), because its wall
+# itself a matrix of shards (see its own comment), because its wall
 # clock was one package's sequential runtime. A
 # tiny `gate` job fans them back into one green signal (convenient if `main`
 # ever gains a required-status-check rule; today it has none). `go-version` is
@@ -206,6 +206,8 @@ jobs:
           - { label: bridge 2/4,   group: bridge,   index: 1 }
           - { label: bridge 3/4,   group: bridge,   index: 2 }
           - { label: bridge 4/4,   group: bridge,   index: 3 }
+          - { label: backup 1/2,   group: backup,   index: 0 }
+          - { label: backup 2/2,   group: backup,   index: 1 }
           - { label: rest,         group: rest,     index: 0 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -644,8 +646,17 @@ jobs:
   # toolchain, and this is a pure-Go, cgo-free project (modernc.org/sqlite).
   # Executing the platform code at all is the point; the race detector
   # stays on the Linux `test` job above, which is where it is cheap.
+  #
+  # WINDOWS RUNS AS FIVE LEGS (2026-12-31, backlog B2034). In one leg it was
+  # the gate's slowest job by far, 41 minutes, because internal/admin
+  # (1,459s) and cmd/bridge (1,307s) each run their tests one after another
+  # inside one binary. `.github/scripts/test-shard.sh` splits those two by
+  # test name and runs every other package in `rest`; its header says how it
+  # makes sure that no test runs in no leg. The legs below carry `wingroup:`,
+  # never `group:`, which is the race suite's key. macOS stays one leg (16
+  # minutes).
   cross-platform:
-    name: test (${{ matrix.os }})
+    name: test (${{ matrix.label }})
     runs-on: ${{ matrix.os }}
     # 90, not 45: the per-package `go test -timeout 45m` below has to be
     # able to actually reach its ceiling on more than one slow package
@@ -661,7 +672,13 @@ jobs:
       # broke first.
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        include:
+          - { os: macos-latest,   label: macos-latest }
+          - { os: windows-latest, label: "windows-latest, admin 1/2",  wingroup: admin,  index: 0 }
+          - { os: windows-latest, label: "windows-latest, admin 2/2",  wingroup: admin,  index: 1 }
+          - { os: windows-latest, label: "windows-latest, bridge 1/2", wingroup: bridge, index: 0 }
+          - { os: windows-latest, label: "windows-latest, bridge 2/2", wingroup: bridge, index: 1 }
+          - { os: windows-latest, label: "windows-latest, rest",       wingroup: rest,   index: 0 }
     defaults:
       run:
         # bash on every runner (Git Bash on Windows) so one recipe works
@@ -692,7 +709,25 @@ jobs:
         run: |
           echo "build=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
           echo "mod=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+      #
+      # The Windows legs share ONE entry, which only `rest` saves: it vets the
+      # whole tree, so it holds what the others need except the two sharded
+      # packages' own test builds. An entry is about 1.1 GB, the repository's
+      # caches already stand at GitHub's 10 GB, and a leg that saved first
+      # under the shared key would leave the next run a cache without the
+      # other packages.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: runner.os != 'Windows' || matrix.wingroup == 'rest'
+        with:
+          path: |
+            ${{ steps.gocache.outputs.build }}
+            ${{ steps.gocache.outputs.mod }}
+          key: ${{ runner.os }}-gobuild-xplat-${{ hashFiles('**/go.sum') }}-${{ hashFiles('**/*.go') }}
+          restore-keys: |
+            ${{ runner.os }}-gobuild-xplat-${{ hashFiles('**/go.sum') }}-
+            ${{ runner.os }}-gobuild-xplat-
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: runner.os == 'Windows' && matrix.wingroup != 'rest'
         with:
           path: |
             ${{ steps.gocache.outputs.build }}
@@ -740,8 +775,10 @@ jobs:
           pwsh -Command "(Get-MpPreference).ExclusionPath" || true
       # Native vet matters most on Windows: the `unsafeptr` analyzer is
       # the real check on `doctor_windows.go`'s Syscall6 argument
-      # liveness, and it cannot run from a non-Windows host.
+      # liveness, and it cannot run from a non-Windows host. Once per
+      # platform is enough: on Windows the `rest` leg runs it.
       - name: vet
+        if: runner.os != 'Windows' || matrix.wingroup == 'rest'
         run: go vet -tags ts_omit_webclient,ts_omit_debugeventbus ./...
       # -timeout 45m rather than Go's 10m/package default, as the Makefile's
       # race-enabled `test` target has (backlog B897). It was 30m until
@@ -760,9 +797,16 @@ jobs:
       #
       # `go test` applies the timeout PER package binary, so the job-level
       # timeout-minutes above has to leave room for several slow packages
-      # in sequence — hence 90 there against 45 here.
+      # in sequence — hence 90 there against 45 here. The Windows legs take
+      # the same 45m, from test-shard.sh.
       - name: test
+        if: runner.os != 'Windows'
         run: go test -tags ts_omit_webclient,ts_omit_debugeventbus -timeout 45m ./...
+      - name: test (one shard)
+        if: runner.os == 'Windows'
+        env:
+          SHARD_SUITE: windows
+        run: .github/scripts/test-shard.sh ${{ matrix.wingroup }} ${{ matrix.index }}
 
   # Single green signal that fans in the parallel jobs. `if: always()` + the
   # explicit result check means a failed (or cancelled) dependency fails the

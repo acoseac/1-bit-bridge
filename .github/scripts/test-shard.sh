@@ -27,9 +27,23 @@
 # package across processes is the only lever that does, short of a faster
 # core.
 #
-# So: `manifest`, `admin` and `bridge` (cmd/bridge) are sharded by test
-# name, and every other package rides one `rest` shard that keeps
-# `-p $(nproc)`.
+# So: `manifest`, `admin`, `bridge` (cmd/bridge) and `backup` are sharded by
+# test name, and every other package rides one `rest` shard that keeps
+# `-p $(nproc)`. `backup` joined on 2026-12-31 (backlog B2034): it took
+# 1,486s of a 28-minute `rest` leg whose next package took 518s.
+#
+# TWO SUITES (backlog B2034). SHARD_SUITE says which one runs:
+#
+#   race      the default: `-race`, on the Linux legs.
+#   windows   the same tests without `-race` (see the cross-platform job in
+#             gate.yml for why), on the Windows legs. On one runner it took
+#             41 minutes, 1,459s of it internal/admin and 1,307s cmd/bridge,
+#             which run on their own legs here. internal/manifest (734s) and
+#             internal/backup (660s) run side by side in `rest`.
+#
+# Each suite has its own table of shards and its own key in gate.yml's
+# matrices (`group:` for race, `wingroup:` for windows), so that a leg of
+# one can't stand in for a missing leg of the other.
 #
 # WHAT MUST NOT HAPPEN
 #
@@ -48,7 +62,9 @@
 #     another lands in none;
 #   - this shard's own partition is non-empty;
 #   - the workflow matrix actually schedules every shard this script
-#     believes in — see assert_matrix_is_complete.
+#     believes in — see assert_matrix_is_complete;
+#   - where one shard's names go to `go test` in several runs, those runs
+#     hold every one of its names — see run_names.
 #
 # FUZZ TARGETS ARE IN THE PARTITION ON PURPOSE. Without `-fuzz` a target
 # runs its seed corpus as an ordinary test, which is how `make test`
@@ -67,16 +83,39 @@
 
 set -euo pipefail
 
-GROUP="${1:?usage: test-shard.sh <rest|manifest|admin|bridge> <index>}"
+GROUP="${1:?usage: test-shard.sh <rest|a sharded group> <index>}"
 INDEX="${2:?shard index, 0-based}"
+SUITE="${SHARD_SUITE:-race}"
 
 # `-race` MUST stay identical to the Makefile's `test` target; the timeout
 # differs on purpose: 30m here, where a shard runs a slice of a package and
 # stays far below it, against the Makefile's 45m for whole packages on a
 # loaded host (backlog B897). The flags live here as well only because this
 # script bypasses that target to add `-run`; if `-race` changes there,
-# change it here in the same commit.
-RACE_FLAGS=(-race -timeout 30m)
+# change it here in the same commit. The windows suite keeps the 45m its one
+# job had (backlog B1893).
+#
+# GROUP_KEY is the key under which gate.yml's matrix names this suite's
+# groups. MAX_RUN is the longest `-run` pattern one `go test` gets, in
+# characters: Windows refuses a command line over 32,767, and half of
+# cmd/bridge's test names is about 50,000. Linux takes 131,072 in one
+# argument, so there it only has to stay under that.
+case "$SUITE" in
+  race)
+    TEST_FLAGS=(-race -timeout 30m)
+    GROUP_KEY=group
+    MAX_RUN=120000
+    ;;
+  windows)
+    TEST_FLAGS=(-timeout 45m)
+    GROUP_KEY=wingroup
+    MAX_RUN=24000
+    ;;
+  *)
+    echo "test-shard: unknown SHARD_SUITE '$SUITE' (want race or windows)" >&2
+    exit 1
+    ;;
+esac
 
 # group:shards — which packages are sharded by test name AND how many ways,
 # as ONE declaration with three readers: the dispatch at the bottom, the
@@ -89,7 +128,10 @@ RACE_FLAGS=(-race -timeout 30m)
 # a different partition of the same names. The workflow now says only WHICH
 # group and WHICH index; this file decides how many there are, and
 # assert_matrix_is_complete requires the matrix to match.
-SHARDED=(manifest:4 admin:4 bridge:4)
+case "$SUITE" in
+  race) SHARDED=(manifest:4 admin:4 bridge:4 backup:2) ;;
+  windows) SHARDED=(admin:2 bridge:2) ;;
+esac
 
 # group_dir <group> — the package directory a sharded group names, relative
 # to the module root: cmd/bridge for `bridge`, internal/<group> for the rest.
@@ -142,7 +184,7 @@ is_sharded() {
 
 # names <pkg> — every name `-run` can actually select, one per line.
 #
-# DISCOVERY RUNS UNDER RACE_FLAGS, and that is load-bearing rather than
+# DISCOVERY RUNS UNDER TEST_FLAGS, and that is load-bearing rather than
 # tidy. `-race` defines the `race` build tag, so a listing taken without it
 # describes a DIFFERENT build than the one the shard executes: a
 # `//go:build race` test would be absent from the list, land in no
@@ -163,7 +205,7 @@ is_sharded() {
 # names the symptom and hides the cause. (CodeRabbit on #943.)
 names() {
   local out
-  if ! out="$(go test -tags ts_omit_webclient,ts_omit_debugeventbus "${RACE_FLAGS[@]}" "$1" -list '.*')"; then
+  if ! out="$(go test -tags ts_omit_webclient,ts_omit_debugeventbus "${TEST_FLAGS[@]}" "$1" -list '.*')"; then
     echo "test-shard: could not list tests in $1" >&2
     return 1
   fi
@@ -183,7 +225,11 @@ partition() {
 # lines yields no index here, the set comes up short, and the caller
 # FAILS. It cannot invent coverage that is not there.
 #
-# `group: <name>` followed by any non-name character or end of line, never
+# The key itself is this suite's GROUP_KEY, and nothing that could be part of
+# a key may stand before it: `group:` is the tail of `wingroup:`, and
+# without that a Windows leg would count as a race one.
+#
+# `<key>: <name>` followed by any non-name character or end of line, never
 # a trailing comma — that comma exists only because `index` happens to
 # follow `group` today, and a comma-dependent match would report "runs
 # nowhere" about a perfectly healthy matrix if the keys were reordered.
@@ -196,7 +242,7 @@ partition() {
 # an empty log names nothing. Verified by deleting all four admin legs: the
 # script exited 1 and printed not one word.
 matrix_indices() {
-  grep -E "group:[[:space:]]*$2([^[:alnum:]_]|$)" "$1" |
+  grep -E "(^|[^[:alnum:]_-])$GROUP_KEY:[[:space:]]*$2([^[:alnum:]_]|$)" "$1" |
     sed -nE 's/.*index:[[:space:]]*([0-9]+).*/\1/p' | sort -n || true
 }
 
@@ -229,7 +275,7 @@ assert_matrix_is_complete() {
     want="$(seq 0 $((n - 1)))"
     got="$(matrix_indices "$wf" "$g")"
     if [ "$got" != "$want" ]; then
-      echo "test-shard: ${wf} does not schedule all $n shards of ${g}." >&2
+      echo "test-shard: ${wf} does not schedule all $n shards of ${g} ($SUITE suite, key $GROUP_KEY)." >&2
       echo "            want indices: $(printf '%s' "$want" | paste -sd, -)" >&2
       echo "            got:          $(printf '%s' "$got" | paste -sd, -)" >&2
       # `[[` rather than `[`, matching the pkg match in is_sharded above:
@@ -275,7 +321,7 @@ run_rest() {
     exit 1
   fi
   echo "test-shard: rest — ${#all[@]} packages on $(cores) cores, ${#SHARDED[@]} sharded elsewhere"
-  go test -tags ts_omit_webclient,ts_omit_debugeventbus -p "$(cores)" "${RACE_FLAGS[@]}" "${all[@]}"
+  go test -tags ts_omit_webclient,ts_omit_debugeventbus -p "$(cores)" "${TEST_FLAGS[@]}" "${all[@]}"
 }
 
 # assert_index_is_a_shard <count> <what> — INDEX must be one of the exact
@@ -304,6 +350,35 @@ assert_index_is_a_shard() {
   done
   echo "test-shard: index '$INDEX' is not one of $(seq 0 $((count - 1)) | paste -sd, -) for $what" >&2
   exit 1
+}
+
+# run_names <pkg> <names> — `go test` over exactly these names, in as many
+# runs as MAX_RUN needs. Every run happens, also after a failed one: on a red
+# leg the full picture is worth more than whichever run failed first.
+#
+# The names each run is given are collected and compared with the names asked
+# for, for the reason the partition is: a name the split dropped would run
+# nowhere, and every run would still pass.
+run_names() {
+  local pkg="$1" want="$2" name pattern="" ran="" failed=0 runs=0
+  while IFS= read -r name; do
+    if [ -n "$pattern" ] && [ $((${#pattern} + ${#name} + 1)) -gt "$MAX_RUN" ]; then
+      runs=$((runs + 1))
+      go test -tags ts_omit_webclient,ts_omit_debugeventbus "$pkg" "${TEST_FLAGS[@]}" -run "^($pattern)\$" || failed=1
+      ran="$ran|$pattern"
+      pattern=""
+    fi
+    pattern="${pattern:+$pattern|}$name"
+  done <<<"$want"
+  runs=$((runs + 1))
+  go test -tags ts_omit_webclient,ts_omit_debugeventbus "$pkg" "${TEST_FLAGS[@]}" -run "^($pattern)\$" || failed=1
+  ran="$ran|$pattern"
+  if [ "$(printf '%s' "${ran#|}" | tr '|' '\n')" != "$want" ]; then
+    echo "test-shard: the $runs runs of $pkg did not hold every name of this shard" >&2
+    exit 1
+  fi
+  echo "test-shard: $pkg — $runs run(s)"
+  return "$failed"
 }
 
 run_sharded() {
@@ -345,7 +420,7 @@ run_sharded() {
   fi
 
   echo "test-shard: $pkg shard $INDEX/$shards — $mine of $total names"
-  go test -tags ts_omit_webclient,ts_omit_debugeventbus "$pkg" "${RACE_FLAGS[@]}" -run "^($(printf '%s\n' "$part" | paste -sd'|' -))\$"
+  run_names "$pkg" "$part"
 }
 
 if [ "$GROUP" = rest ]; then
