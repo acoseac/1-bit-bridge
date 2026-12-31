@@ -106,6 +106,7 @@ type planner struct {
 // seams are what tests change of a planner.
 type seams struct {
 	walk   func(string, fs.WalkDirFunc) error
+	search func()        // comes before the look for the songs that no listing held
 	look   time.Duration // the longest a disk of the music is waited for
 	listen time.Duration // from one look whether somebody listens to the next
 	yield  time.Duration // the longest wait for whoever does
@@ -115,7 +116,7 @@ type seams struct {
 // made when the bridge stopped is no plan, and one whose sign-in is over goes.
 func newPlanner(ctx context.Context, j *Job) *planner {
 	p := &planner{j: j, wake: make(chan struct{}, 1), busy: map[string]chan struct{}{}, cancel: func() {},
-		seams: seams{walk: fsutil.WalkConfigured, look: 2 * time.Minute, listen: 2 * time.Second, yield: 30 * time.Second}}
+		seams: seams{walk: fsutil.WalkConfigured, search: func() {}, look: 2 * time.Minute, listen: 2 * time.Second, yield: 30 * time.Second}}
 	if _, ok := j.library(); !ok {
 		p.drop = true
 		return p

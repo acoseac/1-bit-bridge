@@ -190,6 +190,42 @@ func TestADiskThatDoesNotAnswer(t *testing.T) {
 	}
 }
 
+// TestALookThatOutlivesItsPlan reads what it was given after the plan has gone,
+// and the plan must not have written to that on its way out. The race detector
+// alone sees such a write, and only where nothing puts it and the read in an order.
+// So the look goes on by the clock, and by no word of this test's, which looks at
+// the clock too: where the plan was not gone by then, the run has shown nothing,
+// and there is another with more time.
+func TestALookThatOutlivesItsPlan(t *testing.T) {
+	c := newCloud(t)
+	h := c.home()
+	h.Songs("Music/A/1.flac")
+	h.Index("Music/A/2.flac") // which no listing holds, so the plan looks for it
+	for held, gone := 200*time.Millisecond, false; !gone; held *= 5 {
+		if held > 10*time.Second {
+			t.Fatal("no plan was gone before its look went on")
+		}
+		until := make(chan time.Time, 1)
+		h.Search(func() {
+			end := time.Now().Add(held)
+			until <- end
+			time.Sleep(time.Until(end))
+		})
+		h.Plan("Music")
+		end := cloudcopy.Within(t, until, "the look for the song that is lost")
+		if err := h.Job.CancelPlan(); err != nil {
+			t.Fatal(err)
+		}
+		h.Search(func() {})
+		next := c.holds("capacity")
+		h.Plan("Music") // by the goroutine that made the first
+		cloudcopy.Within(t, next.Here, "the first request of the next plan")
+		gone = time.Now().Before(end)
+		close(next.Go)
+		h.Holds(cloudcopy.Files{cloudcopy.GroupToSend: {"Music/A/1.flac"}, cloudcopy.GroupNotOnDisk: {"Music/A/2.flac"}})
+	}
+}
+
 // TestNothingWaitsForTheLibraryOrADisk: while the one or the other keeps the
 // plan waiting, another program writes to the plan's database, the console reads
 // the state and the plan before, and the index takes a song. A write shows it: a

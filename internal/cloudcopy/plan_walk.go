@@ -32,7 +32,8 @@ var errNoAnswer = errors.New("the disk did not answer in time")
 // where nothing ends it (internal/doctor/rootprobes.go), so it runs on a
 // goroutine that nobody waits for past the end of ctx or the bound, one for a
 // source at a time. What look answers later goes nowhere: so it changes nothing
-// itself, and reads nothing of m that changes while the plan is made.
+// itself, and reads nothing that changes after the call, neither of m nor of its
+// caller's variables.
 func touch[T any](ctx context.Context, m *making, i int, look func() (T, error)) (none T, err error) {
 	type answer struct {
 		v   T
@@ -488,12 +489,15 @@ func (m *making) missing(ctx context.Context, i int) error {
 		if err != nil || len(left) == 0 {
 			return err
 		}
-		left, err = touch(ctx, m, i, func() ([]file, error) { return m.lookFor(root, left) })
+		found, err := touch(ctx, m, i, func() ([]file, error) {
+			m.seams.search()
+			return m.lookFor(root, left)
+		})
 		if err != nil {
 			return m.failed(ctx, i, root, err)
 		}
 		var lost, others []file
-		for _, f := range left {
+		for _, f := range found {
 			switch f.group {
 			case GroupNotOnDisk:
 				lost = append(lost, f)

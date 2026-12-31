@@ -239,6 +239,10 @@ func (h *Home) Hide(names ...string) {
 // Look has a disk waited for no longer than d, from the next plan on.
 func (h *Home) Look(d time.Duration) { h.seam(func(s *seams) { s.look = d }) }
 
+// Search has first come before each look for the songs that no listing held, on
+// the goroutine that looks, from the next plan on.
+func (h *Home) Search(first func()) { h.seam(func(s *seams) { s.search = first }) }
+
 // At is the path on the disk of name, a path below the folder Music with
 // slashes: the library folder first.
 func (h *Home) At(name string) string { return filepath.Join(h.Music, filepath.FromSlash(name)) }
