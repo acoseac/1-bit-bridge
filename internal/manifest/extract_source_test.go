@@ -21,6 +21,7 @@ var libraryFileReaders = map[string]string{
 	"openSACDContainer":     "an .iso container, read under sacdReadOutcome's rule",
 	"ExpandSACDISO":         "an .iso container, outside a scan",
 	"readFolderArt":         "a folder's cover",
+	"coverIn":               "a folder's cover, for the plan of a copy (backlog B2023)",
 	"ReadPlaylistCoverFile": "a playlist's or a smart mix's own cover, in the data directory (backlog B1795)",
 	"readSidecarCandidate":  "a lyrics sidecar",
 	"readPlaylistFile":      "a playlist file (.m3u / .m3u8), read whole or not written (backlog B431)",

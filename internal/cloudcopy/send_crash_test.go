@@ -131,7 +131,7 @@ func TestTheRecordSaysWhatTheNextRunNeeds(t *testing.T) {
 		t.Fatalf("%d saves, want 4", len(h.saves))
 	}
 	for i, s := range h.saves {
-		if s.Library != l.srv.URL || s.SignIn != "sign-in 1" || len(s.Mark) != 128 || len(s.Files) != len(batch) {
+		if s.Library != cloudcopy.Named(l.srv.URL) || s.SignIn != "sign-in 1" || len(s.Mark) != 128 || len(s.Files) != len(batch) {
 			t.Fatalf("save %d is of %q as %q under a mark of %d digits, with %d files", i+1, s.Library, s.SignIn, len(s.Mark), len(s.Files))
 		}
 		if (s.Session != "") != (i > 0) || s.Commit != (i > 1) {

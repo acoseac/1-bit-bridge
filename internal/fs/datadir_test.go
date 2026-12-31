@@ -274,3 +274,20 @@ func TestTheFenceFollowsTheRootsSetRootsSets(t *testing.T) {
 	r.SetRoots([]string{lib})
 	requireMissing(t, r, "state/inner/a.flac")
 }
+
+// TestASnapshotKeepsItsRootsAndItsDataDirectory, whatever roots the Resolver that
+// it is of gets afterwards.
+func TestASnapshotKeepsItsRootsAndItsDataDirectory(t *testing.T) {
+	l := newStateLayout(t, true)
+	r := withDataDir(t, []string{l.music}, l.state)
+	kept := r.Snapshot()
+	r.SetRoots([]string{t.TempDir()})
+	if got := kept.Roots(); len(got) != 1 || got[0] != l.music {
+		t.Errorf("the snapshot's roots are %v, want %s alone", got, l.music)
+	}
+	requireServed(t, kept, "a.flac")
+	requireMissing(t, kept, "state/library.bin")
+	if err := kept.CheckDataDir(l.state); !errors.Is(err, fsutil.ErrInDataDir) {
+		t.Errorf("the snapshot's look at the data directory answers %v, want that it is one", err)
+	}
+}

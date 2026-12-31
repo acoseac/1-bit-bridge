@@ -223,18 +223,25 @@ type Held struct {
 	once sync.Once
 }
 
+// NewHeld is a held answer, for a request whose body was read.
+func NewHeld(then http.HandlerFunc) *Held {
+	return &Held{Here: make(chan struct{}), Go: make(chan struct{}), then: then}
+}
+
+func (h *Held) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h.once.Do(func() { close(h.Here) })
+	select {
+	case <-h.Go:
+		h.then(w, r)
+	case <-r.Context().Done():
+		panic(http.ErrAbortHandler)
+	}
+}
+
 // Hold plans a held answer on path.
 func (s *Script) Hold(path string, then http.HandlerFunc) *Held {
-	h := &Held{Here: make(chan struct{}), Go: make(chan struct{}), then: then}
-	s.On(path, func(w http.ResponseWriter, r *http.Request) {
-		h.once.Do(func() { close(h.Here) })
-		select {
-		case <-h.Go:
-			h.then(w, r)
-		case <-r.Context().Done():
-			panic(http.ErrAbortHandler)
-		}
-	})
+	h := NewHeld(then)
+	s.On(path, h.ServeHTTP)
 	return h
 }
 
@@ -324,6 +331,7 @@ type Rig struct {
 	Dir    string
 	Script *Script
 	Hands  *Hands
+	Reach  func(*http.Transport) // where given, has the job's transport find a library
 	Job    *Job
 	stop   func()
 }
@@ -345,7 +353,11 @@ func (r *Rig) Start() *Job {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	ended := make(chan struct{})
-	job := start(ctx, r.Dir, func() { close(ended) }, newClient(r.Script.URL, r.Script.Trusting()), r.Hands.clock())
+	by := r.Script.Trusting()
+	if r.Reach != nil {
+		r.Reach(by)
+	}
+	job := start(ctx, r.Dir, func() { close(ended) }, newClient(r.Script.URL, by), r.Hands.clock())
 	r.Job, r.stop = job, func() {
 		cancel()
 		Within(r.t, ended, "the word that the job has ended")
