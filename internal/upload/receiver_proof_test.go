@@ -394,6 +394,54 @@ func TestAListKeepsHowItsFilesAreProved(t *testing.T) {
 	wantLines(t, "the commit once the storage has shown it", b.commit(t, s.ID), []string{stored(f)})
 }
 
+// TestASessionBegunWithTheSettingCallsNothingStoredByASync: two sessions bring the same
+// file. The first one has placed it as its commit stops at the limit, and the database
+// loses the receipt. The next start is one without the setting, or has another library
+// folder first, and the second session meets the file. No sync says anything of it
+// there, so it is not read and gets no receipt. The first session has its claim still,
+// and what it brings now waits for the document too.
+func TestASessionBegunWithTheSettingCallsNothingStoredByASync(t *testing.T) {
+	other := t.TempDir()
+	for what, change := range map[string]func(b *mountedBridge){
+		"without the setting":       func(b *mountedBridge) { b.without = true },
+		"with another folder first": func(b *mountedBridge) { b.folders = []string{other, b.root} },
+	} {
+		t.Run(what, func(t *testing.T) {
+			b := newMountedBridge(t)
+			b.limit = 1000
+			b.again()
+			f, g := upFile{"Album/01.flac", pattern(1, 3000)}, upFile{"Album/02.flac", pattern(2, 3000)}
+			first, second := b.send(t, sender, f, g), b.send(t, sender, f)
+			wantLines(t, "the first commit", b.commit(t, first.ID), []string{waits(f), "failed " + g.path + ": " + errBacklogStop})
+			b.newIndex(t)
+			change(b)
+			b.again()
+			wantLines(t, "the second commit", b.commit(t, second.ID), []string{"exists " + f.path + ": a file is there already"})
+			if rec, ok := b.receiptOf(t, f.path); ok {
+				t.Errorf("the receipt is %+v, want none", rec)
+			}
+			cannot := "failed " + g.path + ": the library's storage cannot place a file without the risk of replacing one"
+			wantLines(t, "the first commit, asked again", b.commit(t, first.ID), []string{waits(f), cannot})
+			b.recv.rename = fsutil.RenameNoReplace
+			wantLines(t, "the one after it, on storage that has the rename", b.commit(t, first.ID), waitingLines(f, g))
+			must(t, b.pass(t))
+			if rec, ok := b.receiptOf(t, g.path); !ok || rec.Proof != manifest.ProofDocument || rec.StoredAt != 0 {
+				t.Errorf("after a pass the receipt is %+v (%v), want one that waits for the document", rec, ok)
+			}
+		})
+	}
+	t.Run("an empty file that a stop left", func(t *testing.T) {
+		b := newMountedBridge(t)
+		f := upFile{"Album/01.flac", pattern(1, 3000)}
+		s := b.send(t, sender, f)
+		b.without = true
+		b.stop(t, s.ID, "claimed", 1)
+		log := loggingtest.Record(t)
+		wantLines(t, "the commit without the setting", b.commit(t, s.ID), []string{"exists " + f.path + emptyThere})
+		b.wantEmptySaid(t, log, f, 1)
+	})
+}
+
 // TestAnotherLibrarysProofStoresNothing: the document is of the first library folder.
 // With the folders in another order the one that is still there is of another
 // library, and names a path and a size that wait here too.

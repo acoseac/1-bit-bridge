@@ -25,6 +25,7 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/atomicwrite"
 	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 	"github.com/acoseac/1-bit-bridge/internal/logging"
+	"github.com/acoseac/1-bit-bridge/internal/manifest"
 	"github.com/acoseac/1-bit-bridge/internal/transcode"
 )
 
@@ -497,7 +498,7 @@ func (m *Manager) create(decls []FileDecl, opts CreateOptions, owner string) (*S
 	}
 	if owner != "" {
 		prove := m.proveNoReplace
-		if m.proves(root) {
+		if doc.Proof = m.proofKind(root, manifest.ProofSync); doc.Proof == manifest.ProofDocument {
 			prove = m.proveClaim
 		}
 		err := prove(root, dir)

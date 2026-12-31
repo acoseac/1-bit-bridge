@@ -255,9 +255,9 @@ func wasThere(fd fileDoc, why string) (FileAnswer, manifest.UploadReceipt) {
 // its receipt. And where the database knows nothing of the file, while the session
 // has a whole file of that size, the file is read and compared once: that finds one
 // that landed as the bridge stopped, before its receipt was written. Where the
-// proof document speaks for the library, the claim of the file, mine, says which
-// one that is, and since when it can have come to the storage. Without a claim
-// nothing is read there.
+// proof document speaks for the library, or did as the session began, the claim of
+// the file, mine, says which one that is, and since when it can have come to the
+// storage. Without a claim nothing is read there.
 func (m *Manager) meet(ctx context.Context, doc sessionDoc, sid string, fd fileDoc, st fileState, whole bool, info fs.FileInfo, mine *claim) (FileAnswer, manifest.UploadReceipt) {
 	receipts, err := m.receipts.UploadReceipts(ctx, doc.Root, []string{fd.RelPath})
 	if err != nil {
@@ -271,11 +271,12 @@ func (m *Manager) meet(ctx context.Context, doc sessionDoc, sid string, fd fileD
 	if mine != nil && mine.landed(info) {
 		return m.landed(ctx, doc, sid, fd, st, mine.receipt(doc.Root, sid), true)
 	}
-	if m.proves(doc.Root) && info.Size() == 0 && !(known && isOf(rec, info)) {
+	byProof := m.proofKind(doc.Root, doc.Proof) == manifest.ProofDocument
+	if byProof && info.Size() == 0 && !(known && isOf(rec, info)) {
 		sayEmpty(sid, fd.RelPath)
 		return wasThere(fd, reasonEmpty)
 	}
-	if known && isOf(rec, info) || !whole || info.Size() != fd.Size || m.proves(doc.Root) {
+	if known && isOf(rec, info) || !whole || info.Size() != fd.Size || byProof {
 		return wasThere(fd, regular.String())
 	}
 	return m.landed(ctx, doc, sid, fd, st, m.receiptFor(doc, sid, fd, st), true)
@@ -314,7 +315,7 @@ func (m *Manager) landed(ctx context.Context, doc sessionDoc, sid string, fd fil
 // asked of the file itself.
 func (m *Manager) receiptFor(doc sessionDoc, sid string, fd fileDoc, st fileState) manifest.UploadReceipt {
 	return manifest.UploadReceipt{Root: doc.Root, Path: fd.RelPath, SHA256: st.SHA256, Size: st.Offset,
-		Owner: doc.Owner, Session: sid, ReceivedAt: m.now().UnixNano(), Proof: m.proofKind(doc.Root, manifest.ProofSync)}
+		Owner: doc.Owner, Session: sid, ReceivedAt: m.now().UnixNano(), Proof: m.proofKind(doc.Root, doc.Proof)}
 }
 
 // syncThere syncs the file that is at a receipt's path, and answers nil only for the
@@ -517,7 +518,7 @@ func (m *Manager) place(ctx context.Context, doc sessionDoc, sid string, fd file
 		return notReceived(fd, err)
 	}
 	m.recv.step("folders made")
-	if m.byProof(rec) {
+	if m.proves(doc.Root) {
 		err = m.takePath(doc, sid, fd, &rec, from, dest, mine)
 	} else {
 		rec.ReceivedAt = m.now().UnixNano()

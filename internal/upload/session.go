@@ -38,7 +38,11 @@ type sessionDoc struct {
 	// Owner is the id of the upload token the session was begun with
 	// (Manager.Receiver). Empty is the console, for a session written before the
 	// field existed too.
-	Owner string    `json:"owner,omitempty"`
+	Owner string `json:"owner,omitempty"`
+	// Proof is what was to prove a file stored in this library as the session began
+	// (manifest.UploadReceipt.Proof). By the proof document says that a sync tells
+	// nothing there, and the session goes by it to its end, whatever is set later.
+	Proof int       `json:"proof,omitempty"`
 	Files []fileDoc `json:"files"`
 
 	// dir is the folder the manifest was found in: the session's one place,

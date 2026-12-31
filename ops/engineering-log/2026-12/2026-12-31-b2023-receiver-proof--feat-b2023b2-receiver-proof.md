@@ -73,6 +73,8 @@ README.
   document, and the next start would refuse the settings they had saved.
 - A session of another bridge that lies in the library itself, from before the setting, is not there for its token any
   more. Its claims would lie on the mount, whose sync says nothing.
+- A session keeps in its manifest how its library was to prove a file as the session began. It can go on after a start
+  without the setting, or with another library folder first, and what it brings waits for the document then too.
 
 ### How it was checked
 
@@ -81,6 +83,11 @@ field added: most with "upload: the library's storage has no rename that replace
 ("the limit without a setting is -1, want 20 GiB", "at first the backlog is <nil>") and at the list, which was not
 there. A mount cannot be used in CI. The tests give the receiver's rename, claim, sync and times what stands in for
 one, which answers as the table above says.
+
+A 25th test came from reading the finished code again. Two sessions had the same file, the first one had placed it, and
+the database lost the receipt. After a start without the setting the commit of the second session read the file, synced
+it and called it `stored`, though nothing but the mount had spoken for it. The test was seen failing with that answer,
+and then a session kept how its files are proved.
 
 Then the finished code was broken in one place at a time, and put back:
 
@@ -99,9 +106,10 @@ Then the finished code was broken in one place at a time, and put back:
 | a start leaves the receipts of before the setting | `TestAReceiptThatWaitedForASyncWaitsForTheProof` and 1 more |
 | the receipt is not asked how it is proved | `TestAReceiptKeepsHowItIsProved` and 2 more |
 | a landed file is received anew | `TestAReceiptTakesItsTimeFromTheClaim` |
+| a session forgets how its files are proved | `TestASessionBegunWithTheSettingCallsNothingStoredByASync` |
 
-Thirteen more breaks, of the setting, the store, the routes, the console and serve's wiring, were each caught by the
-test that was written for it.
+Sixteen more breaks, of that session, the setting, the store, the routes, the console and serve's wiring, were each
+caught by the test that was written for it.
 
 ### Left to later changes
 

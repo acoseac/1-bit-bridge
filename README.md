@@ -281,7 +281,7 @@ While something waits, the bridge reads the proof once a minute. It takes one th
 - **How much may wait** is `upload.receiverMaxBacklogBytes`, 20 GiB unless you set it. Beyond that the sending bridge has to wait as well.
 - **A file that you delete while it waits** leaves its place taken for a day. An old copy of it at the storage could otherwise pass for the next upload.
 - **An upload that had begun before you set this** has to begin again.
-- **If you take the setting out again**, the files that wait stay `received` until it is back.
+- **If you take the setting out again**, the files that wait stay `received` until it is back, and so do files from an upload that began while it was set.
 
 Both settings are read at start-up, and the console shows neither.
 
