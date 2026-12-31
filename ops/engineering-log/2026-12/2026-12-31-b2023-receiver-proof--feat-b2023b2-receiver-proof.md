@@ -79,8 +79,8 @@ README.
 
 ### How it was checked
 
-The 24 new tests of the upload manager were seen failing first, on the code of part 2 with nothing but the setting's
-field added: most with "upload: the library's storage has no rename that replaces nothing", the others at the limit
+The 24 new tests of the upload manager were seen failing first, on the code of part 2 with the setting's field added,
+and with the types, methods and hooks that the tests name declared but doing nothing: most with "upload: the library's storage has no rename that replaces nothing", the others at the limit
 ("the limit without a setting is -1, want 20 GiB", "at first the backlog is <nil>") and at the list, which was not
 there. A mount cannot be used in CI. The tests give the receiver's rename, claim, sync and times what stands in for
 one, which answers as the table above says.
@@ -213,6 +213,17 @@ Two more faults came out as the finished code was read again, each in a test tha
 What stays: with `upload.receiverProofFile` and `upload.stagingDir` both taken out, or the second one changed, the
 claims are out of sight, so the README says to leave the folder as it is. And a build of `main` from between part 2 and
 this one knows nothing of a receipt's proof, and must not be started on the same data again.
+
+Three orders of events were found on reading and are left as they are, since each needs several rare things at once:
+
+- Another folder comes first in the library and the first one comes back, both between two looks at the proof, which
+  come once a minute. If the program listed the other folder in that time, its document can speak for a file of the same
+  path and size that waits here.
+- A session placed its file with the setting and ended, a power cut took the receipt, the bridge starts without the
+  setting, and the mount shows the file only after the start's look. A second, older session of the same file can then
+  call it `stored` by a sync.
+- A claim of a file that landed cannot be looked at after a start, since the mount answers with an error just then.
+  Until that session goes on, its bytes do not count in the backlog, which can then pass its limit by as much.
 
 ### Left to later changes
 
