@@ -201,6 +201,15 @@ three breaks was noticed in all 20. And when the doubt that keeps a sync from sp
 piece by piece, no test missed the claim on the file's path. It is needed where a mount shows a file only after the
 start's look, once its cache has brought it to the storage. `TestAFileAMountShowsLateIsNotCalledStored` asks for it.
 
+Two more faults came out as the finished code was read again, each in a test that failed first:
+
+- A claim that could not be read hid those behind it in its session. Their files had no receipt again after a start, and
+  their paths were free for another session. Each record is read for itself now
+  (`TestAClaimThatCannotBeReadHidesNoOther`).
+- A file the database knows as another session's was answered only once all that waits in its library folder was asked,
+  though the answer does not turn on that. On a disk that syncs no folder that is every file ever received there. It is
+  answered first now (`TestAKnownFileAsksNothingOfWhatWaits`).
+
 What stays: with `upload.receiverProofFile` and `upload.stagingDir` both taken out, or the second one changed, the
 claims are out of sight, so the README says to leave the folder as it is. And a build of `main` from between part 2 and
 this one knows nothing of a receipt's proof, and must not be started on the same data again.
