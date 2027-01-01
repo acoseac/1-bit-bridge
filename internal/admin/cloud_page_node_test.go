@@ -318,7 +318,7 @@ func TestLeavingTheCloudPageAndComingBack(t *testing.T) { cloudScenario(t, 24) }
 // browser plays, and the one into the Settings goes to the place that it names, the focus with
 // it, also on the way back. Every other address begins at the top of its page. Where the page
 // sends somebody to restart the bridge, the button for it is there.
-func TestTheLinksBetweenTheCloudPageAndTheSettings(t *testing.T) { cloudScenario(t, 14) }
+func TestTheLinksBetweenTheCloudPageAndTheSettings(t *testing.T) { cloudScenario(t, 22) }
 
 // TestACopyThatIsBeingPaused: a pause is done once the bridge says so, and can be taken back
 // until then; and what asks first, and in which words.
