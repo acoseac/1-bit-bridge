@@ -152,7 +152,7 @@ var (
 	hostedHint    = [2]string{
 		"Admin console for 1-bit Bridge.",
 		"If this is your 1-bit Cloud library: on your iPhone or iPad, open 1-bit, go to Sources, find your library " +
-			"and send its upload link to this computer. The link works once and signs this computer in, so use one you trust.",
+			"and send its upload link to this computer. The link works once and signs this computer in, so do this only on a computer you trust.",
 	}
 	hostedFoldOpens = [2]string{
 		`<form id="login-form" method="post" action="/login">`,
