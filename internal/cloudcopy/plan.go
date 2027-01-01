@@ -19,9 +19,10 @@ var (
 	ErrNotSignedIn = errors.New("cloudcopy: not signed in")
 	// ErrPlanning: one plan is made at a time.
 	ErrPlanning = errors.New("cloudcopy: a plan is being made")
-	// ErrNoPlan: no plan is here that holds, or another than the last page was of.
+	// ErrNoPlan: no plan is here that holds, or another than the one that was named.
 	ErrNoPlan = errors.New("cloudcopy: no such plan")
-	// ErrNoGroup: a plan has no such group, or a page of it no such place.
+	// ErrNoGroup: a plan has no such group, or a page of it no such place, or no
+	// plan was named.
 	ErrNoGroup = errors.New("cloudcopy: no such group, or no such place in it")
 )
 

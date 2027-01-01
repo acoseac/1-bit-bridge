@@ -27,9 +27,6 @@ func (s *Server) apiCloudCopyCopyFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := safeQuery(r)
-	if !listsAPlan(w, q) {
-		return
-	}
 	page, err := job.CopyFiles(r.Context(), q.Get("plan"), cloudcopy.Outcome(q.Get("outcome")), q.Get("after"))
 	if err != nil {
 		refuseCopy(w, r, job, err)

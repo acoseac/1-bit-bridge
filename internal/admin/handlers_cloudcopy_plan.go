@@ -4,7 +4,6 @@ import (
 	"errors"
 	"maps"
 	"net/http"
-	"net/url"
 	"path"
 	"path/filepath"
 	"slices"
@@ -75,26 +74,12 @@ func (s *Server) apiCloudCopyPlanFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := safeQuery(r)
-	if !listsAPlan(w, q) {
-		return
-	}
 	page, err := job.PlanFiles(r.Context(), s.copyHere(), q.Get("plan"), q.Get("group"), q.Get("after"))
 	if err != nil {
 		refuseCopy(w, r, job, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, page)
-}
-
-// listsAPlan refuses a request for a list of files that does not say which plan it
-// is about: the page that asks shows the figures of one, and would take the files
-// of the next for it.
-func listsAPlan(w http.ResponseWriter, q url.Values) bool {
-	if q.Get("plan") != "" {
-		return true
-	}
-	writeError(w, http.StatusBadRequest, "bad_request", "name the plan whose files to list, by the id that it has in GET /api/cloud-copy/plan")
-	return false
 }
 
 // apiCloudCopyMakePlan handles POST /api/cloud-copy/plan. The plan is made
@@ -170,7 +155,7 @@ func refuseCopy(w http.ResponseWriter, r *http.Request, job *cloudcopy.Job, err 
 		writeError(w, http.StatusConflict, "cloud_copy_no_copy",
 			"there is no copy, or it is another one by now: look at the copy again")
 	case errors.Is(err, cloudcopy.ErrNoGroup):
-		writeError(w, http.StatusBadRequest, "bad_request", "there is no such list of files, or no such place in it")
+		writeError(w, http.StatusBadRequest, "bad_request", "there is no such list of files, or no such place in it, or the plan was not named")
 	default:
 		failCopy(w, r, err)
 	}

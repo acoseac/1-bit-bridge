@@ -19,7 +19,7 @@ var (
 	ErrNothingToCopy = errors.New("cloudcopy: nothing to copy")
 	// ErrNotPaused: only a copy that is paused can be resumed.
 	ErrNotPaused = errors.New("cloudcopy: no copy is paused")
-	// ErrNoCopy: no copy is here, or another than the last page was of.
+	// ErrNoCopy: no copy is here, or another than that of the plan that was named.
 	ErrNoCopy = errors.New("cloudcopy: no such copy")
 )
 
