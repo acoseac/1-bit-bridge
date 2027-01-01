@@ -264,9 +264,11 @@ type servingDirectMedia func(current *config.Config) func(context.Context) []doc
 // servingDirectMediaCheck is the console doctor's direct-media line in the
 // serving process: the snapshot serve's own reader last published (snapshot,
 // readerSnapshot's), judged at now() when the console asks, so a snapshot a
-// stopped watcher left is never shown healthy, beside the settings serve
-// started with (boot), whatever the file says now, which serve reads at its
-// next start alone. snapshot is nil where serve started no reader (the three
+// stopped watcher left reads unhealthy once what it says is no longer
+// current: an active hold past ConfirmBound, the policy past its validUntil,
+// which is the only bound where no hold is asked. Beside it stand the
+// settings serve started with (boot), whatever the file says now, which
+// serve reads at its next start alone. snapshot is nil where serve started no reader (the three
 // switches off at its start), a branch of its own: no line, or, where the
 // settings read now turn a switch on, a warn that this takes effect at
 // the next start. With a reader, settings read now that differ from boot's

@@ -286,11 +286,12 @@ func TestServeAndBridgeDoctorSayWhetherAMissingHoldIsAsked(t *testing.T) {
 		policy       func(version int64) map[string]any
 		level, line  string
 		neverTheLine string
+		status       doctor.Status
 	}{
-		{"direct media alone, no cutoff", func(*config.Config) {}, policyFileDoc, "INFO ", none, unread},
-		{"direct media alone, a cutoff in force", func(*config.Config) {}, dmEligiblePolicy, "WARN ", unread, none},
-		{"the mirror on", func(cfg *config.Config) { cfg.Mirror.Enabled = true }, policyFileDoc, "WARN ", unread, none},
-		{"the hosted-tenant hold on", func(cfg *config.Config) { cfg.DirectMedia.HostedTenant = true }, policyFileDoc, "WARN ", unread, none},
+		{"direct media alone, no cutoff", func(*config.Config) {}, policyFileDoc, "INFO ", none, unread, doctor.OK},
+		{"direct media alone, a cutoff in force", func(*config.Config) {}, dmEligiblePolicy, "WARN ", unread, none, doctor.Fail},
+		{"the mirror on", func(cfg *config.Config) { cfg.Mirror.Enabled = true }, policyFileDoc, "WARN ", unread, none, doctor.Fail},
+		{"the hosted-tenant hold on", func(cfg *config.Config) { cfg.DirectMedia.HostedTenant = true }, policyFileDoc, "WARN ", unread, none, doctor.Fail},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir, trust, put := trustedStateDir(t)
@@ -304,8 +305,10 @@ func TestServeAndBridgeDoctorSayWhetherAMissingHoldIsAsked(t *testing.T) {
 			directMediaDoctorTrust = trust
 			t.Cleanup(func() { directMediaDoctorTrust = prev })
 			rec := loggingtest.Record(t)
-			r, _, stop := startDirectMedia(context.Background(), cfg, directMediaWiring{Trust: trust}, false)
-			stop()
+			// Serve runs on while the doctor looks: a stopped one's metrics
+			// socket is a failure of its own.
+			r, _, stop := startDirectMedia(context.Background(), cfg, directMediaWiring{Trust: trust, MetricsPeer: &uid}, true)
+			t.Cleanup(stop)
 			if s := r.Snapshot(); s.Policy.Taken == nil || s.Hold.State != directmedia.HoldUnknown || s.Hold.Reason != directmedia.ReasonMissing {
 				t.Fatalf("serve read the policy %+v and the hold %+v, want a policy taken and no hold", s.Policy, s.Hold)
 			}
@@ -321,6 +324,8 @@ func TestServeAndBridgeDoctorSayWhetherAMissingHoldIsAsked(t *testing.T) {
 			checks := doctorDirectMedia(cfg)(context.Background())
 			if len(checks) != 1 || !strings.Contains(checks[0].Summary, tc.line) || strings.Contains(checks[0].Summary, tc.neverTheLine) {
 				t.Errorf("bridge doctor says %+v, want one line with %q", checks, tc.line)
+			} else if checks[0].Status != tc.status {
+				t.Errorf("bridge doctor's line is %+v, want it at %v", checks[0], tc.status)
 			}
 		})
 	}
