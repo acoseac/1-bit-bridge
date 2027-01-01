@@ -143,7 +143,7 @@ var hostedSignInWords = map[string][][2]string{
 	}},
 	"ticket": {{
 		"This link signs you in to the console for Jazz &amp; Blues — no password needed. It works once; Continue is what uses it.",
-		"This link opens Jazz &amp; Blues on this computer. It works once: press Continue.",
+		"This link opens Jazz &amp; Blues on this device. It works once: press Continue.",
 	}},
 }
 
@@ -164,9 +164,10 @@ var (
 
 // TestAHostedLibrarysSignInPagesSayWhereToGo: on a managed bridge each page
 // is the baseline with its own words and nothing else: a form folded shut
-// that is the same form with the same script, and no fact about the bridge
-// that the self-hosted page does not show a stranger. A control this build
-// does not know counts as well, as it does for managedDeployment.
+// that is the same form with the same script. The words do tell a stranger
+// that somebody runs this bridge for its owner; they say nothing of what is
+// managed, whose account it is or what the library holds. A control this
+// build does not know counts as well, as it does for managedDeployment.
 func TestAHostedLibrarysSignInPagesSayWhereToGo(t *testing.T) {
 	for _, control := range []string{config.ManagedControlRestart, "a-control-of-a-later-build"} {
 		t.Run(control, func(t *testing.T) {
@@ -272,7 +273,7 @@ func TestAHostedLibrarysLinkStillSignsIn(t *testing.T) {
 	if got := page.Header.Get("Referrer-Policy"); got != loginTicketReferrerPolicy {
 		t.Errorf("Referrer-Policy = %q, want %q", got, loginTicketReferrerPolicy)
 	}
-	if !strings.Contains(string(b), "This link opens Jazz &amp; Blues on this computer. It works once: press Continue.") {
+	if !strings.Contains(string(b), "This link opens Jazz &amp; Blues on this device. It works once: press Continue.") {
 		t.Error("the link's page does not say what the link opens")
 	}
 	if !strings.Contains(string(b), `<form method="post" action="/login/ticket?t=`+ticket+`">`) {
@@ -284,13 +285,16 @@ func TestAHostedLibrarysLinkStillSignsIn(t *testing.T) {
 
 	first := redeemTicket(t, base, "?t="+ticket)
 	first.Body.Close()
-	if sessionCookie(first) == nil || first.Header.Get("Location") != "/" {
+	if first.StatusCode != http.StatusFound || sessionCookie(first) == nil || first.Header.Get("Location") != "/" {
 		t.Errorf("Continue: %d to %q, want a session and the console", first.StatusCode, first.Header.Get("Location"))
 	}
 	again := redeemTicket(t, base, "?t="+ticket)
 	again.Body.Close()
 	if sessionCookie(again) != nil {
 		t.Error("the link signed in twice")
+	}
+	if again.StatusCode != http.StatusFound {
+		t.Errorf("a spent link answers %d, want a redirect the browser follows", again.StatusCode)
 	}
 	if stale := signInPage(t, base+again.Header.Get("Location")); !strings.Contains(stale,
 		"Send a new one from the 1-bit app, or ask the operator.") {

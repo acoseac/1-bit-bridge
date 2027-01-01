@@ -14,8 +14,9 @@ On a bridge with `deployment.managedControls` (`managedDeployment`):
   because links for such a bridge are made in a shell too.
 - **The login link's own page** has another sentence. Its form, method, headers and failure codes are as they were.
 
-"Managed" does not prove that a library is a 1-bit Cloud one, so the hint begins with "If". A stranger learns nothing new
-from either page. They already showed the library's name and the version, and the form the user name.
+"Managed" does not prove that a library is a 1-bit Cloud one, so the hint begins with "If". A stranger can now
+tell that somebody runs this bridge for its owner, and nothing else that is new: not what is managed, whose account it is
+or what the library holds. The pages already showed the library's name and the version, and the form the user name.
 
 ### Every other bridge
 
