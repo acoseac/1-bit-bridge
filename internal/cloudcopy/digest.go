@@ -50,7 +50,8 @@ type source struct {
 	at      int64  // how much of it the library has
 	failed  string // what the library's last commit failed it with
 	told    bool   // its outcome is the word of the last commit, not found at home
-	settled bool   // it has had an outcome, the one it has now or another
+	stands  bool   // its record has an outcome for it, and no commit of this run has failed it
+	settled bool   // it has been counted in session.settled
 	err     error  // why it could not be read
 }
 

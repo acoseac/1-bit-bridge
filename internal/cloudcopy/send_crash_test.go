@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -457,6 +458,121 @@ func TestARestartWithAFileThatWasReceived(t *testing.T) {
 			results := h.becomes(c.want, h.batch("a.flac", "b.flac"))
 			if at := map[bool]time.Time{true: first, false: clock}[c.keeps]; !results[0].At.Equal(at) {
 				t.Errorf("a.flac is %s at %v, want %v", results[0].Outcome, results[0].At, at)
+			}
+		})
+	}
+}
+
+// brokenOff is a library and a home whose bridge died between the last save of a run and its
+// caller's own word, a day ago. The record calls each file copied but the last one, which had
+// changed at home while it was sent, and is judged again (Anew).
+func brokenOff(t *testing.T, names ...string) (*attic, *line, *home) {
+	t.Helper()
+	a, l, h := pair(t)
+	clock := time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)
+	h.now = func() time.Time { return clock }
+	for _, name := range names {
+		h.write(name, music(name, aChunk+1))
+	}
+	last := len(names) - 1
+	l.on("chunk", slices.Repeat([]trick{pass}, 2*last)...)
+	l.on("chunk", meanwhile(func() { h.write(names[last], music("another", aChunk+1)) }))
+	h.at = nth("saved", 4, func() { panic(died{}) })
+	if _, err := h.send(t.Context(), h.batch(names...)); err != errDied {
+		t.Fatal(err)
+	}
+	for i, f := range h.record.Files {
+		if copied := f.Outcome == cloudcopy.OutcomeCopied; copied != (i < last) || !copied && f.Outcome != cloudcopy.OutcomeChanged {
+			t.Fatalf("the record says %q of %s", f.Outcome, f.Name)
+		}
+	}
+	l.forget()
+	h.at, h.record, h.moved, clock = func(string) {}, cloudcopy.Anew(h.record), 0, clock.Add(24*time.Hour)
+	return a, l, h
+}
+
+// refusing has the library fail the file of that name whenever it is about to place it.
+func (a *attic) refusing(name string) {
+	looks := func(paths []string) error {
+		if len(paths) == 1 && filepath.Base(paths[0]) == name {
+			return errors.New("away")
+		}
+		return nil
+	}
+	a.looks.Store(&looks)
+}
+
+// TestAFileThatTheLibraryLostAndHasAgain is a step forward, also where the record of an earlier
+// run calls it copied. The first commit after the restart fails two such files, and the next one
+// brings in one of them. So a third one follows, which brings in the other. Both are copied as of
+// this run.
+func TestAFileThatTheLibraryLostAndHasAgain(t *testing.T) {
+	a, l, h := brokenOff(t, "a.flac", "b.flac", "c.flac")
+	a.loses("a.flac")
+	a.loses("b.flac")
+	l.on("commit", pass, before(func() { a.refusing("b.flac") }), before(func() { a.looks.Store(nil) }))
+	results := h.becomes("copied copied changed", h.batch("a.flac", "b.flac", "c.flac"))
+	l.asks("commit status a@0 a@1 b@0 b@1 commit status commit delete")
+	for _, r := range results {
+		if !r.At.Equal(h.now()) {
+			t.Errorf("a file is %s at %v, want %v", r.Outcome, r.At, h.now())
+		}
+	}
+	if h.moved != 4+2 {
+		t.Errorf("the caller was told %d times that something moved, want once a chunk and once a file", h.moved)
+	}
+}
+
+// TestALibraryThatLosesAndStoresByTurns keeps no run going: a file that it has again is a step
+// forward the first time alone, whichever run had brought it in before. One that it has had all
+// along is none. Two commits after the last step the run is over, and the other file, which the
+// library never takes, is failed.
+func TestALibraryThatLosesAndStoresByTurns(t *testing.T) {
+	for name, c := range map[string]struct {
+		before bool  // an earlier run had brought a.flac in, and its record says so
+		loses  []int // the commits before which the library loses it
+		asks   string
+		steps  []int // at each commit, and at the end: what the caller was told of beside the chunks
+	}{
+		"a file of an earlier run": {true, []int{1, 3},
+			"commit status a@0 a@1 b@1 commit status commit status a@0 a@1 commit status delete", []int{0, 0, 1, 1, 1}},
+		"a file of this run alone": {false, []int{1, 3},
+			"create a@0 a@1 b@0 b@1 commit status a@0 a@1 commit status commit status a@0 a@1 commit status delete", []int{0, 0, 1, 1, 1}},
+		"a file that it has had all along": {true, nil, "commit status b@1 commit status delete", []int{0, 0, 0}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, l, h := (*attic)(nil), (*line)(nil), (*home)(nil)
+			if c.before {
+				a, l, h = brokenOff(t, "a.flac", "b.flac")
+			} else {
+				a, l, h = pair(t)
+				h.write("a.flac", music("a.flac", aChunk+1))
+			}
+			h.write("b.flac", music("b.flac", aChunk+1)) // as the record has it, too
+			a.refusing("b.flac")
+			var steps []int
+			told := func() { steps = append(steps, h.moved-strings.Count(l.requests(), "@")) }
+			for n := 1; n < len(c.steps); n++ {
+				l.on("commit", before(func() {
+					told()
+					switch {
+					case !slices.Contains(c.loses, n):
+					case a.holds("a.flac") != "":
+						a.loses("a.flac")
+					default: // it has not placed it yet
+						should(t, os.Remove(a.parts()["a.flac"]))
+					}
+				}))
+			}
+			l.on("commit", func(l *leg) {
+				t.Error("one commit too many")
+				code(http.StatusConflict, "a_new_word")(l) // which ends the run
+			})
+			h.becomes("copied failed", h.batch("a.flac", "b.flac"))
+			told()
+			l.asks(c.asks)
+			if !slices.Equal(steps, c.steps) {
+				t.Errorf("beside the chunks the caller was told %v times that something moved, want %v", steps, c.steps)
 			}
 		})
 	}

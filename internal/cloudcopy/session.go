@@ -84,7 +84,8 @@ type Batch struct {
 	// library answered instead of what it was asked for, or that it gave no answer.
 	Sleep func(ctx context.Context, d time.Duration, why SessionError)
 	// Moved is told whenever the library has taken more of a file, or a commit
-	// has settled one that had no outcome before.
+	// has settled one that was without an outcome, which a file counts for once
+	// in a run.
 	Moved func()
 	// Now dates an outcome.
 	Now func() time.Time
@@ -132,7 +133,7 @@ type session struct {
 	by      *http.Transport
 	buf     []byte
 	chunk   int64
-	settled int // files that got their first outcome in this run
+	settled int // files that were settled in this run, each counted once
 }
 
 // Send brings the files of a batch into the library in one upload session. It
@@ -190,7 +191,7 @@ func (s *session) run(ctx context.Context) error {
 		s.rec = *before
 		s.rec.Files = slices.Clone(before.Files)
 		for i, f := range s.rec.Files {
-			s.files[i].settled = f.Outcome != ""
+			s.files[i].stands = f.Outcome != ""
 			s.files[i].told = f.Outcome == OutcomeCopied || f.Outcome == OutcomeReceived
 		}
 	}
@@ -668,7 +669,7 @@ func (s *session) judge(ctx context.Context, got []wireFile) (ended bool, err er
 		case as == "":
 			as = OutcomeUnknown // a newer library's word, which is not "copied"
 		case as == OutcomeFailed:
-			file.failed = one.Reason
+			file.failed, file.stands = one.Reason, false
 			continue
 		case as != OutcomeOther:
 			// Bytes are there. They have to be those this run has read, whatever
@@ -697,9 +698,11 @@ func (s *session) pending() bool {
 	return slices.ContainsFunc(s.rec.Files, func(f FileRecord) bool { return f.Outcome == "" })
 }
 
-// settle gives file i its outcome, found now.
+// settle gives file i its outcome, found now. That counts once in a run, and for a file that
+// the record has an outcome for only after a commit of this run has failed it. So a library
+// that repeats itself, or loses a file and has it again by turns, keeps no run going.
 func (s *session) settle(i int, as Outcome, reason string) {
-	if file := &s.files[i]; !file.settled {
+	if file := &s.files[i]; !file.settled && !file.stands {
 		file.settled = true
 		s.settled++
 	}
