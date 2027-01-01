@@ -468,6 +468,7 @@ export class Tab {
   yes = true; // and the answer to them
   left = []; // where the browser itself was sent
   stands = "top"; // where a script had the window go last: an element's id
+  sizes = new Set(); // what the page has told the browser to tell it the size of
   streams = [];
   live = new Map();
 
@@ -509,9 +510,14 @@ export class Tab {
       constructor(url) { super(); this.url = url; tab.streams.push(this); }
       close() { this.readyState = 2; }
     }
+    class ResizeObserver {
+      constructor(act) { this.act = act; }
+      observe(of) { tab.sizes.add(Object.assign(this, { of })); }
+      disconnect() { tab.sizes.delete(this); }
+    }
     const go = (state, to) => ({ href: new URL(to ?? location.href, location.href).href, state });
     const window = {
-      document, location, EventSource, AbortController, AbortSignal, URL, URLSearchParams, TextEncoder, TextDecoder,
+      document, location, EventSource, ResizeObserver, AbortController, AbortSignal, URL, URLSearchParams, TextEncoder, TextDecoder,
       Event: Ev, CustomEvent: Ev, EventTarget: Place, Date: PageDate,
       console: { log() {}, info() {}, warn() {}, error: (...a) => fault(a.map((x) => x?.stack || x).join(" ")) },
       addEventListener: (...a) => place.addEventListener(...a),
@@ -585,6 +591,12 @@ export class Tab {
       if (at.textContent && this.live.has(at) && this.live.get(at) !== written && rendered(at)) this.spoken.push(at.textContent);
       this.live.set(at, written);
     }
+  }
+
+  // grow has more come into the page above what the window stands at, which pushes that out of it.
+  grow() {
+    this.stands = "elsewhere";
+    for (const one of [...this.sizes]) if (one.of.isConnected) one.act([]);
   }
 
   // ---- what somebody does ----

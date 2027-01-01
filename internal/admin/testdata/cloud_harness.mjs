@@ -1769,12 +1769,33 @@ S.TestTheLinksBetweenTheCloudPageAndTheSettings = async () => {
 
   const button = (tab) => rendered(tab.$("#restart-btn"));
   same("where nothing waits for a restart, no button offers one", button(tab), false);
-  const waiting = await world.open("/cloud", "restart");
-  world.waits = true;
-  await follow(waiting, "main", "Settings");
-  world.waits = false;
+  const landed = async () => {
+    const tab = await world.open("/cloud", "restart");
+    world.waits = true;
+    await follow(tab, "main", "Settings");
+    world.waits = false;
+    return tab;
+  };
+  const RESTART = ["/settings#restart-actions", "restart-actions", "restart-actions", []];
+  const waiting = await landed();
   same("where the button for it is there, though this tab has saved nothing", button(waiting), true);
-  same("from the page that waits for a restart to where one restarts", is(waiting), ["/settings#restart-actions", "restart-actions", "restart-actions", []]);
+  same("from the page that waits for a restart to where one restarts", is(waiting), RESTART);
+
+  // What the Settings page still reads at that moment comes in above that place.
+  const pushed = (tab) => { tab.grow(); return tab.stands; };
+  same("what comes in above it does not push it out of the window", [pushed(waiting), pushed(waiting)], ["restart-actions", "restart-actions"]);
+  for (const act of ["keydown", "wheel", "touchstart", "pointerdown"]) {
+    const tab = await landed();
+    tab.$("main").dispatchEvent(new tab.context.Event(act, { bubbles: true }));
+    same(`whoever does something there is left alone (${act})`, [pushed(tab), tab.sizes.size], ["elsewhere", 0]);
+  }
+  await follow(waiting, "#primary-nav", "Add music");
+  same("the page that comes after it is not held", [pushed(waiting), waiting.sizes.size], ["elsewhere", 0]);
+  const late = await landed();
+  await world.pass(5 * SECOND);
+  same("nor is this one for longer than it takes to come in", [pushed(late), late.sizes.size], ["elsewhere", 0]);
+  const anew = await world.open("/settings#restart-actions", "waiting");
+  same("the same where the browser loads the page anew", [anew.stands, pushed(anew)], ["restart-actions", "restart-actions"]);
 
   // Every address that names no place on the page begins at its top, as before.
   await follow(tab, "#primary-nav", "Add music");

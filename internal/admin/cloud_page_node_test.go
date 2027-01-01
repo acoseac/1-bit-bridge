@@ -99,6 +99,7 @@ func cloudHarnessInput(t *testing.T) string {
 	cfg.CloudCopy.Enabled = true // or on, from the next start of the bridge
 	srv.deps.CfgHolder.Store(cfg)
 	pages["restart"] = page("/cloud", "Music")
+	pages["waiting"] = page("/settings", "Music")
 	waiting := get("/settings", true) // the page that one sends to
 	srv.deps.CloudCopy = cloudcopy.WithoutLock()
 	shapes := map[string]any{}
