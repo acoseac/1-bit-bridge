@@ -538,16 +538,42 @@
 
   A track with a hole in it is refused once the hole is more than a tenth of
   its length, as on the ffmpeg path: a recording that lost one segment of five
-  names 20.0 s and holds 16.0. Three things stay as they were. A fragmented
+  names 20.0 s and holds 16.0. Two things stay as they were. A fragmented
   file with no index of its segments, cut short, names only what is left of it
-  and is accepted. The ffmpeg path goes by the file's length, not the audio
-  stream's. And a length sox names is taken as it is, which is wrong for a VBR
-  MP3 without a Xing header that begins at one bitrate: one that opens with
-  0.7 s of silence names 171.7 s for 60, and is refused.
+  and is accepted. And a length sox names is taken as it is, which is wrong for
+  a VBR MP3 without a Xing header that begins at one bitrate: one that opens
+  with 0.7 s of silence names 171.7 s for 60, and is refused. The ffmpeg path
+  went by the file's length until B2050 (the next bullet).
   (`TestALengthSoxDoesNotNameIsFFprobesOnlyWhereItIsCertain`,
   `TestALengthSoxNamesStartsNoFFprobe`, `TestTheITunesFixturesLengthIsRead`,
   `TestALengthThatIsNotTheAudiosRefusesNoWholeFile`, and the clips of
   `TestShortClips` with their index in front.)
+
+- **…and on the ffmpeg path a first audio stream whose own length is certain
+  and shorter than the file's is held to that length, whatever stands beside
+  it** (2027-01-01, backlog B2050). That path held every decode to ffprobe's
+  `format=duration`, the whole file's. So a whole `.mp4` of 5 s of audio beside
+  10 s of video was refused (`decoded 5.016s of 10.000s probed`), and so was a
+  whole file whose first audio stream has 5 s and whose second has 10.
+
+  Two fields of `ffprobeAudioInfo` keep the two decoders' rules apart.
+  `firstLength` is the ffmpeg path's: the first audio stream's own length, on
+  B1990's terms but the one about several streams, because `-map 0:a:0` always
+  decodes the first. `audioLength` is the sox path's, and is 0 as soon as there
+  is a second. `probeChannels` takes the smaller of the file's length and
+  `firstLength`, so no file is refused that was accepted before: a length that
+  is longer than the file's changes nothing, and a file of no known length is
+  still not checked. A DSD header that names a length still comes before both.
+
+  A whole file whose audio begins far from zero has no certain length, so the
+  ffmpeg path still holds the recording that joined a stream at its 12th second
+  to 20.0 s, finds 8.0, and refuses it.
+
+  These tests skip where sox or ffmpeg is missing, and on GitHub only the job
+  `dsd-measure` installs both. Since B2050 it runs four of them, and fails
+  unless all four pass.
+  (`TestTheFFmpegPathTakesTheAudiosLengthOnlyWhereItIsCertainAndShorter`,
+  `TestTheFFmpegPathRefusesNoWholeFileForWhatStandsBesideItsAudio`.)
 
 - **…and a source that will NEVER decode stops being offered, on the decoder's
   own verdict.** A failed analysis writes no `track_analysis` row and every
@@ -569,12 +595,14 @@
   logged, persisted as `analysis_fail_reason` and rendered in the console.
 
 - **The strike is stamped FROM the manifest row; the walk's LIVE stat overrules
-  it.** `RecordAnalysisFailure` takes no size/mtime argument: it writes
+  it.** `RecordAnalysisFailure` writes
   `analysis_fail_size = size, analysis_fail_mtime_ns = mtime_ns` in the
   statement that reads them, so the version a strike records IS the version the
   predicates compare against — binding the live stat would stamp one world and
   compare in another, and a strike written while the scanner is behind could
-  never match. (The auto-optimize rule below, one subsystem over.) The
+  never match. (The auto-optimize rule below, one subsystem over.) The version
+  its `Refusal` carries since B2050 is stamped nowhere: it only guards the drop
+  of an analysis row (the next bullet). The
   candidate walk then re-checks against `info`, because it knows what is on
   disk RIGHT NOW: between a repair and the next scan the row still describes
   the broken file, and any disagreement resolves toward ANALYSING. Three
@@ -585,6 +613,108 @@
   does NOT bypass it, like the zero-byte gate; `--retry-failed` does, honouring
   `--filter` through the explicit-path form because `--filter` is a SUBSTRING
   match no byte range expresses, and COUNTING under `--dry-run`.
+
+- **…and from the third refusal on, the strike drops the song's analysis row
+  where that row is of neither the track row's version nor the one just
+  refused, and only where the refusal can be about the file: a decoder that
+  reads this kind of file here refused it, and the file is still that version,
+  opens and can be read** (2027-01-01, backlog B2050). A song whose file was
+  replaced by one the decoders refuse kept its `track_analysis` row, since a
+  failed analysis writes none. `/v1/waveform` and `/v1/spectrum` refuse a row of
+  another file (`analysisSourceDrifted`), but the song list for the phones, the
+  mixes, the console's key views and the coverage count read it by path alone,
+  and so gave the old recording's loudness, tempo, key, true peak, dynamic
+  range, MD5 verdict, bandwidth and waveform tag for the new one.
+
+  A value that is dropped comes back only when the song is measured again, and
+  one the decoders refuse never is. So `RecordAnalysisFailure` drops the row
+  only where all four of these hold:
+  - The refusal can be about the file (the next paragraph).
+  - The count after the strike is at least `analysisFailureThreshold`. Not
+    "exactly": a song given up on before there was a drop has three strikes
+    already, and its row goes at the next one, after the seven days. So does a
+    row that stayed past the third because the host caused the refusals, at the
+    first later one that can be about the file.
+  - The row's size or date is not the track's, by any amount. That is
+    `analysisRowFresh`'s comparison, which decides whether the song is measured
+    again, and is stricter than `analysisSourceDrifted`, which forgives two
+    seconds.
+  - Nor is it that of the file the decoders just refused. A walk measures the
+    file it finds, so where the scanner is behind, the row can describe the file
+    on disk while the track's row still describes the one before it. Such a row
+    is right. The pool hands over its job's version for this alone.
+
+  Three refusals in a row show nothing by themselves, because a host refuses
+  whole files too, and the same ones on every sweep. Where there is no ffmpeg or
+  ffprobe, sox gets an `.m4a` whose channels it could not even name, since
+  nothing else is there to decode it. And a file can answer a stat and refuse to
+  be opened. Once a library and its database were copied or restored and the
+  dates moved, the row of such a file is right, and yet of neither version. So
+  the pool says of each refusal whether it can be about the file
+  (`Pool.refusalOf`), which takes both of these:
+  - The decoder that refused is one that reads this kind of file here.
+    `probeChannels` knows that as it picks one: sox where sox named the
+    channels, ffmpeg where ffmpeg and ffprobe are both there, and otherwise
+    `decoderSoxLastResort`, which claims nothing. The claim travels on the error
+    itself, since `decodeFramesWith` marks a refusal with the tool it ran
+    (`refusedBy`). Nothing asks for the tools after the refusal: somebody can
+    have installed them meanwhile.
+  - After the refusal the file is still the version that was refused, opens and
+    yields a byte. These are the repair's questions, asked by its code
+    (`sourceReadable`), and `sourceStillDescribed` is asked once more after the
+    read: a file put there between the first stat and the open would otherwise
+    hand over the byte that lets its own measurements go. Any fault of this look
+    means no drop.
+
+  A caller that says nothing passes the zero `manifest.Refusal`, and no row
+  goes, whatever the count. The strike asks none of this: its count, its text
+  and the suppression are the same whoever caused the refusal. Some whole files
+  still read as broken: one that the tools here fail on though they are there
+  (an ffmpeg built without the format, or confined to other folders), one whose
+  read fails only further in, and on Windows one whose decoder something else
+  ended. And where there is no ffmpeg, a file so broken that sox cannot read its
+  header keeps the old row.
+
+  The strike, the read of its count and the drop are one transaction: a fault
+  leaves neither a strike its caller is not told of nor a row gone without its
+  stamp. `deleteAnalysisTx`, the body it shares with `DeleteAnalysis`, moves the
+  track's `indexed_at` once, and the library notice follows the commit, so a
+  phone that was up to date fetches the song again and loses the values. It
+  reads the clock itself, after its DELETE and right before the bump, as
+  `deleteVariantRow` does, and takes no stamp from a caller. A phone's next
+  cursor is its own clock as its sync begins, and that sync can still read the
+  old row while the strike waits for `Store.mu` or while the DELETE runs. A
+  stamp read before that lies below the cursor, and the phone never hears of the
+  drop. The strike's own times keep the reading from before the lock. The drop
+  is the one verdict that moves `indexed_at`. The curve's file stays for
+  `bridge analyze --gc`, as after every dropped row.
+
+  A test of freshness in the readers instead was turned down: a library whose
+  dates all moved, after a copy or a restore, would lose every value at once,
+  though all are right. Two consequences are known. A song that was only
+  retagged, and that the decoders refuse since, loses its old values too. A song
+  replaced by an empty file keeps them, because an empty file is never offered
+  to the decoders.
+  (`TestAReplacedSongThatCannotBeReadLosesTheOldRecordingsMeasurements`,
+  `TestTwoRefusalsLeaveTheOldRecordingsMeasurements`,
+  `TestARefusedSongKeepsTheMeasurementsOfItsOwnVersion`,
+  `TestARowOfAnotherVersionGoesAtTheThirdRefusal`,
+  `TestOnlyTheRefusalThatDropsTheRowMovesTheStamp`,
+  `TestASongGivenUpOnBeforeThisIsClearedAtItsNextRefusal`,
+  `TestARefusalTheHostMayHaveCausedDropsNothing`,
+  `TestAScannerThatIsBehindDropsNothing`,
+  `TestThreeVersionsAtOnceDropTheRowAtTheThirdRefusal`,
+  `TestAValueOfTheFilesOwnTagsOutlivesTheDrop`,
+  `TestTheStrikeTheDropAndTheStampAreOneWrite`,
+  `TestTheDropIsStampedAfterASyncThatBeganWhileItWaited`,
+  `TestADeletedAnalysisIsStampedAfterItsDelete`, and analyze's
+  `TestThePoolDropsTheRowOfARecordingItsSourceReplaced`,
+  `TestARefusalForWantOfAToolKeepsTheOldMeasurements`,
+  `TestToolsInstalledAfterTheRefusalChangeNothing`,
+  `TestAFileThatCannotBeOpenedOrReadKeepsTheOldMeasurements`,
+  `TestAFileReplacedAfterItsRefusalKeepsTheOldMeasurements`,
+  `TestTheThirdRefusalDropsARowOfAThirdVersion` and
+  `TestAFileReallyCutShortLosesTheOldRecordingsMeasurements`.)
 
 - **The WARN is kept and deduplicated to one line per (path, size, mtime)** —
   the strike count is the log gate (`count == 1`). Identical lines forever is

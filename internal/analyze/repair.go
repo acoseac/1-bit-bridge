@@ -377,7 +377,9 @@ func (e dirAway) Is(target error) bool { return target == ErrWaveformDirAway }
 // sourceStillDescribed asks whether the source is still the version the
 // row's measurements describe: a regular file, of its size and mtime,
 // exactly, as the analysis skip gate compares them. What is no regular file
-// is never opened here.
+// is never opened here. The pool asks it of a source whose analysis was
+// refused, whose spec names the version the decoder was given
+// (Pool.refusalOf).
 func sourceStillDescribed(spec AnalyzeSpec) error {
 	info, err := os.Stat(spec.SourceAbsPath)
 	if err != nil {
@@ -396,7 +398,9 @@ func sourceStillDescribed(spec AnalyzeSpec) error {
 // open or read is unreachable, never a verdict on the
 // curve: a permission that changed leaves the stat as it was, and the
 // decoder's refusal of a file it cannot open would otherwise count. An empty
-// read of a file whose size said otherwise is another version.
+// read of a file whose size said otherwise is another version. The pool asks
+// it after an analysis's refusal too, before old measurements may go
+// (Pool.refusalOf).
 func sourceReadable(spec RepairSpec) error {
 	if err := sourceStillDescribed(spec.AnalyzeSpec); err != nil {
 		return err

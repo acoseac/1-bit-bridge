@@ -1,6 +1,7 @@
 package analyze
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -11,6 +12,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/acoseac/1-bit-bridge/internal/dsdtone"
 )
 
 // SoX_ng opens an M4A itself, through ffmpeg, and says 0.000000 for its
@@ -18,7 +21,8 @@ import (
 // length (backlog B1990). These tests hold what the bridge then does: it takes
 // the length from ffprobe where that is certainly the length of what sox
 // decodes, and leaves it unknown everywhere else, since a length too long
-// refuses a whole song.
+// refuses a whole song. On the ffmpeg path, which has the file's length, it
+// takes that of the audio where that is certain and shorter (backlog B2050).
 
 // standInTool writes a shell script to run in a program's place and returns
 // its path and how often it has run.
@@ -139,6 +143,58 @@ func TestALengthSoxNamesStartsNoFFprobe(t *testing.T) {
 	}
 }
 
+// TestTheFFmpegPathTakesTheAudiosLengthOnlyWhereItIsCertainAndShorter: sox
+// refuses the file, so ffmpeg decodes its first audio track. Any other answer
+// than that track's own length, or the file's where the track's is not certain
+// or not shorter, shows, since no two of them are the same.
+func TestTheFFmpegPathTakesTheAudiosLengthOnlyWhereItIsCertainAndShorter(t *testing.T) {
+	const (
+		mp4  = "mov,mp4,m4a,3gp,3g2,mj2"
+		aac  = `{"codec_name":"aac","channels":6,"start_time":"0.000000","duration":"5.000000"}`
+		file = "441.600000"
+	)
+	// Real files, whose lengths are in none of the answers.
+	song, dsf := itunesAACPop(t), dsfOfOneSecond(t)
+	for _, tc := range []struct {
+		name, path, tracks, format, length string
+		sec, allowance                     float64
+	}{
+		{"one track", song, aac, mp4, file, 5, aacPrimingAllowance},
+		{"the first of two tracks", song, aac + `,{"codec_name":"aac","channels":2,"start_time":"0.000000","duration":"300.000000"}`, mp4, file, 5, aacPrimingAllowance},
+		{"a track that begins 12 s into its length", song, `{"codec_name":"aac","channels":6,"start_time":"12.004717","duration":"20.015601"}`, mp4, file, 441.6, aacPrimingAllowance},
+		{"a format that is not MP4", song, aac, "matroska,webm", file, 441.6, aacPrimingAllowance},
+		{"a track that names no length", song, `{"codec_name":"aac","channels":6,"start_time":"0.000000"}`, mp4, file, 441.6, aacPrimingAllowance},
+		{"a track longer than the file", song, aac, mp4, "4.000000", 4, aacPrimingAllowance},
+		{"a file that names no length", song, aac, mp4, "", 0, aacPrimingAllowance},
+		{"a DSD file, whose header names 1 s", dsf, `{"codec_name":"dsd_lsbf_planar","channels":6,"start_time":"0.000000","duration":"0.500000"}`, mp4, file, 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			standInSox(t, "exit 1\n")
+			standInFFprobe(t, fmt.Sprintf(`{"streams":[%s],"format":{"format_name":%q,"duration":%q}}`, tc.tracks, tc.format, tc.length), 0)
+			channels, ok, tool, sec, allowance := probeChannels(context.Background(), tc.path)
+			got := curveProbe{channels, ok, tool, sec, allowance}
+			if want := (curveProbe{6, true, decoderFFmpeg, tc.sec, tc.allowance}); got != want {
+				t.Errorf("probeChannels = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+// dsfOfOneSecond writes a DSF file whose header names one second.
+func dsfOfOneSecond(t *testing.T) string {
+	t.Helper()
+	const rate = 2822400
+	var b bytes.Buffer
+	if err := dsdtone.WriteDSF(&b, rate, 2, bytes.Repeat([]byte{0x69}, rate/8), rate); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "tone.dsf")
+	if err := os.WriteFile(path, b.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 // TestTheITunesFixturesLengthIsRead asks the real ffprobe for the length a sox
 // does not name. iTunes' priming makes this track begin 0.0479 s in, which
 // leaves its length certain.
@@ -156,16 +212,14 @@ func TestTheITunesFixturesLengthIsRead(t *testing.T) {
 
 // TestALengthThatIsNotTheAudiosRefusesNoWholeFile analyses whole files of
 // which ffprobe names more seconds than sox has to decode. They run where sox
-// opens an MP4 file: the ffmpeg path goes by the file's length, and refuses
-// the first of them whole.
+// opens an MP4 file: the ffmpeg path holds the last of them, whose own length
+// is not certain, to the file's, and refuses it whole.
 func TestALengthThatIsNotTheAudiosRefusesNoWholeFile(t *testing.T) {
 	if !ffmpegToolsAvailable() {
 		t.Skip("ffmpeg toolchain not installed")
 	}
 	dir := t.TempDir()
-	video := filepath.Join(dir, "video.mp4")
-	runFFmpeg(t, "-f", "lavfi", "-i", "color=c=black:s=32x32:r=5:d=10", "-f", "lavfi", "-i", "sine=d=5",
-		"-c:v", "mpeg4", "-c:a", "aac", "-movflags", "+faststart", video)
+	video := soundBesideVideo(t, dir)
 	// Of two tracks marked as the default, ffmpeg decodes the one of more
 	// channels, and so does a sox that runs it: here the second, of 5 s.
 	tracks := filepath.Join(dir, "tracks.m4a")
@@ -179,6 +233,35 @@ func TestALengthThatIsNotTheAudiosRefusesNoWholeFile(t *testing.T) {
 		{name: "a second track of 5 s beside a first of 10 s", path: tracks},
 		{name: "a recording that joined a stream of 20 s at 12 s", path: joinedMidway(t, dir)},
 	})
+}
+
+// TestTheFFmpegPathRefusesNoWholeFileForWhatStandsBesideItsAudio analyses files
+// that are longer than the audio track ffmpeg decodes, behind a sox that
+// refuses every file, so that ffmpeg decodes them whichever sox the host has.
+func TestTheFFmpegPathRefusesNoWholeFileForWhatStandsBesideItsAudio(t *testing.T) {
+	if !ffmpegToolsAvailable() {
+		t.Skip("ffmpeg toolchain not installed")
+	}
+	standInSox(t, "exit 1\n")
+	dir := t.TempDir()
+	video := soundBesideVideo(t, dir)
+	tracks := filepath.Join(dir, "tracks.m4a")
+	runFFmpeg(t, "-f", "lavfi", "-i", "sine=d=5", "-f", "lavfi", "-i", "sine=d=10", "-map", "0", "-map", "1",
+		"-c:a", "aac", "-movflags", "+faststart", tracks)
+	analyzeClips(t, []shortClip{
+		{name: "5 s beside 10 s of video", path: video},
+		{name: "5 s beside 10 s of video, cut60", path: cutBytes(t, dir, video, "video-cut60.mp4", 0.6), unreadable: true, truncated: true},
+		{name: "a first track of 5 s beside a second of 10 s", path: tracks},
+	})
+}
+
+// soundBesideVideo makes a film of 10 s whose sound ends after 5.
+func soundBesideVideo(t *testing.T, dir string) string {
+	t.Helper()
+	path := filepath.Join(dir, "video.mp4")
+	runFFmpeg(t, "-f", "lavfi", "-i", "color=c=black:s=32x32:r=5:d=10", "-f", "lavfi", "-i", "sine=d=5",
+		"-c:v", "mpeg4", "-c:a", "aac", "-movflags", "+faststart", path)
+	return path
 }
 
 // joinedMidway makes what a recorder keeps of a live stream it joined at its
