@@ -3574,8 +3574,10 @@ label.cloud-tick {
   /* ...but the Player page's DAC list holds its radio in no label and
    * hands its row no tap, so the radio itself is the target. */
   td > input[type="radio"] { width: 44px; height: 44px; }
-  /* The 1-bit Cloud page's ticks, each label the target, and its search. */
-  label.cloud-tick, #cloud-search { min-height: 44px; }
+  /* The 1-bit Cloud page's ticks, each label the target, its search, and the
+   * one thing to press once the console's session has ended. */
+  label.cloud-tick, #cloud-search, #cloud-signed-out a { min-height: 44px; }
+  #cloud-signed-out a { display: inline-block; align-content: center; }
   .cloud-tick > input[type="checkbox"] { width: 24px; height: 24px; }
   /* A row of actions' buttons 8px apart, wrapped too: the UPnP page's stood
    * 6.4px apart, and a page's or a dialog's row-actions a space's 4.3px, its
