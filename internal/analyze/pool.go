@@ -699,8 +699,9 @@ func (p *Pool) noteFailure(spec AnalyzeSpec, err error) {
 //     be deleted.
 //
 // Any fault of this look allows nothing. What it cannot tell from a broken
-// file is a whole one in a format that the ffmpeg here was built without, and
-// one whose read fails only further in.
+// file is a whole one that the tools here fail on though they are there (an
+// ffmpeg built without its format, or confined to other folders), and one whose
+// read fails only further in.
 func (p *Pool) refusalOf(spec AnalyzeSpec, err error) manifest.Refusal {
 	if !refusedByAReader(err) ||
 		sourceReadable(RepairSpec{AnalyzeSpec: spec, open: p.openSource}) != nil ||
