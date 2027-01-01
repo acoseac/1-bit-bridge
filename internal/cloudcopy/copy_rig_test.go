@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -171,8 +172,25 @@ func (h *Home) PressAt(n int, do func(), in func() bool) (done <-chan struct{}) 
 	return over
 }
 
-// Came is the kind of step at which the copy came to what the last of DiesAt, DiesOnce and
-// PressAt had in store for it, "" where it has not.
+// HoldsAt holds the goroutine that copies at the n-th step from now on, here closed once it is
+// there, until goOn or the test's end.
+func (h *Home) HoldsAt(n int) (here <-chan struct{}, goOn func()) {
+	there, free := make(chan struct{}), make(chan struct{})
+	goOn = sync.OnceFunc(func() { close(free) })
+	h.t.Cleanup(goOn)
+	h.came.Store(nil)
+	h.On(func(step string) {
+		if n--; n == 0 {
+			h.came.Store(&step)
+			close(there)
+			<-free
+		}
+	})
+	return there, goOn
+}
+
+// Came is the kind of step at which the copy came to what the last of DiesAt, DiesOnce,
+// PressAt and HoldsAt had in store for it, "" where it has not.
 func (h *Home) Came() string {
 	if step := h.came.Load(); step != nil {
 		return *step

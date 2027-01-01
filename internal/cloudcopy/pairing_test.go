@@ -228,6 +228,7 @@ func TestPairingEndsTheSignIn(t *testing.T) {
 	t.Run("in the middle of a song", inTheMiddleOfASong)
 	t.Run("before a copy goes on", beforeACopyGoesOn)
 	t.Run("an expiry that is extended", anExpiryThatIsExtended)
+	t.Run("nobody has looked since", nobodyHasLookedSince)
 	t.Run("what ends nothing", whatEndsNothing)
 }
 
@@ -323,7 +324,7 @@ func beforeTheFirstLook(t *testing.T) {
 	h.Start()
 	h.Job.Ready(h.Here())
 	cloudcopy.Within(t, looks, "the first look at the pairings")
-	time.Sleep(20 * time.Millisecond) // what does not wait for the look is on its way by then
+	calm()
 	h.Asks()
 	if st := h.Copy(); st.State == cloudcopy.CopyNone || st.PlanID != of.Plan {
 		t.Errorf("before the look was over the copy is %s", brief(st))
@@ -628,10 +629,14 @@ func TestPairingStoreReplaced(t *testing.T) {
 	}
 	t.Run("before a sign-in", aSignInWaits)
 	t.Run("while a plan is made", aPlanWaits)
+	t.Run("while a library folder goes", aFolderGoesMeanwhile)
+	t.Run("before the last word about a copy", aLastWordWaits)
+	t.Run("before what an earlier sign-in left is dropped", aDropWaits)
+	t.Run("before a plan that is over is tidied away", tidyingWaits)
 }
 
 // nothingEndsByIt: a sign-in that waits for its phone's approval asks nothing meanwhile, one
-// that is good stays so, and one that ends goes on with that.
+// that is good stays so, and is not asked about either, and one that ends goes on with that.
 func nothingEndsByIt(t *testing.T, d damage) {
 	r, here := cloudcopy.NewRig(t), emptyHere(t)
 	a, _ := r.Pair(phoneA)
@@ -641,6 +646,7 @@ func nothingEndsByIt(t *testing.T, d damage) {
 	mend := damaged(t, r, d)
 	r.Look()
 	r.Pass(five) // and it is time for the next question, to which no answer is planned yet
+	calm()
 	r.Is(cloudcopy.StateWaiting, unreadable)
 	r.Asks()
 	r.Script.Answer("redeem, approved", "ack")
@@ -657,10 +663,23 @@ func nothingEndsByIt(t *testing.T, d damage) {
 		suspended(t, r)
 	}
 	refused(t, "while nobody can read the pairings", r.As(b), here)
+	soon, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := r.As(a).Stands(soon); err != nil {
+		t.Errorf("the question whether the permission stands is answered %v", err)
+	}
 	r.Asks()
 	if now := wire(t, r.File()); now != file {
 		t.Errorf("the sign-in's file is %s, was %s", now, file)
 	}
+	r.Script.Answer("ack, again")
+	mend()
+	r.Look()
+	r.Rests()
+	r.Asks("ack") // the question, now that it can be asked
+
+	mend = damaged(t, r, d)
+	r.Look()
 	signsOut(t, r, r.As(a))
 	r.Asks("revoke")
 	mend()
@@ -757,6 +776,7 @@ func aSignInWaits(t *testing.T) {
 	mend := damaged(t, r, damages[0].does)
 	r.SignIn()
 	comes(t, "the sign-in's wait for the pairings", func() bool { return r.As(a).Status().Reason == unreadable })
+	calm()
 	refused(t, "while nobody can read the pairings", r.As(b), here)
 	r.Asks()
 	mend()
@@ -765,25 +785,4 @@ func aSignInWaits(t *testing.T) {
 	r.Waits(five)
 	r.Asks("upload-grants")
 	r.Is(cloudcopy.StateWaiting, "")
-}
-
-// aPlanWaits before its next question to the library.
-func aPlanWaits(t *testing.T) {
-	t.Parallel()
-	s := pairOf(t, phoneA)
-	h := s.home
-	question := s.holds("check")
-	h.Plan("Music")
-	cloudcopy.Within(t, question.Here, "the plan's question")
-	mend := damaged(t, h.Rig, damages[1].does)
-	h.Rig.Look()
-	s.was()
-	close(question.Go)
-	comes(t, "the plan's wait for the pairings", func() bool { st := h.Status(); return st.State == cloudcopy.PlanMaking && st.Reason == unreadable })
-	if asked := s.was(); len(asked) > 0 {
-		t.Errorf("while nobody can read the pairings the library was asked %q", asked)
-	}
-	mend()
-	h.Rig.Look()
-	h.Holds(cloudcopy.Files{cloudcopy.GroupToSend: {"Music/A/1.flac", "Music/A/2.flac"}})
 }

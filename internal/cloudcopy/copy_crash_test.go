@@ -47,13 +47,16 @@ func (s *scene) back() {
 // two of them, one from the copy and one before it, and stores them only four minutes after
 // the plan. Two are gone from the disk, and one of these is back once the library is asked
 // about the files that get their later try.
-func scenes(t *testing.T) *scene {
+func scenes(t *testing.T) *scene { t.Helper(); return scenesOf(t, "") }
+
+// scenesOf is scenes with a sign-in that a phone called phone made.
+func scenesOf(t *testing.T, phone string) *scene {
 	t.Helper()
 	c := newCloud(t)
 	for _, name := range []string{"B/other.flac", "B/same.flac", "C/gone.flac"} {
 		c.got(name, "sent by a bridge")
 	}
-	h := c.home()
+	h := c.homeOf(phone)
 	s := &scene{cloud: c, home: h, sent: map[string]string{
 		"A/1 long.flac": music("long", 2*aChunk+7), "A/2.flac": "a short song", "A/3 late.flac": "a late song", "C/4.flac": music("4", aChunk), "D/5.flac": "the last one",
 		comesBack: "a song that was away",
