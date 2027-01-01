@@ -176,7 +176,7 @@ func TestADiskThatDoesNotAnswer(t *testing.T) {
 	h.Look(50 * time.Millisecond)
 	h.Plan("Attic")
 	comes(t, "the call to the disk that hangs", func() bool {
-		if h.Status().State == cloudcopy.PlanStopped && len(x.in) == 0 {
+		if st := h.Status(); st.State == cloudcopy.PlanStopped && st.Folder != "Attic/B" {
 			h.Plan("Attic") // a busy machine has answered an ordinary call before it too late
 		}
 		return len(x.in) > 0

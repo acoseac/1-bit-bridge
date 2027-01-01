@@ -44,14 +44,15 @@ func atCall(t *testing.T, h *cloudcopy.Home, n int, what func() error) {
 
 // gets waits until a copy whose disk is waited for only a moment has come to the call that
 // hangs, which there tells. A busy machine can answer an ordinary call before that one later
-// than that moment: the copy is paused for it, as it should be, and is resumed.
-func gets(t *testing.T, h *cloudcopy.Home, there func() bool) {
+// than that moment: the copy is paused for it, as it should be, and is resumed, after again.
+func gets(t *testing.T, h *cloudcopy.Home, there func() bool, again func()) {
 	t.Helper()
 	comes(t, "the call to the disk that hangs", func() bool {
 		if there() {
 			return true
 		}
 		if st := h.Copy(); st.State == cloudcopy.CopyPaused && st.Reason == "disk-not-answering" && !there() {
+			again()
 			press(t, func() error { return h.Job.ResumeCopy(t.Context(), h.Here()) })
 		}
 		return false
@@ -183,7 +184,7 @@ func TestADiskThatHangsInTheMiddleOfACopy(t *testing.T) {
 				h.Look(20 * time.Millisecond)
 			}
 			s.begins()
-			gets(t, h, hasCome(in))
+			gets(t, h, hasCome(in), func() {})
 			if n%2 == 0 {
 				s.judged(h.Pauses("disk-not-answering", "Music"))
 				if err := h.Job.ResumeCopy(t.Context(), h.Here()); err != nil {
