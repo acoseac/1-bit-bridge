@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -72,6 +73,42 @@ func TestAnAnswerThatDoesNotCome(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// TestAChunkThatArrivedWithoutItsAnswer is a step forward all the same, and one: the library
+// says that it has the bytes. One that did not arrive is none, and neither is what the library
+// had before the run.
+func TestAChunkThatArrivedWithoutItsAnswer(t *testing.T) {
+	for name, c := range map[string]struct {
+		chunk trick
+		dies  bool // the bridge, before it hears how much of the file the library has
+		moved int
+	}{
+		"it has its answer":                    {pass, false, 3}, // two chunks, and the commit
+		"it arrived":                           {unanswered, false, 3},
+		"it arrived twice":                     {twice, false, 3}, // the second answer is that the offset is another
+		"it did not arrive":                    {swallowed, false, 3},
+		"it arrived, and then the bridge died": {unanswered, true, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, l, h := pair(t)
+			h.write("a.flac", music("a", aChunk+1))
+			batch := h.batch("a.flac")
+			l.on("chunk", c.chunk)
+			if c.dies {
+				h.at = nth("ask", 4, func() { panic(died{}) }) // the run's start, the create, the chunk
+				if _, err := h.send(t.Context(), batch); err != errDied {
+					t.Fatal(err)
+				}
+				h.at = func(string) {}
+				l.asks("create a@0")
+			}
+			h.becomes("copied", batch)
+			if h.moved != c.moved {
+				t.Errorf("the caller was told %d times that something moved, want %d; the bridge asked %s", h.moved, c.moved, l.requests())
+			}
+		})
 	}
 }
 
@@ -328,9 +365,10 @@ func TestASessionThatGoesInTheMiddle(t *testing.T) {
 	}
 }
 
-// TestACommitThatFailsAFile: what the library failed is tried once more, and
-// sent again where the library has lost it. What it has whole is not sent
-// again, and neither is a file with any other answer.
+// TestACommitThatFailsAFile: what the library failed is tried again, and sent
+// again where the library has lost it, until two commits in a row have settled
+// nothing. What it has whole is not sent again, and neither is a file with any
+// other answer.
 func TestACommitThatFailsAFile(t *testing.T) {
 	// failing has the library fail a.flac so often as it is about to place it.
 	failing := func(times int) func(*testing.T, *attic) {
@@ -351,8 +389,9 @@ func TestACommitThatFailsAFile(t *testing.T) {
 		want   string
 		asks   string
 	}{
-		"once":      {failing(1), "copied copied", "status commit"},
-		"and again": {failing(2), "failed copied", "status commit status delete"},
+		"once":                {failing(1), "copied copied", "status commit"},
+		"and again":           {failing(2), "copied copied", "status commit status commit"},
+		"and once more after": {failing(3), "failed copied", "status commit status commit status delete"},
 		"since its staged bytes are others now": {func(t *testing.T, a *attic) {
 			should(t, os.WriteFile(a.parts()["a.flac"], []byte(music("x", aChunk+1)), 0o600))
 		}, "copied copied", "status a@0 a@1 commit"},
@@ -372,6 +411,58 @@ func TestACommitThatFailsAFile(t *testing.T) {
 			}
 			if failed := strings.HasPrefix(c.want, "failed"); failed != strings.Contains(results[0].Reason, "not mounted") {
 				t.Errorf("the reason is %q", results[0].Reason)
+			}
+		})
+	}
+}
+
+// TestTwoCommitsThatSettleNothing end a session, whichever they are.
+func TestTwoCommitsThatSettleNothing(t *testing.T) {
+	a, l, h := pair(t)
+	h.write("a.flac", music("a", aChunk+1))
+	looks := func(paths []string) error {
+		if len(paths) == 1 && filepath.Base(paths[0]) == "a.flac" {
+			return errors.New("away")
+		}
+		return nil
+	}
+	a.looks.Store(&looks)
+	h.becomes("failed", h.batch("a.flac"))
+	l.asks("create a@0 a@1 commit status commit status delete")
+}
+
+// TestALibraryThatTakesOneFileACommit fails the others each time, as one does that
+// has no more room for files on their way to its storage: every commit has brought
+// one in, so the next one follows, with no byte sent again and no file given up. So it
+// goes also where every other commit brings none in, since no two in a row do.
+func TestALibraryThatTakesOneFileACommit(t *testing.T) {
+	for _, rooms := range [][]int32{{1}, {0, 1}} {
+		t.Run(fmt.Sprint(rooms), func(t *testing.T) {
+			a, l, h := pair(t)
+			var names []string
+			for i := range 6 {
+				names = append(names, fmt.Sprintf("%d.flac", i))
+				h.write(names[i], music(names[i], aChunk+1))
+			}
+			room := atomic.Int32{}
+			looks := func(paths []string) error {
+				if len(paths) == 1 && strings.HasSuffix(paths[0], ".flac") && room.Add(-1) < 0 {
+					return errors.New("away")
+				}
+				return nil
+			}
+			a.looks.Store(&looks)
+			var commits []trick
+			for range names {
+				for _, n := range rooms {
+					commits = append(commits, before(func() { room.Store(n) }))
+				}
+			}
+			l.on("commit", commits...)
+			h.becomes("copied copied copied copied copied copied", h.batch(names...))
+			l.asks("create 0@0 0@1 1@0 1@1 2@0 2@1 3@0 3@1 4@0 4@1 5@0 5@1" + strings.Repeat(" commit status", len(commits)-1) + " commit")
+			if h.moved != 12+6 {
+				t.Errorf("the caller was told %d times that something moved, want once a chunk and once a commit that brought one in", h.moved)
 			}
 		})
 	}
@@ -405,7 +496,9 @@ func TestAWordNobodyKnows(t *testing.T) {
 }
 
 // TestTheLastCommitHasTheLastWord: between two commits of one session somebody
-// takes a file away that the first one had stored. It is not called copied.
+// takes two files away that the first one had stored, and puts another in the place
+// of one. That one is not called copied any more, and the other is once it was sent
+// again.
 func TestTheLastCommitHasTheLastWord(t *testing.T) {
 	a, l, h := pair(t)
 	h.write("a.flac", "a")
@@ -425,8 +518,8 @@ func TestTheLastCommitHasTheLastWord(t *testing.T) {
 		a.loses("c.flac")
 		a.put("c.flac", "another program's")
 	}))
-	h.becomes("copied failed other", h.batch("a.flac", "b.flac", "c.flac"))
-	l.asks("create a@0 b@0 c@0 commit status commit status delete")
+	h.becomes("copied copied other", h.batch("a.flac", "b.flac", "c.flac"))
+	l.asks("create a@0 b@0 c@0 commit status commit status b@0 commit")
 }
 
 // TestAFileThatIsGoneFromAnEndedSession: the commit's answer is lost, and
@@ -484,7 +577,7 @@ func TestARefusalBeforeTheChunkIsRead(t *testing.T) {
 			batch := h.batch("a.flac")
 			l.on("create", altered(func(in map[string]any) { in["chunkBytes"] = 4 << 20 }))
 			l.on("chunk", func(l *leg) {
-				l.give(reply{status: http.StatusInsufficientStorage, body: []byte(`{"error":"insufficient_storage"}`)}, -1)
+				l.give(reply{http.StatusInsufficientStorage, http.Header{versionHeader: {"1"}}, []byte(`{"error":"insufficient_storage"}`)}, -1)
 			})
 			h.stops(cloudcopy.KindFull, batch)
 			l.asks("create a@0")

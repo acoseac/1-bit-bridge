@@ -1,6 +1,7 @@
 package cloudcopy
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,19 +14,20 @@ import (
 
 const (
 	askAtOnce = 1000 // files in one check, the most the library takes
-	askTries  = 8    // requests in a row that bring no answer, before the plan stops
-	maxHalves = 100  // extra requests in a plan to find the files the library cannot look at
+	askTries  = 8    // requests in a row that bring no answer, before a plan stops
+	maxHalves = 100  // extra requests in a task to find the files the library cannot look at
 )
 
 // capacity is what the library says of its room (PROTOCOL.md).
 type capacity struct {
-	AvailableBytes *int64 `json:"availableBytes"` // nil where it does not say
-	MaxFileBytes   int64  `json:"maxFileBytes"`
+	AvailableBytes  *int64 `json:"availableBytes"` // nil where it does not say
+	MaxFileBytes    int64  `json:"maxFileBytes"`
+	MaxSessionFiles int64  `json:"maxSessionFiles"`
 }
 
 // capacity asks the library how much room it has.
-func (m *making) capacity(ctx context.Context) (c capacity, err error) {
-	if _, err = m.ask(ctx, http.MethodGet, "/v1/uploads/capacity", nil, &c); err != nil {
+func (t *task) capacity(ctx context.Context) (c capacity, err error) {
+	if _, err = t.ask(ctx, http.MethodGet, "/v1/uploads/capacity", nil, &c); err != nil {
 		return c, err
 	}
 	if c.MaxFileBytes <= 0 || c.AvailableBytes != nil && *c.AvailableBytes < 0 {
@@ -34,12 +36,15 @@ func (m *making) capacity(ctx context.Context) (c capacity, err error) {
 	return c, nil
 }
 
-// checked is one file in a check, and the library's answer for it. The answer
-// may hold a digest too, which nothing here has a match for yet.
+// checked is one file in a check, and the library's answer for it. The digest is of
+// what it has by a receipt: a plan has no match for it yet, and a copy holds it
+// against the file at home.
 type checked struct {
-	Path  string `json:"path"`
-	Size  int64  `json:"size"`
-	State string `json:"state,omitempty"`
+	Path   string `json:"path"`
+	Size   int64  `json:"size"`
+	State  string `json:"state,omitempty"`
+	SHA256 string `json:"sha256,omitempty"`
+	Reason string `json:"reason,omitempty"` // the library's words
 }
 
 // groupOf is the group of a file that the library answered a state for. A state
@@ -53,64 +58,61 @@ var groupOf = map[string]string{
 	upload.StateRefused:  GroupName,
 }
 
-// check asks the library about files and writes down what it says of each. One
-// folder that it cannot read fails the request for all of them, and the answer
-// does not name it: the files are asked about in halves then, down to one, as
-// long as the plan has requests left for that.
-func (m *making) check(ctx context.Context, files []file) error {
+// check asks the library about files and has took write down what it says of each,
+// part by part. One folder that it cannot read fails the request for all of them,
+// and the answer does not name it: the files are asked about in halves then, down
+// to one, of which it has said nothing. A task has so many requests for that, and a
+// copy, which waits then, as many again.
+func (t *task) check(ctx context.Context, files []file, took func([]file, []checked) error) error {
 	for parts := [][]file{files}; len(parts) > 0; {
 		part := parts[len(parts)-1]
 		parts = parts[:len(parts)-1]
-		unreadable, err := m.checkOnce(ctx, part)
+		said, unreadable, err := t.checkOnce(ctx, part)
 		switch {
 		case err != nil:
 			return err
 		case unreadable && len(part) > 1:
-			if m.halves += 2; m.halves > maxHalves {
-				return stop(reasonLibraryUnreadable)
+			if t.halves += 2; t.halves > maxHalves {
+				a := answer{status: http.StatusServiceUnavailable, code: codeUnreadable}
+				if err := t.again(ctx, a, reasonLibraryUnreadable, askTries, maxWait); err != nil {
+					return err
+				}
+				t.halves = 0
 			}
 			half := len(part) / 2
 			parts = append(parts, part[half:], part[:half])
 			continue
 		case unreadable:
-			part[0].group = GroupNotLooked
+			said = make([]checked, 1)
 		}
-		if err := m.db.settle(ctx, part); err != nil {
+		if err := took(part, said); err != nil {
 			return err
 		}
-		m.settle(m.press, func() { m.asked += int64(len(part)) })
 	}
 	return nil
 }
 
-func (m *making) checkOnce(ctx context.Context, files []file) (unreadable bool, err error) {
+func (t *task) checkOnce(ctx context.Context, files []file) (said []checked, unreadable bool, err error) {
 	var in, out struct {
 		Files []checked `json:"files"`
 	}
 	for _, f := range files {
 		in.Files = append(in.Files, checked{Path: f.name, Size: f.size})
 	}
-	if unreadable, err = m.ask(ctx, http.MethodPost, "/v1/uploads/check", in, &out); unreadable || err != nil {
-		return unreadable, err
+	if unreadable, err = t.ask(ctx, http.MethodPost, "/v1/uploads/check", in, &out); unreadable || err != nil {
+		return nil, unreadable, err
 	}
 	if !slices.EqualFunc(files, out.Files, func(f file, a checked) bool { return f.name == a.Path }) {
-		return false, stop(reasonBadAnswer) // a guess would call a file there that is not
+		return nil, false, stop(reasonBadAnswer) // a guess would call a file there that is not
 	}
-	for i, a := range out.Files {
-		group, known := groupOf[a.State]
-		if !known {
-			group = GroupNotLooked
-		}
-		files[i].group = group
-	}
-	return false, nil
+	return out.Files, false, nil
 }
 
 // ask sends the library one request and reads its answer into out. What passes
 // by itself is waited out, for as long as the library asks for. unreadable says
 // that the library could not read its own files, for a check, which can be asked
 // again for fewer.
-func (m *making) ask(ctx context.Context, method, path string, in, out any) (unreadable bool, err error) {
+func (t *task) ask(ctx context.Context, method, path string, in, out any) (unreadable bool, err error) {
 	var body []byte
 	if in != nil {
 		if body, err = json.Marshal(in); err != nil {
@@ -119,14 +121,14 @@ func (m *making) ask(ctx context.Context, method, path string, in, out any) (unr
 	}
 	backoff := time.Duration(0)
 	for tried := 1; ; tried++ {
-		if err := m.yield(ctx); err != nil {
+		if err := t.yield(ctx); err != nil {
 			return false, err
 		}
-		lib, ok := m.j.Library() // afresh: the token of a sign-in that is over goes nowhere
-		if !ok || lib.URL != m.head.Library || lib.Grant != m.head.Grant {
+		lib, ok := t.j.Library() // afresh: the token of a sign-in that is over goes nowhere
+		if !ok || lib.URL != t.head.Library || lib.Grant != t.head.Grant {
 			return false, stop(reasonOtherSignIn)
 		}
-		a := m.j.client.library(lib).do(ctx, method, path, body, out)
+		a := t.j.client.library(lib).do(ctx, method, path, body, out)
 		backoff = longer(backoff)
 		wait, why := a.trouble(backoff)
 		switch {
@@ -135,33 +137,38 @@ func (m *making) ask(ctx context.Context, method, path string, in, out any) (unr
 		case a.status == http.StatusOK:
 			return false, nil
 		case a.status == http.StatusUnauthorized && a.code == codeUnauthorized:
-			m.j.refused(lib)
+			t.j.refused(lib)
 			return false, stop(reasonOver)
 		case a.status == http.StatusNotFound:
 			return false, stop(reasonTakesNone)
 		case a.status == http.StatusConflict && a.code == codeFolderAway:
-			return false, stop(reasonLibraryAway)
+			why = reasonLibraryAway
 		case a.code == codeUnreadable && in != nil:
-			return true, m.wait(ctx, a.retry)
+			return true, t.wait(ctx, a.retry)
 		case a.code == codeUnreadable:
 			why = reasonLibraryUnreadable
 		case a.status != 0 && a.status < http.StatusInternalServerError && a.status != http.StatusTooManyRequests,
-			a.cause == causeForm, a.cause == causeLength:
-			why, tried = reasonBadAnswer, askTries // the next would be no other
+			a.cause == causeForm, a.cause == causeLength: // the next would be no other
+			return false, &stopped{reason: reasonBadAnswer, cause: errors.New(a.forLog())}
 		}
-		if tried >= askTries {
-			return false, &stopped{reason: why, cause: errors.New(a.forLog())}
-		}
-		if err := m.wait(ctx, wait); err != nil {
+		if err := t.again(ctx, a, why, tried, cmp.Or(a.retry, wait)); err != nil {
 			return false, err
 		}
 	}
 }
 
+// fewTimes is a plan's again: somebody looks on, and is told soon.
+func (m *making) fewTimes(ctx context.Context, a answer, why string, tried int, d time.Duration) error {
+	if tried >= askTries || why == reasonLibraryAway {
+		return &stopped{reason: why, cause: errors.New(a.forLog())}
+	}
+	return m.wait(ctx, d)
+}
+
 // wait waits for d on the job's clock, or until ctx ends.
-func (m *making) wait(ctx context.Context, d time.Duration) error {
+func (t *task) wait(ctx context.Context, d time.Duration) error {
 	if d > 0 {
-		due, cancel := m.j.clock.after(d)
+		due, cancel := t.j.clock.after(d)
 		defer cancel()
 		select {
 		case <-due:
@@ -185,7 +192,20 @@ func (m *making) compare(ctx context.Context) error {
 		if len(files) == 0 {
 			break
 		}
-		if err := m.check(ctx, files); err != nil {
+		if err := m.check(ctx, files, func(part []file, said []checked) error {
+			for i, a := range said {
+				group, known := groupOf[a.State]
+				if !known {
+					group = GroupNotLooked
+				}
+				part[i].group = group
+			}
+			if err := m.db.settle(ctx, part); err != nil {
+				return err
+			}
+			m.settle(m.press, func() { m.asked += int64(len(part)) })
+			return nil
+		}); err != nil {
 			return err
 		}
 	}
@@ -200,12 +220,17 @@ func (m *making) compare(ctx context.Context) error {
 	if m.head.Groups, err = m.db.tallies(ctx, m.head.id); err != nil {
 		return err
 	}
-	epoch, err := m.here.Store.BackupEpoch(ctx)
+	return m.holds(ctx)
+}
+
+// holds stops a task whose plan does not hold any more.
+func (t *task) holds(ctx context.Context) error {
+	epoch, err := t.here.Store.BackupEpoch(ctx)
 	if err != nil {
 		return err
 	}
-	lib, _ := m.j.Library()
-	if why := m.head.stale(lib, m.here.Resolver.Roots(), epoch); why != "" {
+	lib, _ := t.j.Library()
+	if why := t.head.stale(lib, t.here.Resolver.Roots(), epoch); why != "" {
 		return stop(why)
 	}
 	return nil

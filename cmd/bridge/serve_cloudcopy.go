@@ -8,15 +8,17 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/config"
 )
 
-// startCloudCopy starts this bridge's sign-in to 1-bit Cloud (backlog B2023)
-// by the boot snapshot cfg, and answers it with what stops it. There is none, a
-// nil job whose routes answer 404, where cloudCopy.enabled is off and on a demo
-// bridge, whose visitors are strangers. Where serve does not hold its data
-// directory's lock, another process may be using the same files: the sign-in
-// then reads none of them, and says why it is off. Where it does, the sign-in
-// shares the lock (dataDirHold) until nothing of it runs any more, past the
-// stop's wait too: a write that outlives it would undo what the next serve on
-// this directory writes.
+// startCloudCopy starts this bridge's sign-in to 1-bit Cloud, with the plan and
+// the copy that go by it (backlog B2023), by the boot snapshot cfg, and answers it
+// with what stops it. There is none, a nil job whose routes answer 404, where
+// cloudCopy.enabled is off and on a demo bridge, whose visitors are strangers.
+// Where serve does not hold its data directory's lock, another process may be
+// using the same files: the job then reads none of them, and says why it is off.
+// Where it does, the job shares the lock (dataDirHold) until nothing of it runs any
+// more, past the stop's wait too: a write that outlives it would undo what the next
+// serve on this directory writes. It copies nothing by itself: a copy that the last
+// stop interrupted goes on once serve hands over what one reads of this bridge
+// (Job.Ready).
 func startCloudCopy(ctx context.Context, cfg *config.Config, lockHeld bool, lock *dataDirHold) (*cloudcopy.Job, func()) {
 	nothingToStop := func() {
 		// Off, or with no goroutine started.
@@ -37,7 +39,7 @@ func startCloudCopy(ctx context.Context, cfg *config.Config, lockHeld bool, lock
 		select {
 		case <-job.Done():
 		case <-grace.C:
-			logger.Warn("cloud copy: a write of the sign-in did not end within the shutdown grace, and keeps the data directory's lock until it does", "grace", shutdownGrace)
+			logger.Warn("cloud copy: a write did not end within the shutdown grace, and keeps the data directory's lock until it does", "grace", shutdownGrace)
 		}
 	}
 }

@@ -111,7 +111,7 @@ func TestAnAnswerForOtherFilesIsNone(t *testing.T) {
 			`{"availableBytes":9223372036854775808,"maxFileBytes":5}`, `{"availableBytes":5,"maxFileBytes":-5}`},
 	} {
 		for _, body := range bodies {
-			c.answers(what, cloudcopy.Raw(http.StatusOK, nil, body))
+			c.answers(what, wrote(http.StatusOK, body))
 			h.Plan("Music")
 			st := h.Stopped("library-bad-answer", "")
 			stays(t, h, st, 3)
@@ -149,7 +149,7 @@ func TestTheRoom(t *testing.T) {
 			t.Errorf("with %d bytes free the plan says %+v", r.free, st.Room)
 		}
 	}
-	c.answers("capacity", nil, cloudcopy.Raw(http.StatusOK, nil, `{"availableBytes":3,"maxFileBytes":1048576}`))
+	c.answers("capacity", nil, wrote(http.StatusOK, `{"availableBytes":3,"maxFileBytes":1048576}`))
 	h.Plan("Music")
 	if st, _ := h.Ready(); *st.Room.AvailableBytes != 3 || *st.Room.ShortBytes != 12 {
 		t.Errorf("the library's last word is 3 bytes, and the plan says %+v", st.Room)
@@ -174,10 +174,10 @@ func TestARefusalInTheMiddleOfAPlan(t *testing.T) {
 		{refusal(http.StatusConflict, "another"), "library-bad-answer"},
 		{refusal(http.StatusBadRequest, "bad_request"), "library-bad-answer"},
 		{refusal(http.StatusRequestEntityTooLarge, "too_large"), "library-bad-answer"},
-		{refusal(http.StatusUnauthorized, "cert_required"), "library-bad-answer"}, // some proxy's, and no word on the permission
-		{cloudcopy.Raw(http.StatusUnauthorized, nil, "no JSON"), "library-bad-answer"},
-		{cloudcopy.Raw(http.StatusCreated, nil, `{"files":[]}`), "library-bad-answer"},
-		{cloudcopy.Raw(http.StatusNoContent, nil, ""), "library-bad-answer"},
+		{refusal(http.StatusUnauthorized, "cert_required"), "library-bad-answer"}, // no word on the permission
+		{wrote(http.StatusUnauthorized, "no JSON"), "library-bad-answer"},
+		{wrote(http.StatusCreated, `{"files":[]}`), "library-bad-answer"},
+		{wrote(http.StatusNoContent, ""), "library-bad-answer"},
 	} {
 		c.answers("check", nil, r.answer)
 		h.Plan("Music")
@@ -188,10 +188,10 @@ func TestARefusalInTheMiddleOfAPlan(t *testing.T) {
 	}
 	h.Is(cloudcopy.StateSignedIn, "")
 
-	away, checks := error(manifest.ErrRootNotMounted), atomic.Int32{}
+	away, checks := func([]string) error { return manifest.ErrRootNotMounted }, atomic.Int32{}
 	c.on(func(w http.ResponseWriter, r *http.Request, library http.Handler) {
 		if path.Base(r.URL.Path) == "check" && checks.Add(1) == 2 {
-			c.away.Store(&away)
+			c.looks.Store(&away)
 		}
 		library.ServeHTTP(w, r)
 	})
@@ -200,11 +200,15 @@ func TestARefusalInTheMiddleOfAPlan(t *testing.T) {
 }
 
 // TestWhatPassesByItselfIsWaitedOut, for as long as the library asks for within
-// the sign-in's bounds, and the plan goes on where it was.
+// the sign-in's bounds, and the plan goes on where it was. An answer without the
+// header of every bridge's passes too, whatever it says: it is somebody else's.
 func TestWhatPassesByItselfIsWaitedOut(t *testing.T) {
 	c := newCloud(t)
 	h := c.home()
 	moreThanOneAsking(h)
+	theirs := func(status int, body string) http.HandlerFunc {
+		return cloudcopy.Raw(status, map[string]string{"Content-Type": "application/json"}, body)
+	}
 	for _, r := range []struct {
 		answer http.HandlerFunc
 		wait   time.Duration
@@ -217,6 +221,12 @@ func TestWhatPassesByItselfIsWaitedOut(t *testing.T) {
 		{refusal(http.StatusInternalServerError, "internal"), 5 * time.Second},
 		{cloudcopy.Raw(http.StatusBadGateway, nil, "<html>"), 5 * time.Second},
 		{cloudcopy.Lost, 5 * time.Second},
+		{theirs(http.StatusUnauthorized, `{"error":"unauthorized"}`), 5 * time.Second},
+		{theirs(http.StatusNotFound, `{"error":"not_found"}`), 5 * time.Second},
+		{theirs(http.StatusConflict, `{"error":"root_not_mounted"}`), 5 * time.Second},
+		{theirs(http.StatusOK, `{"availableBytes":0,"maxFileBytes":1}`), 5 * time.Second},
+		{theirs(http.StatusOK, `{"files":[]}`), 5 * time.Second},
+		{theirs(http.StatusFound, ""), 5 * time.Second},
 	} {
 		c.answers("check", nil, r.answer, nil)
 		h.Plan("Music")
@@ -232,8 +242,24 @@ func TestWhatPassesByItselfIsWaitedOut(t *testing.T) {
 		h.Plan("Music")
 		h.Waits(r.wait)
 		h.Pass(r.wait)
-		h.Ready()
+		if _, files := h.Ready(); len(files[cloudcopy.GroupToSend]) != 1001 {
+			t.Errorf("%d files are to be sent after the room was asked for again, want all", len(files[cloudcopy.GroupToSend]))
+		}
 	}
+	h.Is(cloudcopy.StateSignedIn, "")
+}
+
+// TestAStateWithoutTheBridgesHeader: an answer that fits what was asked, and calls
+// the file there, is not the library's all the same.
+func TestAStateWithoutTheBridgesHeader(t *testing.T) {
+	c := newCloud(t)
+	h := c.home()
+	h.Songs("Music/1.flac")
+	c.answers("check", cloudcopy.Raw(http.StatusOK, nil, `{"files":[{"path":"1.flac","size":19,"state":"stored"}]}`), nil)
+	h.Plan("Music")
+	h.Waits(5 * time.Second)
+	h.Pass(5 * time.Second)
+	h.Holds(cloudcopy.Files{cloudcopy.GroupToSend: {"Music/1.flac"}})
 }
 
 // TestALibraryThatDoesNotComeBack stops the plan after some tries, with waits
@@ -394,10 +420,12 @@ func TestNoRedirectTakesTheToken(t *testing.T) {
 	h.Songs("Music/1.flac")
 	for _, to := range []string{other.URL + "/v1/uploads/capacity", cloudcopy.RecordedURL + "/v1/uploads/elsewhere"} {
 		for _, status := range []int{http.StatusMovedPermanently, http.StatusFound, http.StatusTemporaryRedirect} {
-			c.answers("capacity", cloudcopy.Raw(status, map[string]string{"Location": to}, ""))
+			c.answers("capacity", cloudcopy.Raw(status, map[string]string{"Location": to}, ""), wrote(status, "", "Location", to))
 			h.Plan("Music")
+			h.Waits(5 * time.Second) // after a proxy's, and the bridge's own is an answer it never gives
+			h.Pass(5 * time.Second)
 			h.Stopped("library-bad-answer", "")
-			if was := c.was(); !slices.Equal(was, []string{"capacity"}) {
+			if was := c.was(); !slices.Equal(was, []string{"capacity", "capacity"}) {
 				t.Errorf("after a %d to %s the library is asked %v", status, to, was)
 			}
 		}

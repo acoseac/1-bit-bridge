@@ -542,10 +542,10 @@ type Deps struct {
 	// (player_not_wired) and the event stream sending no player frame.
 	PlayerControl PlayerControl
 
-	// CloudCopy is this bridge's sign-in to 1-bit Cloud and the plan of a copy
-	// there (backlog B2023, handlers_cloudcopy.go and handlers_cloudcopy_plan.go).
-	// Nil, where cloudCopy.enabled is off and on a demo bridge, its routes answer
-	// 404 cloud_copy_disabled.
+	// CloudCopy is this bridge's sign-in to 1-bit Cloud, the plan of a copy there
+	// and the copy (backlog B2023, handlers_cloudcopy.go, handlers_cloudcopy_plan.go
+	// and handlers_cloudcopy_copy.go). Nil, where cloudCopy.enabled is off and on a
+	// demo bridge, its routes answer 404 cloud_copy_disabled.
 	CloudCopy *cloudcopy.Job
 
 	// AnalysisSweep returns the serve-side auto-analysis sweeper's
@@ -2177,9 +2177,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/output/player/queue/delete", s.apiPlayerControlDelete)
 	mux.HandleFunc("POST /api/output/player/transport", s.apiPlayerControlTransport)
 	mux.HandleFunc("POST /api/output/player/switch-out", s.apiPlayerControlSwitchOut)
-	// The sign-in to 1-bit Cloud and the plan of a copy there (backlog B2023,
-	// handlers_cloudcopy.go and handlers_cloudcopy_plan.go): none of them on the
-	// home-network socket, which asks for no password.
+	// The sign-in to 1-bit Cloud, the plan of a copy there and the copy (backlog
+	// B2023, handlers_cloudcopy.go, handlers_cloudcopy_plan.go and
+	// handlers_cloudcopy_copy.go): none of them on the home-network socket, which
+	// asks for no password.
 	mux.HandleFunc("GET /api/cloud-copy/status", s.apiCloudCopyStatus)
 	mux.HandleFunc("POST /api/cloud-copy/sign-in", s.apiCloudCopySignIn)
 	mux.HandleFunc("POST /api/cloud-copy/sign-out", s.apiCloudCopySignOut)
@@ -2187,6 +2188,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/cloud-copy/plan", s.apiCloudCopyMakePlan)
 	mux.HandleFunc("GET /api/cloud-copy/plan/files", s.apiCloudCopyPlanFiles)
 	mux.HandleFunc("POST /api/cloud-copy/plan/cancel", s.apiCloudCopyCancelPlan)
+	mux.HandleFunc("GET /api/cloud-copy/copy", s.apiCloudCopyCopy)
+	mux.HandleFunc("GET /api/cloud-copy/copy/files", s.apiCloudCopyCopyFiles)
+	mux.HandleFunc("POST /api/cloud-copy/copy", s.apiCloudCopyStart)
+	mux.HandleFunc("POST /api/cloud-copy/copy/pause", s.apiCloudCopyPause)
+	mux.HandleFunc("POST /api/cloud-copy/copy/resume", s.apiCloudCopyResume)
+	mux.HandleFunc("POST /api/cloud-copy/copy/cancel", s.apiCloudCopyCancel)
 	// Log export. All GET: reads, not mutations, so csrfGuard passes them
 	// through as it does every other read on this listener. The exports are
 	// downloads rather than JSON a cross-origin page could read back.

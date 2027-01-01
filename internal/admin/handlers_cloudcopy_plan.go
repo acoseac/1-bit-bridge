@@ -76,7 +76,7 @@ func (s *Server) apiCloudCopyPlanFiles(w http.ResponseWriter, r *http.Request) {
 	q := safeQuery(r)
 	page, err := job.PlanFiles(r.Context(), s.copyHere(), q.Get("group"), q.Get("after"))
 	if err != nil {
-		refuseCopyPlan(w, r, job, err)
+		refuseCopy(w, r, job, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, page)
@@ -96,7 +96,7 @@ func (s *Server) apiCloudCopyMakePlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := job.MayPlan(); err != nil { // before the lookups, which can take a while
-		refuseCopyPlan(w, r, job, err)
+		refuseCopy(w, r, job, err)
 		return
 	}
 	choice, ok := s.copyChoice(w, r, kind, ids)
@@ -104,7 +104,7 @@ func (s *Server) apiCloudCopyMakePlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := job.Plan(s.copyHere(), choice); err != nil {
-		refuseCopyPlan(w, r, job, err)
+		refuseCopy(w, r, job, err)
 		return
 	}
 	writeJSON(w, http.StatusAccepted, job.PlanStatus(r.Context(), s.copyHere()))
@@ -118,40 +118,55 @@ func (s *Server) apiCloudCopyCancelPlan(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if err := job.CancelPlan(); err != nil {
-		refuseCopyPlan(w, r, job, err)
+		refuseCopy(w, r, job, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, job.PlanStatus(r.Context(), s.copyHere()))
 }
 
-// refuseCopyPlan answers what refused a press on the plan, or a look at it.
-func refuseCopyPlan(w http.ResponseWriter, r *http.Request, job *cloudcopy.Job, err error) {
+// refuseCopy answers what refused a press on the plan or on the copy, or a look at
+// either's files.
+func refuseCopy(w http.ResponseWriter, r *http.Request, job *cloudcopy.Job, err error) {
 	switch {
 	case errors.Is(err, cloudcopy.ErrUnavailable):
 		st := job.Status()
 		writeError(w, http.StatusServiceUnavailable, "cloud_copy_unavailable", st.Message+" "+st.Next)
 	case errors.Is(err, cloudcopy.ErrNotSignedIn):
 		writeError(w, http.StatusConflict, "cloud_copy_not_signed_in",
-			"a plan is made for your library in 1-bit Cloud: sign in first")
+			"a plan and a copy are for your library in 1-bit Cloud: sign in first")
 	case errors.Is(err, cloudcopy.ErrPlanning):
 		writeError(w, http.StatusConflict, "cloud_copy_planning",
 			"this bridge is making a plan: wait for it, or cancel it")
 	case errors.Is(err, cloudcopy.ErrNoPlan):
 		writeError(w, http.StatusConflict, "cloud_copy_no_plan",
 			"there is no plan that holds, or it is another one by now: look at the plan again")
+	case errors.Is(err, cloudcopy.ErrNoRoom):
+		writeError(w, http.StatusConflict, "cloud_copy_no_room",
+			"the plan does not fit into your library: make room there, or choose less, and make a new plan")
+	case errors.Is(err, cloudcopy.ErrNothingToCopy):
+		writeError(w, http.StatusConflict, "cloud_copy_nothing_to_copy",
+			"the plan has nothing that a copy could send or compare, or nothing more")
+	case errors.Is(err, cloudcopy.ErrCopying):
+		writeError(w, http.StatusConflict, "cloud_copy_copying",
+			"a copy has not come to its end yet: wait for it, or cancel it")
+	case errors.Is(err, cloudcopy.ErrNotPaused):
+		writeError(w, http.StatusConflict, "cloud_copy_not_paused", "only a copy that is paused can be resumed")
+	case errors.Is(err, cloudcopy.ErrNoCopy):
+		writeError(w, http.StatusConflict, "cloud_copy_no_copy",
+			"there is no copy, or it is another one by now: look at the copy again")
 	case errors.Is(err, cloudcopy.ErrNoGroup):
-		writeError(w, http.StatusBadRequest, "bad_request", "a plan has no such group, or no such place in it")
+		writeError(w, http.StatusBadRequest, "bad_request", "there is no such list of files, or no such place in it")
 	default:
-		failCopyPlan(w, r, err)
+		failCopy(w, r, err)
 	}
 }
 
-// failCopyPlan answers a fault of this bridge's own, whose words the log has.
-func failCopyPlan(w http.ResponseWriter, r *http.Request, err error) {
+// failCopy answers a fault of this bridge's own, whose words the log has.
+func failCopy(w http.ResponseWriter, r *http.Request, err error) {
 	if r.Context().Err() == nil { // a reader who left is no fault
-		logger.Error("cloud copy: this bridge's own library or plan cannot be read", "cause", fsutil.ErrorWithoutPath(err))
+		logger.Error("cloud copy: this bridge's own library, plan or copy cannot be read", "cause", fsutil.ErrorWithoutPath(err))
 	}
-	writeError(w, http.StatusInternalServerError, "internal", "this bridge could not read its own library or its plan: its log says why")
+	writeError(w, http.StatusInternalServerError, "internal", "this bridge could not read its own library, or what it keeps of the plan and the copy: its log says why")
 }
 
 // copyChoice looks up what ids name. One of them that this bridge does not have,
@@ -179,10 +194,7 @@ func (s *Server) copyChoice(w http.ResponseWriter, r *http.Request, kind string,
 			a, found := cat.AlbumByID(id)
 			c.Names = append(c.Names, cloudcopy.SongName(a.AlbumArtist, a.Title, a.FolderPath))
 			c.Songs = append(c.Songs, a.TrackPaths...)
-			if a.Routed { // a folder here of the same path holds none of its songs
-				return found, nil
-			}
-			for _, p := range a.TrackPaths {
+			for _, p := range a.LocalPaths { // a folder here with the path of another device's song holds none of it
 				folder := libraryFolderOf(p)
 				if in[folder] == id {
 					whole[folder] = true
@@ -213,7 +225,7 @@ func (s *Server) copyChoice(w http.ResponseWriter, r *http.Request, kind string,
 	case cloudcopy.ChoiceMixes:
 		mixes, err := s.deps.Manifest.LoadSmartPlaylists(ctx)
 		if err != nil {
-			failCopyPlan(w, r, err)
+			failCopy(w, r, err)
 			return c, false
 		}
 		look = func(slug string) (bool, error) {
@@ -232,7 +244,7 @@ func (s *Server) copyChoice(w http.ResponseWriter, r *http.Request, kind string,
 	for _, id := range ids {
 		found, err := look(id)
 		if err != nil {
-			failCopyPlan(w, r, err)
+			failCopy(w, r, err)
 			return c, false
 		}
 		if !found {
@@ -246,7 +258,7 @@ func (s *Server) copyChoice(w http.ResponseWriter, r *http.Request, kind string,
 
 // foldersByAlbum is the one album that every song in a library folder belongs
 // to, "" where two share the folder: in of the songs that lie in it, and below
-// of those in the folders inside it too.
+// of those in the folders inside it too. Songs of other devices lie in none.
 func foldersByAlbum(albums []librarycat.Album) (in, below map[string]string) {
 	in, below = map[string]string{}, map[string]string{}
 	claim := func(of map[string]string, folder, album string) {
@@ -257,7 +269,7 @@ func foldersByAlbum(albums []librarycat.Album) (in, below map[string]string) {
 		}
 	}
 	for _, a := range albums {
-		for _, p := range a.TrackPaths {
+		for _, p := range a.LocalPaths {
 			folder := libraryFolderOf(p)
 			claim(in, folder, a.ID)
 			for claim(below, folder, a.ID); folder != ""; claim(below, folder, a.ID) {

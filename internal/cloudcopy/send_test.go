@@ -100,7 +100,7 @@ func TestEveryOutcome(t *testing.T) {
 			}
 		}
 	}
-	l.on("commit", altered(word), altered(word))
+	l.on("commit", altered(word), altered(word), altered(word))
 	results := h.becomes("copied received other other changed damaged refused failed unreadable unknown unknown copied", batch)
 	for i, want := range map[int]string{
 		1:  "its folder is not on the disk yet",

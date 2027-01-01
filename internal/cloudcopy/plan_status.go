@@ -97,7 +97,7 @@ var planWords = map[string]said{
 	PlanNone: {"There is no plan of a copy.", "Choose what to copy, and see what it would take."},
 	PlanMaking: {"This bridge is working out what a copy would take. It reads your music and asks your library in 1-bit Cloud, and sends no file.",
 		"Wait, or cancel it."},
-	PlanReady:     {"This is what a copy would take. Nothing is copied yet.", ""},
+	PlanReady:     {"This is what a copy of it takes. A plan itself copies nothing.", ""},
 	PlanCancelled: {"The plan was cancelled.", "Make another when you want one."},
 }
 
@@ -149,6 +149,7 @@ type PlanStatus struct {
 	Message string `json:"message"`
 	Next    string `json:"next,omitempty"`
 
+	ID       string        `json:"id,omitempty"`     // random, and no other plan's: what a page of its files goes by
 	MadeAt   *time.Time    `json:"madeAt,omitempty"` // when it was begun
 	Choice   *PlanChoice   `json:"choice,omitempty"`
 	Progress *PlanProgress `json:"progress,omitempty"` // while it is made
@@ -236,7 +237,7 @@ func (j *Job) PlanStatus(ctx context.Context, here Here) PlanStatus {
 			why = reasonOwnFiles
 		}
 		if why != "" {
-			return (&planHead{State: PlanStopped, Reason: why, Made: h.Made, Kind: h.Kind, Names: h.Names}).status()
+			return (&planHead{ID: h.ID, State: PlanStopped, Reason: why, Made: h.Made, Kind: h.Kind, Names: h.Names}).status()
 		}
 		return h.status()
 	}
@@ -264,7 +265,7 @@ func (h *planHead) status() PlanStatus {
 	w := h.words()
 	st := PlanStatus{State: h.State, Reason: h.Reason, Folder: h.Folder, Message: w.is, Next: w.next}
 	if h.Kind != "" {
-		st.MadeAt = &h.Made
+		st.ID, st.MadeAt = h.ID, &h.Made
 		st.Choice = &PlanChoice{Kind: h.Kind, Names: h.Names, Message: choiceWords[h.Kind]}
 	}
 	if h.State != PlanReady {
@@ -325,6 +326,21 @@ type PlanPage struct {
 	Next  string     `json:"next,omitempty"` // the after of the next part; none after the last
 }
 
+// placeBehind is the Next of a page whose last file is row of the plan called
+// plan: with that name in it, it is no place in any other plan.
+func placeBehind(plan string, row int64) string { return plan + "-" + strconv.FormatInt(row, 10) }
+
+// placed takes a Next apart, "" being the place before the first file. ok is false
+// for what no page has given out.
+func placed(after string) (plan string, row int64, ok bool) {
+	if after == "" {
+		return "", 0, true
+	}
+	plan, number, _ := strings.Cut(after, "-")
+	row, err := strconv.ParseInt(number, 10, 64)
+	return plan, row, err == nil && plan != "" && after == placeBehind(plan, row)
+}
+
 // PlanFiles is the next files of a group of the plan that is ready, by name,
 // after the Next of the part before, "" for the first.
 func (j *Job) PlanFiles(ctx context.Context, here Here, group, after string) (PlanPage, error) {
@@ -336,13 +352,8 @@ func (j *Job) PlanFiles(ctx context.Context, here Here, group, after string) (Pl
 	for _, g := range planGroups {
 		known = known || g.name == group
 	}
-	var plan, id int64
-	if after != "" {
-		if n, err := fmt.Sscanf(after, "%d-%d", &plan, &id); n != 2 || err != nil || after != fmt.Sprintf("%d-%d", plan, id) {
-			known = false
-		}
-	}
-	if !known {
+	plan, id, ok := placed(after)
+	if !known || !ok {
 		return page, ErrNoGroup
 	}
 	epoch, err := here.Store.BackupEpoch(ctx)
@@ -353,7 +364,7 @@ func (j *Job) PlanFiles(ctx context.Context, here Here, group, after string) (Pl
 	lib, _ := j.library()
 	h, db := j.plans.ready, j.plans.db
 	j.mu.Unlock()
-	if h == nil || db == nil || h.stale(lib, here.Resolver.Roots(), epoch) != "" || after != "" && plan != h.id {
+	if h == nil || db == nil || h.stale(lib, here.Resolver.Roots(), epoch) != "" || after != "" && plan != h.ID {
 		return page, ErrNoPlan
 	}
 	files, found, err := db.after(ctx, h.id, group, id, pageOf+1)
@@ -370,14 +381,19 @@ func (j *Job) PlanFiles(ctx context.Context, here Here, group, after string) (Pl
 	}
 	if len(files) > pageOf {
 		files = files[:pageOf]
-		page.Next = fmt.Sprintf("%d-%d", h.id, files[pageOf-1].id)
+		page.Next = placeBehind(h.ID, files[pageOf-1].id)
 	}
 	for _, f := range files {
-		row := PlanFile{Path: f.name, Bytes: f.size, Song: f.song}
-		if f.root >= 0 {
-			row.Source = h.Roots[f.root].Name
-		}
-		page.Files = append(page.Files, row)
+		page.Files = append(page.Files, f.row(h))
 	}
 	return page, nil
+}
+
+// row is f, a file of the plan h, as a page has it.
+func (f file) row(h *planHead) PlanFile {
+	row := PlanFile{Path: f.name, Bytes: f.size, Song: f.song}
+	if f.root >= 0 {
+		row.Source = h.Roots[f.root].Name
+	}
+	return row
 }

@@ -114,6 +114,11 @@ type Album struct {
 	// catalog rebuild, and holding 50k full rows in the snapshot is the
 	// memory the OOM discipline exists to avoid.
 	TrackPaths []string
+	// LocalPaths are those of TrackPaths that are files on this bridge's own
+	// disks, in the same order: TrackPaths itself where no upstream has a song
+	// of the album, nil where Routed. The path of any other names no file here,
+	// though a folder here may have the same one.
+	LocalPaths []string
 }
 
 // Artist is one artist row. Every "; " segment of a track's artist AND
@@ -332,9 +337,10 @@ type albumAcc struct {
 }
 
 type albumTrack struct {
-	path  string
-	disc  int
-	track int
+	path   string
+	disc   int
+	track  int
+	routed bool
 }
 
 type artistAcc struct {
@@ -423,7 +429,7 @@ func (b *Builder) Add(r Row) {
 	} else {
 		a.routedAll = false
 	}
-	a.tracks = append(a.tracks, albumTrack{path: r.Path, disc: res.Disc, track: res.Track})
+	a.tracks = append(a.tracks, albumTrack{path: r.Path, disc: res.Disc, track: res.Track, routed: r.RoutedUDN != ""})
 	a.duration += r.Duration
 	a.size += r.Size
 	if r.IndexedAt > 0 {
@@ -802,6 +808,15 @@ func (a *albumAcc) finish(trackAlbum map[string]string) Album {
 		paths[i] = t.path
 		trackAlbum[t.path] = publicID
 	}
+	local := paths
+	if len(a.udns) > 0 {
+		local = nil
+		for _, t := range a.tracks {
+			if !t.routed {
+				local = append(local, t.path)
+			}
+		}
+	}
 
 	udns := make([]string, 0, len(a.udns))
 	// routedAll starts true and is cleared by the first filesystem
@@ -851,6 +866,7 @@ func (a *albumAcc) finish(trackAlbum map[string]string) Album {
 		RoutedUDNs: udns,
 		SourceIDs:  sourceIDs,
 		TrackPaths: paths,
+		LocalPaths: local,
 	}
 }
 

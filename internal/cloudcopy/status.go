@@ -42,7 +42,7 @@ var stateWords = map[string]said{
 	StateWaiting: {"This bridge is waiting for you to approve its code.",
 		"Open the 1-bit app, signed in to your account, and approve the code there."},
 	StateFetching: {"You approved this bridge, and it is fetching its permission.", "Wait a moment."},
-	StateSignedIn: {"This bridge is signed in to 1-bit Cloud. It does not copy any music yet.", ""},
+	StateSignedIn: {"This bridge is signed in to 1-bit Cloud. It copies the music of a plan that you start, and nothing else.", ""},
 	StateEnding: {"The permission may still exist in your account: 1-bit Cloud has not confirmed yet that it is over.",
 		"This bridge tries again by itself. If you cannot wait, have it forget the sign-in, and remove this bridge in your account."},
 }

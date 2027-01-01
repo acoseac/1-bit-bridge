@@ -1,9 +1,9 @@
 package cloudcopy_test
 
 import (
-	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/cloudcopy"
-	"github.com/acoseac/1-bit-bridge/internal/dsn"
 )
 
 // What the data directory keeps of a plan, and what else may lie in its place.
@@ -78,6 +77,7 @@ func signOut(t *testing.T, h *cloudcopy.Home) {
 		left, err := filepath.Glob(filepath.Join(h.Dir, cloudcopy.PlanFileName+"*"))
 		return err == nil && len(left) == 0
 	})
+	closed(t, filepath.Join(h.Dir, cloudcopy.PlanFileName))
 }
 
 // noPlan requires that h, which is not signed in, says nothing of a plan and
@@ -162,12 +162,26 @@ func TestAPlanOfAnotherSignInIsNone(t *testing.T) {
 	}
 }
 
+// ofVersion stops h, and has its database, with whatever plan is in it, say that it is of
+// this version.
+func ofVersion(t *testing.T, h *cloudcopy.Home, version int) {
+	t.Helper()
+	h.Stop()
+	if err := rewrites(h, fmt.Sprintf(`PRAGMA user_version = %d`, version)); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestAnotherFileInThePlansPlace is neither read as a plan nor written over: the
 // feature says that it cannot use its own file, at the start and at a press, and
-// a sign-out takes it away. What a link there leads to stays as it is.
+// a sign-out takes it away. What a link there leads to stays as it is. Nothing but its
+// version keeps the database of another release from being read.
 func TestAnotherFileInThePlansPlace(t *testing.T) {
-	for what, plant := range map[string]func(t *testing.T, at string){
-		"a link": func(t *testing.T, at string) {
+	for what, place := range map[string]struct {
+		plant   func(t *testing.T, at string) // nil for a whole database with a plan
+		version int                           // and the one that it says it is of
+	}{
+		"a link": {plant: func(t *testing.T, at string) {
 			to := filepath.Join(filepath.Dir(at), "elsewhere")
 			if err := os.WriteFile(to, nil, 0o644); err != nil {
 				t.Fatal(err)
@@ -175,33 +189,31 @@ func TestAnotherFileInThePlansPlace(t *testing.T) {
 			if err := os.Symlink(to, at); err != nil {
 				t.Skipf("no links here: %v", err)
 			}
-		},
-		"a folder": func(t *testing.T, at string) {
+		}},
+		"a folder": {plant: func(t *testing.T, at string) {
 			if err := os.Mkdir(at, 0o755); err != nil {
 				t.Fatal(err)
 			}
-		},
-		"no database": func(t *testing.T, at string) {
+		}},
+		"no database": {plant: func(t *testing.T, at string) {
 			if err := os.WriteFile(at, []byte(strings.Repeat("no database ", 100)), 0o644); err != nil {
 				t.Fatal(err)
 			}
-		},
-		"a later release's": func(t *testing.T, at string) {
-			db, err := sql.Open("sqlite", dsn.File(at, "_pragma=journal_mode(WAL)"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer db.Close()
-			if _, err := db.Exec(`CREATE TABLE plans (id INTEGER, head TEXT); INSERT INTO plans VALUES (1, 'new'); PRAGMA user_version = 2`); err != nil {
-				t.Fatal(err)
-			}
-		},
+		}},
+		"a later release's":               {version: cloudcopy.PlanVersion + 1},
+		"version 1, which no release had": {version: 1},
 	} {
 		t.Run(what, func(t *testing.T) {
 			h := newCloud(t).home()
 			h.Songs("Music/1.flac")
-			h.Stop()
-			plant(t, filepath.Join(h.Dir, cloudcopy.PlanFileName))
+			if place.plant != nil {
+				h.Stop()
+				place.plant(t, filepath.Join(h.Dir, cloudcopy.PlanFileName))
+			} else {
+				h.Plan("Music")
+				h.Ready()
+				ofVersion(t, h, place.version)
+			}
 			own := func() []string { // the plan's place, and what a link there leads to
 				return slices.DeleteFunc(under(t, h.Dir), func(f string) bool {
 					return !strings.HasPrefix(f, "/"+cloudcopy.PlanFileName) && !strings.HasPrefix(f, "/elsewhere")
@@ -211,10 +223,17 @@ func TestAnotherFileInThePlansPlace(t *testing.T) {
 			h.Start()
 			h.Rests()
 			h.Stopped("own-files", "")
+			closed(t, filepath.Join(h.Dir, cloudcopy.PlanFileName))
 			h.Plan("Music")
 			h.Stopped("own-files", "")
 			if is := own(); !slices.Equal(is, was) || len(is) == 0 {
 				t.Errorf("what lies in the plan's place became %q, was %q", is, was)
+			}
+			if place.plant == nil {
+				ofVersion(t, h, cloudcopy.PlanVersion)
+				h.Start()
+				h.Rests()
+				h.Holds(cloudcopy.Files{cloudcopy.GroupToSend: {"Music/1.flac"}})
 			}
 			signOut(t, h)
 			noPlan(t, h)
@@ -252,4 +271,34 @@ func TestThePlansDatabaseIsItsOwners(t *testing.T) {
 			t.Errorf("%s has the mode %o, want 600", name, mode)
 		}
 	}
+	h.Stop() // which closes it, and SQLite puts what it keeps beside it away
+	if left := places(t, h); len(left) != 1 {
+		t.Errorf("after a stop %q are left", left)
+	}
+}
+
+// TestAPlanThatCannotBeWritten stops for that, whichever part of it the database does not take,
+// and the next one is made once it does.
+func TestAPlanThatCannotBeWritten(t *testing.T) {
+	h := newCloud(t).home()
+	h.Songs("Music/1.flac")
+	h.Plan("Music")
+	h.Ready()
+	for _, refuse := range []string{
+		`CREATE TRIGGER no BEFORE INSERT ON plans BEGIN SELECT RAISE(ABORT, 'no'); END`,
+		`CREATE TRIGGER no BEFORE INSERT ON files BEGIN SELECT RAISE(ABORT, 'no'); END`,
+		`CREATE TRIGGER no BEFORE UPDATE ON files BEGIN SELECT RAISE(ABORT, 'no'); END`,
+		`CREATE TRIGGER no BEFORE UPDATE ON plans BEGIN SELECT RAISE(ABORT, 'no'); END`,
+	} {
+		if err := rewrites(h, refuse); err != nil {
+			t.Fatal(err)
+		}
+		h.Plan("Music")
+		h.Stopped("own-files", "")
+		if err := rewrites(h, `DROP TRIGGER no`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.Plan("Music")
+	h.Ready()
 }
