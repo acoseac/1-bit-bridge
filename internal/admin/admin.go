@@ -544,8 +544,9 @@ type Deps struct {
 
 	// CloudCopy is this bridge's sign-in to 1-bit Cloud, the plan of a copy there
 	// and the copy (backlog B2023, handlers_cloudcopy.go, handlers_cloudcopy_plan.go
-	// and handlers_cloudcopy_copy.go). Nil, where cloudCopy.enabled is off and on a
-	// demo bridge, its routes answer 404 cloud_copy_disabled.
+	// and handlers_cloudcopy_copy.go). Nil, where cloudCopy.enabled is off, on a demo
+	// bridge and on one whose control plane decides that switch, its routes answer 404
+	// cloud_copy_disabled.
 	CloudCopy *cloudcopy.Job
 
 	// AnalysisSweep returns the serve-side auto-analysis sweeper's
@@ -670,6 +671,19 @@ type Deps struct {
 	// a context's error is a stop. Nil when no updater is wired (tests): the
 	// off is saved with no lock.
 	UpdateChecksOffSave func(ctx context.Context) (release func(), err error)
+
+	// CloudCopyOnSave is asked by the settings PATCH for a save that turns
+	// cloudCopy.enabled on as the live config stands (backlog B2023), right
+	// after UpdateChecksOffSave and as that one is: before the console's lock
+	// and the holder's, never under either. The release a crash rollback puts
+	// back does not start with that key, so an on is refused while this
+	// version is on trial after its install. It decides under the install
+	// marker's lock, which release lets go once the save is published; held
+	// says that UpdateChecksOffSave holds that lock for this very save, and
+	// then it is not asked for again. Its refusals match ErrCloudCopyOnTrial,
+	// ErrCloudCopyOnUnchecked or ErrCloudCopyOnLocked; a context's error is a
+	// stop. Nil when no updater is wired (tests): the on is saved unasked.
+	CloudCopyOnSave func(ctx context.Context, held bool) (release func(), err error)
 
 	// TriggerDuplicatesPass nudges the duplicates stamping sweeper
 	// (cmd/bridge runDuplicatesSweeper) to re-evaluate suppression under
@@ -1509,6 +1523,19 @@ var (
 	// read (its round 4), so nothing was saved, failing closed. A 409,
 	// `update-checks-off-unchecked`, in words of each case's own.
 	ErrUpdateChecksOffUnchecked = errors.New("whether an off saved now would keep a crash rollback from putting the backup back could not be told")
+	// ErrCloudCopyOnTrial: this version is on trial after its install, and the
+	// release it would be put back to does not start with cloudCopy in
+	// bridge.yaml, so the switch was not turned on and nothing was saved
+	// (backlog B2023). A 409, `cloud-copy-on-trial`.
+	ErrCloudCopyOnTrial = errors.New("this version is on trial after its install")
+	// ErrCloudCopyOnUnchecked: the install marker could not be read, so
+	// whether this version is on trial is not known, and the same holds. A
+	// 409, `cloud-copy-unchecked`.
+	ErrCloudCopyOnUnchecked = errors.New("whether this version is on trial after its install could not be told")
+	// ErrCloudCopyOnLocked: the install marker's lock could not be held for
+	// the on, so nothing was saved. A 409, `marker-locked`, as for the same
+	// lock elsewhere.
+	ErrCloudCopyOnLocked = errors.New("the install marker's lock cannot be held for the on")
 	// ErrUpdateBinaryInUse: another program held a file of the install or the
 	// rollback past its wait, and the bridge's binary is where it was, so
 	// nothing was done (backlog B898). A 409, `binary-in-use`: trying again

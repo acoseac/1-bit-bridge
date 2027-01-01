@@ -485,6 +485,12 @@ type settingsResponse struct {
 	// (cfg.LibraryWatch.Enabled, default false). Restart-required: the
 	// watcher goroutine is spawned once at `bridge serve` startup.
 	LibraryWatchEnabled bool `json:"libraryWatchEnabled"`
+	// CloudCopyEnabled is cloudCopy.enabled (backlog B2023).
+	// Restart-required: serve starts the sign-in to 1-bit Cloud, or none, once.
+	CloudCopyEnabled bool `json:"cloudCopyEnabled"`
+	// CloudCopy is what the Settings page says beside that switch, for its
+	// template alone.
+	CloudCopy cloudCopyRow `json:"-"`
 	// EnrichEnabled and EnrichDeezerEnabled are enrich.enabled and
 	// enrich.deezerEnabled, RESOLVED (absent is on), as the live config
 	// holds them, an environment value at the last start included (backlog
@@ -2554,6 +2560,7 @@ func settingsResponseFromConfig(cfg *config.Config, isSupervised bool) settingsR
 		AutoOptimizeMaxPerSweep:  cfg.Upscale.AutoOptimize.EffectiveMaxPerSweep(),
 		AutoOptimizeMinFreeBytes: cfg.Upscale.AutoOptimize.EffectiveMinFreeBytes(),
 		LibraryWatchEnabled:      cfg.LibraryWatch.Enabled,
+		CloudCopyEnabled:         cfg.CloudCopy.Enabled,
 		EnrichEnabled:            cfg.Enrich.EffectiveEnabled(),
 		EnrichDeezerEnabled:      cfg.Enrich.EffectiveDeezerEnabled(),
 		EnrichMusicBrainzBaseURL: cfg.Enrich.MusicBrainzBaseURL,
@@ -2731,6 +2738,11 @@ type settingsPatch struct {
 	// Restart-required: the watcher goroutine is spawned once at
 	// `bridge serve` startup (same startup-wired shape as UpscaleEnabled).
 	LibraryWatchEnabled *bool `json:"libraryWatchEnabled,omitempty"`
+	// CloudCopyEnabled sets cloudCopy.enabled (backlog B2023).
+	// Restart-required, both ways. Off writes no key, so that the file stays
+	// one a release from before the key loads; an on is asked of
+	// Deps.CloudCopyOnSave first.
+	CloudCopyEnabled *bool `json:"cloudCopyEnabled,omitempty"`
 	// EnrichEnabled and EnrichDeezerEnabled set enrich.enabled and
 	// enrich.deezerEnabled (backlog B617). Live: the enricher, the
 	// fingerprint gate, the artwork misses and the manifest read them per
@@ -2929,6 +2941,16 @@ func (s *Server) apiSettingsPatch(w http.ResponseWriter, r *http.Request) {
 		defer release()
 		offGuarded = true
 	}
+	// An on of cloudCopy.enabled is decided under the same lock, in the same
+	// place, and under one hold of it with an off of the update checks: the
+	// lock is one of the kernel's on an open file, and a second ask for it in
+	// this save would wait for the first.
+	letCloudCopyGo, cloudCopyAsked, err := s.askCloudCopyOn(r.Context(), p.CloudCopyEnabled, offGuarded)
+	if err != nil {
+		writeCloudCopyOnRefusal(w, err)
+		return
+	}
+	defer letCloudCopyGo()
 
 	s.lockSettingsWrite()
 	defer s.mu.Unlock()
@@ -3340,6 +3362,24 @@ func (s *Server) apiSettingsPatch(w http.ResponseWriter, r *http.Request) {
 				report.restart("libraryWatchEnabled")
 			} else {
 				report.unchanged("libraryWatchEnabled")
+			}
+		}
+		// cloudCopy.enabled (backlog B2023): serve starts the sign-in to 1-bit
+		// Cloud once, with its plan and its copy, so a flip waits for a restart
+		// both ways.
+		if p.CloudCopyEnabled != nil {
+			switch on := *p.CloudCopyEnabled; {
+			case on == next.CloudCopy.Enabled:
+				report.unchanged("cloudCopyEnabled")
+			case on && !cloudCopyAsked && s.deps.CloudCopyOnSave != nil:
+				// The switch was on at the look before the turn, so nothing was
+				// asked, and another save has turned it off since.
+				return &cfgAbort{status: http.StatusConflict, code: "cloud-copy-changed",
+					msg: `"Copy music to 1-bit Cloud" was turned off by another save while this one was made. ` +
+						"Nothing was saved: save it again"}
+			default:
+				next.CloudCopy.Enabled = on
+				report.restart("cloudCopyEnabled")
 			}
 		}
 		// enrich.enabled and enrich.deezerEnabled (backlog B617), compared

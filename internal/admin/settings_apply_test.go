@@ -361,6 +361,7 @@ func currentValuesForEveryPatchField(t *testing.T, cfg *config.Config) map[strin
 		"autoOptimizeEnabled":      cfg.Upscale.AutoOptimize.Enabled,
 		"dsdRenderEnabled":         cfg.Upscale.DSDRender.Enabled,
 		"libraryWatchEnabled":      cfg.LibraryWatch.Enabled,
+		"cloudCopyEnabled":         cfg.CloudCopy.Enabled,
 		"enrichEnabled":            cfg.Enrich.EffectiveEnabled(),
 		"enrichDeezerEnabled":      cfg.Enrich.EffectiveDeezerEnabled(),
 		"enrichMusicBrainzBaseURL": cfg.Enrich.MusicBrainzBaseURL,
@@ -537,7 +538,8 @@ func differentValueFor(t *testing.T, field string) (any, bool) {
 	// and updateCheckEnabled.
 	case "libraryWatchEnabled", "atlasEnabled", "atlasLyricsEnabled", "analysisEnabled",
 		"fingerprintEnabled", "upscaleEnabled", "autoOptimizeEnabled",
-		"dsdRenderEnabled", "updateAutoInstall", "dlnaEnabled", "tailscaleUploadDiagnosticLogs":
+		"dsdRenderEnabled", "updateAutoInstall", "dlnaEnabled", "tailscaleUploadDiagnosticLogs",
+		"cloudCopyEnabled":
 		return true, true
 	case "smartPlaylistsEnabled", "optimizeEnabled", "enrichEnabled", "enrichDeezerEnabled", "updateCheckEnabled":
 		return false, true

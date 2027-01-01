@@ -124,7 +124,8 @@ func labelOf(in *html.Node) string {
 // The steps begin once the page has hidden what the bridge says is managed: the
 // .field around an input, by its number, the one ancestor an input has here.
 // Each save's PATCH goes to the bridge, and what the page hears of it waits for
-// the step that settles that save.
+// the step that settles that save. The page's lines that a save changes are
+// read with the inputs, by their ids.
 const settingsFormRun = `
 const input = JSON.parse(await (await import("node:fs/promises")).readFile(process.argv[2], "utf8"));
 const fields = input.controls.map(() => ({ hidden: false }));
@@ -140,7 +141,9 @@ class Control {
 }
 const controls = input.controls.map((c) => new Control(c));
 const control = (name) => controls.find((c) => c.name === name) ?? null;
-const boxes = () => Object.fromEntries(controls.map((c) => [c.name, { value: c.value, placeholder: c.placeholder, hidden: c.hidden || c.closest("[hidden]") !== null }]));
+const lines = Object.fromEntries(input.lines.map((l) => [l.id, { value: l.id, hidden: l.hidden, gone: false, remove() { this.gone = true; } }]));
+const boxes = () => Object.fromEntries(controls.map((c) => [c.name, { value: c.value, placeholder: c.placeholder, hidden: c.hidden || c.closest("[hidden]") !== null }])
+  .concat(Object.entries(lines).map(([id, l]) => [id, { value: l.value, hidden: l.hidden || l.gone }])));
 let submit = null, said = "", autocertPollTimer = null, opened;
 const open = new Promise((r) => { opened = r; });
 function collapseEmptySettingsSections() { opened(); }
@@ -150,7 +153,7 @@ const form = {
   querySelectorAll: (sel) => controls.filter((c) => sel === 'input[type="' + c.type + '"]'),
 };
 globalThis.document = {
-  getElementById: (id) => (id === "settings-form" ? form : null),
+  getElementById: (id) => (id === "settings-form" ? form : lines[id]?.gone === false ? lines[id] : null),
   querySelectorAll: (sel) => (sel === "[name]" ? controls : []),
 };
 globalThis.CSS = { escape: (s) => s };
@@ -189,6 +192,7 @@ const steps = {
   answer: (n, status, body) => end(n, { status, body }),
   lose: (n) => end(n, { lost: true }),
   elsewhere: (keep) => patch('{"backupKeep":' + keep + "}"),
+  tick: (name) => { control(name).checked = !control(name).checked; },
 };
 initSettings();
 await open;
@@ -213,6 +217,7 @@ process.stdout.write("\n" + JSON.stringify(saves.map(({ sent, how, boxes }) => (
 //	lose N       the Nth save hears nothing
 //	save         Save is clicked, and hears the bridge's answer
 //	elsewhere K  another page saves the count K
+//	tick box     the box of that name is ticked, or is no longer
 func settingsForm(t *testing.T, srv *Server, steps string) string {
 	t.Helper()
 	_, did := settingsFormSaves(t, srv, steps)
@@ -227,7 +232,8 @@ type settingsFormSave struct {
 	Boxes map[string]settingsFormBox
 }
 
-// settingsFormBox is an input of the form as the page shows it.
+// settingsFormBox is an input of the form as the page shows it, or one of the
+// page's lines that a save changes.
 type settingsFormBox struct {
 	Value, Placeholder string
 	Hidden             bool
@@ -241,9 +247,20 @@ func settingsFormSaves(t *testing.T, srv *Server, steps string) ([]settingsFormS
 	if err != nil {
 		t.Skip("node not installed; this test executes the shipped console source")
 	}
+	page := pageOn(t, srv, "/settings", false)
+	doc, err := html.Parse(strings.NewReader(page))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := []map[string]any{}
+	for _, id := range []string{"cloud-copy-rollback", "cloud-copy-filed"} {
+		if line := htmlByID(doc, id); line != nil {
+			lines = append(lines, map[string]any{"id": id, "hidden": htmlHasAttr(line, "hidden")})
+		}
+	}
 	var controls []map[string]any
 	fields := map[*html.Node]int{}
-	for _, in := range settingsInputs(t, pageOn(t, srv, "/settings", false)) {
+	for _, in := range settingsInputs(t, page) {
 		c := map[string]any{"name": railAttr(in, "name"), "type": railAttr(in, "type"), "label": labelOf(in), "defaultValue": railAttr(in, "value"),
 			"placeholder": railAttr(in, "placeholder"), "disabled": htmlHasAttr(in, "disabled"), "checked": htmlHasAttr(in, "checked")}
 		if c["type"] == "checkbox" {
@@ -266,16 +283,16 @@ func settingsFormSaves(t *testing.T, srv *Server, steps string) ([]settingsFormS
 	}
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
-	lines := strings.Split(string(runScriptUnderNode(t, node, withReachedFunctions(t, script, src, "initSettings", "errorFromResponse"),
-		map[string]any{"controls": controls, "steps": steps, "bridge": ts.URL})), "\n")
+	printed := strings.Split(string(runScriptUnderNode(t, node, withReachedFunctions(t, script, src, "initSettings", "errorFromResponse"),
+		map[string]any{"controls": controls, "lines": lines, "steps": steps, "bridge": ts.URL})), "\n")
 	var saves []settingsFormSave
-	if len(lines) < 2 {
-		t.Fatalf("the form's run printed %q, want its saves and what they did", lines)
+	if len(printed) < 2 {
+		t.Fatalf("the form's run printed %q, want its saves and what they did", printed)
 	}
-	if err := json.Unmarshal([]byte(lines[len(lines)-2]), &saves); err != nil {
+	if err := json.Unmarshal([]byte(printed[len(printed)-2]), &saves); err != nil {
 		t.Fatalf("the form's saves do not read: %v", err)
 	}
-	return saves, lines[len(lines)-1]
+	return saves, printed[len(printed)-1]
 }
 
 // fieldOf is the .field around an input, which is what the page hides when the

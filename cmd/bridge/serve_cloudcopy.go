@@ -11,7 +11,10 @@ import (
 // startCloudCopy starts this bridge's sign-in to 1-bit Cloud, with the plan and
 // the copy that go by it (backlog B2023), by the boot snapshot cfg, and answers it
 // with what stops it. There is none, a nil job whose routes answer 404, where
-// cloudCopy.enabled is off and on a demo bridge, whose visitors are strangers.
+// cloudCopy.enabled is off, on a demo bridge, whose visitors are strangers, and on
+// one whose control plane decides the switch (Config.CloudCopyManaged), whatever
+// the file and the environment say: a library in 1-bit Cloud would be copied into
+// itself. What an earlier run left on the disk stays there as it is.
 // Where serve does not hold its data directory's lock, another process may be
 // using the same files: the job then reads none of them, and says why it is off.
 // Where it does, the job shares the lock (dataDirHold) until nothing of it runs any
@@ -25,6 +28,9 @@ func startCloudCopy(ctx context.Context, cfg *config.Config, lockHeld bool, lock
 	}
 	switch {
 	case !cfg.CloudCopy.Enabled || cfg.Demo.Enabled:
+		return nil, nothingToStop
+	case cfg.CloudCopyManaged():
+		logger.Warn("cloud copy: off, though cloudCopy.enabled is on: this bridge's control plane decides that setting, so no sign-in, plan or copy of an earlier run goes on, and its files stay as they are")
 		return nil, nothingToStop
 	case !lockHeld:
 		return cloudcopy.WithoutLock(), nothingToStop

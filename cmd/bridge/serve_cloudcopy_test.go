@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -204,18 +205,49 @@ func ownLog(t *testing.T) string {
 	return path
 }
 
+// What the console asks about 1-bit Cloud, below /api/cloud-copy/, and each of its
+// presses with a body that its route takes.
+var (
+	cloudReads   = []string{"status", "plan", "plan/files?plan=any&group=to-send", "copy", "copy/files?plan=any&outcome=copied"}
+	cloudPresses = map[string]string{"sign-in": "{}", "sign-out": "{}", "plan": `{"sources": ["Music"]}`, "plan/cancel": "{}",
+		"copy": `{"plan": "any"}`, "copy/pause": "{}", "copy/resume": "{}", "copy/cancel": "{}"}
+)
+
+// refuses fails the test unless every route about 1-bit Cloud answers code with the
+// error is, in words that hold says.
+func (b *cloudBridge) refuses(t *testing.T, code int, is, says string) {
+	t.Helper()
+	for _, read := range cloudReads {
+		if got, body := b.get(t, "/api/cloud-copy/"+read); got != code || !strings.Contains(body, is) || !strings.Contains(body, says) {
+			t.Errorf("GET %s is %d %s, want %d for %s with %q", read, got, body, code, is, says)
+		}
+	}
+	for press, with := range cloudPresses {
+		got, body, err := postAdminJSON(t.Context(), "http://"+b.console+"/api/cloud-copy/"+press, with)
+		if err != nil || got != code || !strings.Contains(body, is) || !strings.Contains(body, says) {
+			t.Errorf("POST %s is %d %s (%v), want %d for %s with %q", press, got, body, err, code, is, says)
+		}
+	}
+}
+
 // TestServeOffersTheCloudSignInOnlyWhereItsSwitchIsOn: with cloudCopy.enabled
-// off, as it is by default, and on a demo bridge whatever the switch says, the
-// console answers 404 and an earlier sign-in's file is left alone. With it on
-// and nobody signed in, the console says so, and serve writes nothing before a
-// press. Stopped, serve leaves its data directory's lock free each time.
+// off, as it is by default or as the environment has it over a file that says on,
+// and on a demo bridge whatever the switch says, the console answers 404 and an
+// earlier sign-in's file is left alone. With it on and nobody signed in, the
+// console says so, and serve writes nothing before a press. Stopped, serve leaves
+// its data directory's lock free each time.
 func TestServeOffersTheCloudSignInOnlyWhereItsSwitchIsOn(t *testing.T) {
-	for _, tc := range []struct{ name, settings, file string }{
-		{"off, as it is by default", "", signInActive},
-		{"on a demo bridge", cloudCopyOn + "demo:\n  enabled: true\n", signInActive},
-		{"on", cloudCopyOn, ""},
+	for _, tc := range []struct{ name, settings, variable, file string }{
+		{"off, as it is by default", "", "", signInActive},
+		{"off in the environment, on in the file", cloudCopyOn, "false", signInActive},
+		{"on a demo bridge", cloudCopyOn + "demo:\n  enabled: true\n", "", signInActive},
+		{"on", cloudCopyOn, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			noCloudVariable(t)
+			if tc.variable != "" {
+				t.Setenv(cloudVar, tc.variable)
+			}
 			b := newCloudBridge(t, tc.settings, tc.file)
 			b.serve(t)
 			if tc.file == "" {
@@ -226,11 +258,7 @@ func TestServeOffersTheCloudSignInOnlyWhereItsSwitchIsOn(t *testing.T) {
 					}
 				}
 			} else {
-				for _, path := range []string{"/api/cloud-copy/status", "/api/cloud-copy/plan", "/api/cloud-copy/copy"} {
-					if code, body := b.get(t, path); code != http.StatusNotFound || !strings.Contains(body, "cloud_copy_disabled") {
-						t.Errorf("%s is %d %s, want 404 for cloud_copy_disabled", path, code, body)
-					}
-				}
+				b.refuses(t, http.StatusNotFound, "cloud_copy_disabled", "cloudCopy.enabled is off")
 			}
 			b.answers(t)
 			stopServed(t, b.servedBridge)
@@ -255,11 +283,9 @@ const interruptedCopy = `
 		"left":{"to-send":{"count":1,"bytes":1}},"outcomes":{}}', 'null', '');
 	PRAGMA user_version = 2;`
 
-// TestServeGoesOnWithACopyThatItsStopInterrupted by itself, once it serves: it hands the
-// copy what one reads of this bridge, without which the copy would stand as under way for
-// good and nothing would come of it.
-func TestServeGoesOnWithACopyThatItsStopInterrupted(t *testing.T) {
-	b := newCloudBridge(t, cloudCopyOn, signInActive)
+// interrupt puts the database of interruptedCopy on the install's disk and answers its path.
+func (b *cloudBridge) interrupt(t *testing.T) string {
+	t.Helper()
 	at := filepath.Join(b.data, cloudcopy.PlanFileName)
 	db, err := sql.Open("sqlite", dsn.File(at, ""))
 	if err != nil {
@@ -271,6 +297,57 @@ func TestServeGoesOnWithACopyThatItsStopInterrupted(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
+	return at
+}
+
+// TestAHostedBridgeStartsNoCopyToOneBitCloud: a bridge whose control plane decides the
+// switch, by its name or with the bridge's restarts, would copy a library in 1-bit Cloud
+// into itself. So where the file or the environment turns the switch on there, a start and
+// the one after it begin nothing of the sign-in and the copy that are on the disk, say so
+// in one line of the log, and leave both files as they are. Every route answers as it does
+// with the switch off.
+func TestAHostedBridgeStartsNoCopyToOneBitCloud(t *testing.T) {
+	for _, owns := range []string{"managedControls: [restart]", "managedSettings: [cloudCopyEnabled]"} {
+		for _, where := range []string{"the file", "the environment"} {
+			t.Run(owns+", on in "+where, func(t *testing.T) {
+				noCloudVariable(t)
+				settings := "deployment:\n  " + owns + "\n"
+				if where == "the file" {
+					settings += cloudCopyOn
+				} else {
+					t.Setenv(cloudVar, "true")
+				}
+				log := loggingtest.Record(t)
+				b := newCloudBridge(t, settings, signInActive)
+				at := b.interrupt(t)
+				before := readFileT(t, at)
+				for start := 1; start <= 2; start++ {
+					b.serve(t)
+					b.refuses(t, http.StatusNotFound, "cloud_copy_disabled", "control plane decides")
+					b.answers(t)
+					stopServed(t, b.servedBridge)
+					if lines := log.Lines("cloud copy: off, though cloudCopy.enabled is on: this bridge's control plane decides " +
+						"that setting, so no sign-in, plan or copy of an earlier run goes on, and its files stay as they are"); len(lines) != start {
+						t.Errorf("after start %d the log says %q, want one line for each", start, lines)
+					}
+					b.keeps(t, signInActive)
+					beside, err := filepath.Glob(at + "*")
+					if err != nil || !slices.Equal(beside, []string{at}) || !bytes.Equal(readFileT(t, at), before) {
+						t.Errorf("after start %d the copy's database is not as it was: %q (%v)", start, beside, err)
+					}
+					b.lockIsFree(t)
+				}
+			})
+		}
+	}
+}
+
+// TestServeGoesOnWithACopyThatItsStopInterrupted by itself, once it serves: it hands the
+// copy what one reads of this bridge, without which the copy would stand as under way for
+// good and nothing would come of it.
+func TestServeGoesOnWithACopyThatItsStopInterrupted(t *testing.T) {
+	b := newCloudBridge(t, cloudCopyOn, signInActive)
+	b.interrupt(t)
 	b.serve(t)
 	b.until(t, "/api/cloud-copy/copy", `"state":"stopped","reason":"other-folders"`)
 	b.answers(t)
@@ -305,8 +382,7 @@ func TestServeWithoutItsLockKeepsTheCloudSignInOff(t *testing.T) {
 	if st.Reason != "no-lock" || !strings.Contains(st.Message, "lock") || st.Next == "" || st.LibraryURL != "" {
 		t.Errorf("without the lock the sign-in says %+v", st)
 	}
-	for press, with := range map[string]string{"sign-in": "{}", "sign-out": "{}", "plan": `{"sources": ["Music"]}`, "plan/cancel": "{}",
-		"copy": `{"plan": "any"}`, "copy/pause": "{}", "copy/resume": "{}", "copy/cancel": "{}"} {
+	for press, with := range cloudPresses {
 		code, body, err := postAdminJSON(t.Context(), "http://"+b.console+"/api/cloud-copy/"+press, with)
 		if err != nil || code != http.StatusServiceUnavailable || !strings.Contains(body, "cloud_copy_unavailable") {
 			t.Errorf("%s without the lock: %d %s (%v), want 503 for cloud_copy_unavailable", press, code, body, err)

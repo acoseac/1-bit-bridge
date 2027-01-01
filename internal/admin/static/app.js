@@ -5421,6 +5421,9 @@ function buildSettingsPayload(form, fd, enrichBases, keepUnconfirmed) {
     // fsnotify library watcher opt-in. Restart-required — the
     // watcher goroutine starts at `bridge serve` startup.
     libraryWatchEnabled: fd.get("libraryWatchEnabled") === "on",
+    // cloudCopy.enabled (backlog B2023). Restart-required: serve starts the
+    // sign-in to 1-bit Cloud, or none, once.
+    cloudCopyEnabled: fd.get("cloudCopyEnabled") === "on",
     uploadEnabled: fd.get("uploadEnabled") === "on",
     allowDelete: fd.get("allowDelete") === "on",
     // Backup cadence + retention. These became editable with the
@@ -5734,6 +5737,14 @@ function initSettings() {
       // frame (renderUpdateTile writes every row from what it is handed).
       if (r?.fields?.updateCheckEnabled?.status === "live") {
         void API.get("/api/updates").then(renderUpdateTile).catch(() => {});
+      }
+      // The copy to 1-bit Cloud was switched (backlog B2023), so bridge.yaml
+      // holds its key now, or no longer does: the line about going back to an
+      // older version follows the file.
+      const rollback = document.getElementById("cloud-copy-rollback");
+      if (rollback && r?.fields?.cloudCopyEnabled?.status === "restart") {
+        rollback.hidden = !body.cloudCopyEnabled;
+        document.getElementById("cloud-copy-filed")?.remove();
       }
       // The Tailscale mode changed (backlog B1839): the tile below says what
       // that did now, rather than at the next tailscale frame, which does not
