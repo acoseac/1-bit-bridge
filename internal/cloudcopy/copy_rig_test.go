@@ -362,6 +362,14 @@ func (h *Home) Presses() uint64 {
 	return h.Job.plans.press
 }
 
+// TakenUp is whether the goroutine that copies is at what was pressed for last, or has done
+// that, and not at what was pressed for before; for any goroutine.
+func (h *Home) TakenUp() bool {
+	h.Job.mu.Lock()
+	defer h.Job.mu.Unlock()
+	return h.Job.plans.order == nil
+}
+
 // Answered says from now on whether whoever presses on the copy next has been answered
 // by what the disk has.
 func (h *Home) Answered() (is func() bool) {

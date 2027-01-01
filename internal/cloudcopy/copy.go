@@ -227,9 +227,17 @@ type copying struct {
 func (c *copying) now() time.Time { return c.j.clock.now() }
 
 // run writes down what the press made of the copy and, where it is to go on, copies
-// until it has ended or the next press comes.
+// until it has ended or the next press comes. The last word about the copy before comes
+// first, and no press ends that: so it is asked after it whether one has come meanwhile.
+// That one has this one's place then. Nothing more is written, asked or waited for here,
+// and its own run says that word where it is still to be said.
 func (c *copying) run(ctx context.Context) {
 	c.leave(ctx)
+	newest := false
+	c.settle(c.press, func() { newest = true })
+	if !newest {
+		return
+	}
 	if c.take(ctx) {
 		c.end(ctx, c.work(ctx))
 	}
