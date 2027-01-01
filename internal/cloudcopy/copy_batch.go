@@ -122,10 +122,22 @@ func (c *copying) homes(ctx context.Context, files []file) error {
 		}
 		seen[f.root] = true
 		if err := c.look(ctx, f.root); err != nil {
-			return err
+			return c.blames(ctx, err)
 		}
 	}
 	return nil
+}
+
+// blames is what ends the copy once a disk of the music has failed it, for why. A plan that
+// does not hold any more comes first: the library folder may have been taken out of the
+// bridge before its disk went, and then no resume helps. Where this bridge cannot say
+// whether the plan holds, it is why.
+func (c *copying) blames(ctx context.Context, why error) error {
+	var other *stopped
+	if errors.As(c.holds(ctx), &other) {
+		return other
+	}
+	return why
 }
 
 // hears has the library say of each of files whether it has it, and keeps that and the
@@ -272,7 +284,7 @@ func anew(rec *SessionRecord) *SessionRecord {
 // done writes down what became of files and, with over, that their batch is, in one
 // step. Before a file is called changed or unreadable, its library folder is looked at
 // once more: where that is away, empty or another one, nothing at home is judged, and
-// that is what done answers after the rest is written.
+// done answers what ends the copy then (blames), once the rest is written.
 func (c *copying) done(ctx context.Context, files []file, over bool) error {
 	away := c.homes(ctx, slices.DeleteFunc(slices.Clone(files), func(f file) bool { return !lost(f.outcome) }))
 	if away != nil {
@@ -421,17 +433,17 @@ func (r *reading) next(ctx context.Context) error {
 }
 
 // disk is touch for a file in library folder i. Where it finds something wrong and the
-// folder itself is away, empty or another one, that ends the reading: its files are not
-// judged then, and a session goes on where it is once the folder is back.
+// folder itself is away, empty or another one, that ends the reading (blames): its files are
+// not judged then, and a session goes on where it is once the folder is back.
 func disk[T any](r *reading, i int, look func() (T, error)) (T, error) {
 	v, err := touch(r.ctx, &r.task, i, look)
 	switch {
 	case err == nil, err == io.EOF, r.ctx.Err() != nil:
 	case errors.Is(err, errNoAnswer):
-		r.halt(r.stopAt(r.ctx, i, r.head.Roots[i].Path, err))
+		r.halt(r.blames(r.ctx, r.stopAt(r.ctx, i, r.head.Roots[i].Path, err)))
 	default:
 		if away := r.look(r.ctx, i); away != nil {
-			r.halt(away)
+			r.halt(r.blames(r.ctx, away))
 		}
 	}
 	return v, err

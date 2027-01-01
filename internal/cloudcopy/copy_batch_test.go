@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	bridgefs "github.com/acoseac/1-bit-bridge/internal/fs"
 )
 
 // TestWhatOneBatchTakes: the next files in their order, as many as go into it. A folder
@@ -65,9 +68,14 @@ func (f *shutting) Close() error { f.times.Add(1); return nil }
 // not come back, the close is waited for as long as any call, and ends the reading. The file is
 // closed all the same, once, also when that call is back.
 func TestAFileIsClosedBesideACallThatHangs(t *testing.T) {
-	const root = "/the library folder"
-	p := &planner{busy: map[string]chan struct{}{root: make(chan struct{}, 1)}, seams: seams{touch: func(string) {}, look: 20 * time.Millisecond}}
-	c := &copying{task: p.task(Here{}, planHead{Roots: []planRoot{{"Music", root}}})}
+	root, store := filepath.Clean("/the library folder"), OpenIndex(t, t.TempDir())
+	epoch, err := store.BackupEpoch(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &planner{j: &Job{}, busy: map[string]chan struct{}{root: make(chan struct{}, 1)}, seams: seams{touch: func(string) {}, look: 20 * time.Millisecond}}
+	c := &copying{task: p.task(Here{Store: store, Resolver: bridgefs.New([]string{root})}, // whose plan holds
+		planHead{Roots: []planRoot{{"Music", root}}, Epoch: epoch})}
 	c.busy[root] <- struct{}{}
 	r, f := c.reading(t.Context()), &shutting{}
 	if err := (&opened{f, r, 0}).Close(); !errors.Is(err, errNoAnswer) {

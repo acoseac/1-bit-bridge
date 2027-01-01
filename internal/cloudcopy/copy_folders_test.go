@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -130,6 +131,112 @@ func TestNoFileIsComparedOutOfAFolderThatWasTakenOut(t *testing.T) {
 	h.Begin()
 	if st := h.Stops("other-folders"); st.Left.Count != 2 {
 		t.Errorf("%d files are left", st.Left.Count)
+	}
+}
+
+// TestAFolderThatWasTakenOutWithItsDisk: a library folder is taken out of the bridge, and its disk
+// is away by then, or hangs. The copy comes upon the disk first, whichever look at it that is, and
+// stops for the folder all the same, since no resume helps any more. What was settled until then is
+// written down, and nothing more goes out. Where the folder is the bridge's still, or the bridge
+// cannot say, the copy is paused for its disk.
+func TestAFolderThatWasTakenOutWithItsDisk(t *testing.T) {
+	const taken, stays, unknown = "is taken out", "stays", "stays, and the bridge's index cannot be read"
+	for when, c := range map[string]struct {
+		begins func(*scene)                     // what there is before the copy begins
+		comes  func(s *scene, step string) bool // whether it is time with this step; nil for the press
+		atOnce bool                             // and not with the next look at the disk
+		asks   string
+		fates  cloudcopy.Fates
+		left   int64
+	}{
+		"while the library is asked for its room": {atOnce: true, asks: "check capacity", fates: cloudcopy.Fates{}, left: 2,
+			comes: func(s *scene, step string) bool { return step == cloudcopy.StepAsked && s.last() == "capacity" }},
+		"in the look before a batch": {fates: cloudcopy.Fates{}, left: 2},
+		"in the look after a batch, for a file that had changed": {
+			begins: func(s *scene) { s.home.Put("Music/A/2.flac", "another song altogether") },
+			comes:  func(s *scene, step string) bool { return step == cloudcopy.StepWritten && s.last() == "commit" },
+			asks:   "check capacity create chunk chunk chunk commit",
+			fates:  cloudcopy.Fates{cloudcopy.OutcomeCopied: {"Music/A/1.flac"}}, left: 1},
+		"in the look at what the library has stored by now": {
+			begins: func(s *scene) { s.late(func(string) bool { return s.last() == "commit" }) },
+			comes:  func(s *scene, step string) bool { return step == cloudcopy.StepAsked && len(s.checks()) == 2 },
+			asks:   "check capacity create chunk chunk chunk chunk commit check",
+			fates:  cloudcopy.Fates{cloudcopy.OutcomeReceived: {"Music/A/1.flac", "Music/A/2.flac"}}},
+	} {
+		for reason, hangs := range map[string]bool{"source-away": false, "disk-not-answering": true} {
+			for _, folder := range []string{taken, stays, unknown} {
+				t.Run(fmt.Sprintf("%s, %s: the folder %s", when, reason, folder), func(t *testing.T) {
+					t.Parallel()
+					s := pair2(t)
+					h, out := s.home, make(chan struct{})
+					t.Cleanup(func() { close(out) })
+					h.Put("More/9.flac", "a song of another folder")
+					if c.begins != nil {
+						c.begins(s)
+					}
+					var due, hung atomic.Bool
+					goes := sync.OnceFunc(func() {
+						switch folder {
+						case taken:
+							s.turn("More")
+						case unknown:
+							should(t, h.Store.Close())
+						}
+						if hangs {
+							hung.Store(true)
+						} else {
+							should(t, os.Rename(h.At("Music"), h.At("elsewhere")))
+						}
+					})
+					due.Store(c.comes == nil)
+					h.On(func(step string) {
+						switch {
+						case c.comes == nil || !c.comes(s, step):
+						case c.atOnce:
+							goes()
+						default:
+							due.Store(true)
+						}
+					})
+					h.Touches(func(string) {
+						if due.Load() {
+							goes()
+						}
+						if hung.Load() {
+							<-out
+						}
+					})
+					if hangs {
+						h.Look(200 * time.Millisecond)
+					}
+					h.Begin()
+					var st cloudcopy.CopyStatus
+					if folder == taken {
+						st = h.Stops("other-folders")
+						h.Leaves()
+					} else {
+						st = h.Pauses(reason, "Music")
+					}
+					if fates, _ := h.Fates(st); !reflect.DeepEqual(fates, c.fates) || st.Left.Count != c.left {
+						t.Errorf("the copy came to %v, with %d files left", fates, st.Left.Count)
+					}
+					if got := strings.Join(s.was(), " "); got != c.asks {
+						t.Errorf("the library was asked\n  %s\nwant\n  %s", got, c.asks)
+					}
+					there := maps.Clone(s.had)
+					for _, names := range c.fates {
+						for _, name := range names {
+							name = strings.TrimPrefix(name, "Music/")
+							there[name] = s.sent[name]
+						}
+					}
+					if got := s.files(); !maps.Equal(got, there) {
+						t.Errorf("the library holds %d files, want %d", len(got), len(there))
+					}
+					s.open(0)
+				})
+			}
+		}
 	}
 }
 
