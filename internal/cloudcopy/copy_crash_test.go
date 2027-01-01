@@ -395,12 +395,16 @@ func TestWhatTheNextStartGoesOnWith(t *testing.T) {
 	}{
 		{cloudcopy.CopyRunning, false, true}, {cloudcopy.CopyRunning, true, true},
 		{cloudcopy.CopyPaused, false, false}, {cloudcopy.CopyPaused, true, false},
+		{cloudcopy.CopyPausing, false, false}, {cloudcopy.CopyPausing, true, false}, // which the disk has as paused, where it has it
 		{cloudcopy.CopyFinished, false, false}, {cloudcopy.CopyFinished, true, true},
 		{cloudcopy.CopyCancelled, false, false}, {cloudcopy.CopyCancelled, true, true},
 		{cloudcopy.CopyStopped, false, false}, {cloudcopy.CopyStopped, true, true},
 	} {
 		if got := h.GoesOn(c.state, c.batch); got != c.want {
 			t.Errorf("with a copy that is %s, and files under way: %v, the next start goes on: %v", c.state, c.batch, got)
+		}
+		if st := h.Copy(); c.state == cloudcopy.CopyPausing && st.State != cloudcopy.CopyPaused {
+			t.Errorf("a copy that was being paused is %s after the next start", brief(st))
 		}
 	}
 }

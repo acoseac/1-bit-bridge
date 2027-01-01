@@ -69,7 +69,7 @@ func TestAPauseAtAnyMoment(t *testing.T) {
 				}
 			}, func() bool {
 				asked = s.count()
-				return h.Job.CopyStatus().State == cloudcopy.CopyPaused
+				return h.Job.CopyStatus().State == cloudcopy.CopyPausing
 			})
 			s.begins()
 			cloudcopy.Within(t, paused, "the answer to the pause")

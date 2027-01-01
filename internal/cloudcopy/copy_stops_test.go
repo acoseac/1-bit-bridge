@@ -435,7 +435,8 @@ func TestALibraryThatDoesNotSayItsRoomIsSentTo(t *testing.T) {
 }
 
 // TestAWriteThatFailsPausesTheCopy, whichever it is, and nothing goes to the library that
-// rests on it. Once the disk takes writes again, the copy comes to the same end.
+// rests on it. That is a write too: until the disk takes it the copy is being paused, and then
+// it is, until somebody resumes it. Then it comes to the same end.
 func TestAWriteThatFailsPausesTheCopy(t *testing.T) {
 	writes := 0
 	s := scenes(t)
@@ -460,7 +461,7 @@ func TestAWriteThatFailsPausesTheCopy(t *testing.T) {
 				return nil
 			})
 			s.begins()
-			st := h.Pauses("own-files", "")
+			st := h.Pausing("own-files", "")
 			if strings.Contains(st.Message+st.Next+st.Cause, h.Dir) || strings.Contains(st.Message, "no space") {
 				t.Errorf("the copy is %s", brief(st))
 			}
@@ -470,11 +471,12 @@ func TestAWriteThatFailsPausesTheCopy(t *testing.T) {
 				if err := h.Job.ResumeCopy(t.Context(), h.Here()); err != nil {
 					t.Fatal(err)
 				}
-				h.Pauses("own-files", "")
+				h.Pausing("own-files", "")
 			}
 			full.Store(false)
+			h.Pauses("own-files", "")
 			h.Idles()
-			h.Pauses("own-files", "") // until somebody resumes it, whatever the disk takes by now
+			h.Pauses("own-files", "") // whatever the disk takes by now
 			if now := s.count(); now != asked {
 				t.Errorf("the library was asked %d times until the write failed, and %d times after it", asked, now)
 			}
@@ -520,9 +522,8 @@ func TestADatabaseThatFailsPausesTheCopy(t *testing.T) {
 				}
 			})
 			s.begins()
-			st := h.Comes(cloudcopy.CopyPaused, cloudcopy.CopyFinished, cloudcopy.CopyStopped)
-			h.Idles()
-			h.On(nil)
+			st := h.Comes(cloudcopy.CopyPausing, cloudcopy.CopyPaused, cloudcopy.CopyFinished, cloudcopy.CopyStopped)
+			h.On(nil) // the bridge tries to write down that the copy is paused, until the database takes it
 			if err := rewrites(h, change.undo); err != nil {
 				t.Fatal(err)
 			}

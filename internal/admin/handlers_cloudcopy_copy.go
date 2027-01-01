@@ -79,14 +79,14 @@ func (s *Server) apiCloudCopyCancel(w http.ResponseWriter, r *http.Request) {
 }
 
 // answerCopy answers a press on the copy: what refused it, or the copy as it is now,
-// with status, and with 202 while the disk does not have a cancel yet.
+// with status, and with 202 while the disk does not have a pause or a cancel yet.
 func answerCopy(w http.ResponseWriter, r *http.Request, job *cloudcopy.Job, status int, err error) {
 	if err != nil {
 		refuseCopy(w, r, job, err)
 		return
 	}
 	st := job.CopyStatus()
-	if st.State == cloudcopy.CopyCancelling {
+	if st.State == cloudcopy.CopyPausing || st.State == cloudcopy.CopyCancelling {
 		status = http.StatusAccepted
 	}
 	writeJSON(w, status, st)

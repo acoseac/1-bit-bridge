@@ -1,7 +1,6 @@
 package cloudcopy_test
 
 import (
-	"errors"
 	"maps"
 	"reflect"
 	"testing"
@@ -35,17 +34,17 @@ func again(t *testing.T) (s *scene, first, second string) {
 }
 
 // TestACopyWhoseFirstWriteFailsLeavesTheLastOne: as long as the disk has nothing of the new
-// copy, it has the old one, with its plan and its files, and a restart finds that as it was.
+// copy, which is being paused then, it has the old one, with its plan and its files, and a
+// restart finds that as it was.
 func TestACopyWhoseFirstWriteFailsLeavesTheLastOne(t *testing.T) {
 	s, first, second := again(t)
 	h := s.home
 	was := h.Copy()
-	h.Fails(func() error { return errors.New("no space left on device") })
+	h.Fails(func() error { return errFull })
 	h.Begin()
-	if st := h.Pauses("own-files", ""); st.PlanID != second {
+	if st := h.Pausing("own-files", ""); st.PlanID != second {
 		t.Errorf("the copy is of the plan %q, want %q", st.PlanID, second)
 	}
-	h.Idles() // and has tidied up
 	if got, want := counts(t, h), (map[string]int64{first: 2, second: 2}); !maps.Equal(got, want) {
 		t.Errorf("the database has of the plans %v files, want %v", got, want)
 	}

@@ -219,6 +219,25 @@ func (h *Home) Kept() (d Disk, err error) {
 	return d, err
 }
 
+// OnDisk is the state that the disk has of the copy, "" for none; for any goroutine.
+func (h *Home) OnDisk() (state string, err error) {
+	ctx := context.Background()
+	db, err := openPlans(ctx, h.Dir, false)
+	if db == nil || err != nil {
+		return "", err
+	}
+	defer db.close()
+	heads, err := db.heads(ctx)
+	if err != nil {
+		return "", err
+	}
+	c, err := db.kept(ctx, heads)
+	if c == nil || err != nil {
+		return "", err
+	}
+	return c.State, nil
+}
+
 // Counts is how many files the database has of each plan, by what the plan is called, and
 // under "" of plans that it has no more; for any goroutine.
 func (h *Home) Counts() (map[string]int64, error) {
@@ -583,19 +602,33 @@ func (h *Home) Finishes(want Fates) (CopyStatus, map[string]CopyFile) {
 }
 
 // Pauses requires that the copy is paused for reason, about folder, in words that say
-// so and name no place on this bridge's disks.
+// so and name no place on this bridge's disks, and that the disk has it as paused.
 func (h *Home) Pauses(reason, folder string) CopyStatus {
 	h.t.Helper()
-	return h.ends(CopyPaused, reason, folder)
+	st := h.ends(CopyPaused, reason, folder)
+	if disk, err := h.OnDisk(); err != nil || disk != CopyPaused {
+		h.t.Errorf("the copy is called paused, and the disk has it as %q (%v)", disk, err)
+	}
+	return st
+}
+
+// Pausing is Pauses for a copy that is being paused: the disk does not have that.
+func (h *Home) Pausing(reason, folder string) CopyStatus {
+	h.t.Helper()
+	st := h.ends(CopyPausing, reason, folder)
+	if disk, err := h.OnDisk(); err != nil || disk == CopyPaused || disk == CopyPausing {
+		h.t.Errorf("the copy is called being paused, and the disk has it as %q (%v)", disk, err)
+	}
+	return st
 }
 
 func (h *Home) ends(state, reason, folder string) CopyStatus {
 	h.t.Helper()
-	st := h.Comes(CopyFinished, CopyPaused, CopyStopped, CopyCancelled, CopyNone)
+	st := h.Comes(state, CopyFinished, CopyPaused, CopyStopped, CopyCancelled, CopyNone)
 	if st.State != state || st.Reason != reason || st.Folder != folder {
 		h.t.Fatalf("the copy is %s for %q about %q, want %s for %q about %q: %+v", st.State, st.Reason, st.Folder, state, reason, folder, st)
 	}
-	if st.Next == "" || strings.Contains(st.Message, "%s") || !strings.Contains(st.Message, folder) || (st.EndedAt == nil) != (state == CopyPaused) {
+	if st.Next == "" || strings.Contains(st.Message, "%s") || !strings.Contains(st.Message, folder) || (st.EndedAt == nil) != (state == CopyPaused || state == CopyPausing) {
 		h.t.Errorf("a copy that is %s says %+v", state, st)
 	}
 	h.dated(st)

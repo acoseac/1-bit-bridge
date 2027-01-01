@@ -14,6 +14,7 @@ const (
 	CopyNone       = "none"
 	CopyRunning    = "running"
 	CopyWaiting    = "waiting" // and goes on by itself
+	CopyPausing    = "pausing" // and the disk does not have that
 	CopyPaused     = "paused"  // until somebody resumes it
 	CopyCancelling = "cancelling"
 	CopyCancelled  = "cancelled"
@@ -65,7 +66,9 @@ var copyWords = map[string]said{
 	CopyRunning: {"This bridge is copying what the plan says to your library in 1-bit Cloud. It changes and removes nothing at home.",
 		"You can pause it or cancel it. After a restart it goes on by itself."},
 	CopyWaiting: {"The copy is waiting.", "This bridge goes on by itself as soon as it can."},
-	CopyPaused:  {"The copy is paused.", "Resume it, or cancel it."},
+	CopyPausing: {"This bridge is pausing the copy. That is not on its disk yet: until it is, a restart can have the copy go on.",
+		"Wait a moment." + checkTheDisk},
+	CopyPaused: {"The copy is paused.", "Resume it, or cancel it."},
 	CopyCancelling: {"This bridge is cancelling the copy. That is not on its disk yet: until it is, a restart can bring the copy back.",
 		"Wait a moment." + checkTheDisk},
 	CopyCancelled: {"The copy was cancelled. What was copied stays in your library, and files that were on their way may still arrive there.",
@@ -109,7 +112,7 @@ func (h *copyHead) words() said {
 	if h.Short > 0 {
 		w.is += fmt.Sprintf(" The bytes that it lacks room for: %d.", h.Short)
 	}
-	if h.State != CopyWaiting {
+	if h.State != CopyWaiting && h.State != CopyPausing {
 		w.next = why.next
 	}
 	return w

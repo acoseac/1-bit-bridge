@@ -96,10 +96,13 @@ func (s *planStore) becameAfter(ctx context.Context, plan int64, outcome Outcome
 
 // keep writes down where the copy is and what became of files, in one transaction
 // that is on the disk when it returns. A wait is a run's own, and the next start
-// finds the copy under way.
+// finds the copy under way; and one that is being paused is, once that is here.
 func (s *planStore) keep(ctx context.Context, h *copyHead, files []file) error {
-	if h.State == CopyWaiting {
+	switch h.State {
+	case CopyWaiting:
 		h = h.as(CopyRunning, nil)
+	case CopyPausing:
+		h = h.in(CopyPaused)
 	}
 	head, err := json.Marshal(h)
 	if err != nil {

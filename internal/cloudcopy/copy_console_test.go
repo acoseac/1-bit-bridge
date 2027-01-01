@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -193,4 +194,55 @@ func TestLibraryFoldersChangedInACopy(t *testing.T) {
 	}
 	c.says("copy", start, http.StatusAccepted, cloudcopy.CopyRunning)
 	h.Finishes(cloudcopy.Fates{cloudcopy.OutcomeCopied: {"Music/1.flac", "Music/2.flac"}})
+}
+
+// TestTheConsolePausesACopy: a pause is answered once it is on the disk, or after a moment as one
+// that is not there yet, since its write fails or hangs. In between it can be pressed for
+// again, and no other copy and no plan is begun. A resume that the disk does not take leaves
+// the copy paused.
+func TestTheConsolePausesACopy(t *testing.T) {
+	for _, hangs := range []bool{false, true} {
+		t.Run(fmt.Sprintf("its write hangs: %v", hangs), func(t *testing.T) {
+			there := newCloud(t)
+			h := there.home()
+			h.Songs("Music/1.flac", "Music/2.flac")
+			passing(h)
+			c := consoleOf(t, h)
+			start := c.planned(h)
+			held := there.holds("chunk")
+			c.says("copy", start, http.StatusAccepted, cloudcopy.CopyRunning)
+			cloudcopy.Within(t, held.Here, "the first file")
+			h.Hands.Free(nil)
+			h.Pressed(0)
+			out := make(chan struct{})
+			back := sync.OnceFunc(func() { close(out) })
+			t.Cleanup(back)
+			h.Fails(func() error {
+				if hangs {
+					<-out
+					return nil
+				}
+				return errFull
+			})
+			for range 2 {
+				c.says("copy/pause", "", http.StatusAccepted, cloudcopy.CopyPausing)
+				c.asks(http.MethodGet, "copy", "", http.StatusOK, cloudcopy.CopyPausing)
+			}
+			c.says("copy", start, http.StatusConflict, "cloud_copy_copying")
+			c.says("plan", `{"sources": ["Music"]}`, http.StatusConflict, "cloud_copy_copying")
+			back()
+			h.Fails(nil)
+			h.Pressed(time.Hour)
+			for range 2 {
+				c.says("copy/pause", "{}", http.StatusOK, cloudcopy.CopyPaused)
+				c.asks(http.MethodGet, "copy", "", http.StatusOK, cloudcopy.CopyPaused)
+			}
+			h.Fails(func() error { return errFull })
+			c.says("copy/resume", "", http.StatusAccepted, cloudcopy.CopyPaused)
+			h.Fails(nil)
+			passing(h)
+			c.says("copy/resume", "", http.StatusAccepted, cloudcopy.CopyRunning)
+			h.Finishes(cloudcopy.Fates{cloudcopy.OutcomeCopied: {"Music/1.flac", "Music/2.flac"}})
+		})
+	}
 }

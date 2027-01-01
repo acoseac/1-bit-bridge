@@ -54,6 +54,12 @@ func (h *copyHead) over() bool {
 	return h.State == CopyFinished || h.State == CopyCancelled || h.State == CopyStopped
 }
 
+// in is h in state, for the reason that it has.
+func (h copyHead) in(state string) *copyHead {
+	h.State = state
+	return &h
+}
+
 // as is h in state, for the reason why, nil for none.
 func (h copyHead) as(state string, why *stopped) *copyHead {
 	why = cmp.Or(why, &stopped{})
@@ -112,20 +118,25 @@ func (j *Job) StartCopy(ctx context.Context, here Here, id string) error {
 func (h *copyHead) left() tally { return h.Left[GroupToSend].and(h.Left[GroupThere]) }
 
 // PauseCopy has the copy stop where it is until somebody resumes it. One that is
-// not under way stays as it is.
+// not under way stays as it is. A second press on a pause that is not on the disk yet
+// tries that again at once.
 func (j *Job) PauseCopy(ctx context.Context) error {
 	return j.pressCopy(ctx, Here{}, func(p *planner) (*copyHead, error) {
-		if h := p.copy; h != nil && (h.State == CopyRunning || h.State == CopyWaiting) {
-			return h.as(CopyPaused, nil), nil
+		switch h := p.copy; {
+		case h == nil:
+		case h.State == CopyRunning, h.State == CopyWaiting:
+			return h.as(CopyPausing, nil), nil
+		case h.State == CopyPausing:
+			return h.in(CopyPausing), nil
 		}
 		return nil, nil
 	})
 }
 
-// ResumeCopy has a copy that is paused go on, for whatever reason it was.
+// ResumeCopy has a copy go on that is paused, or is being paused, for whatever reason.
 func (j *Job) ResumeCopy(ctx context.Context, here Here) error {
 	return j.pressCopy(ctx, here, func(p *planner) (*copyHead, error) {
-		if h := p.copy; h != nil && h.State == CopyPaused {
+		if h := p.copy; h != nil && (h.State == CopyPaused || h.State == CopyPausing) {
 			return h.as(CopyRunning, nil), nil
 		}
 		return nil, ErrNotPaused
@@ -219,17 +230,20 @@ func (c *copying) now() time.Time { return c.j.clock.now() }
 // until it has ended or the next press comes.
 func (c *copying) run(ctx context.Context) {
 	c.leave(ctx)
-	if c.take(ctx) && c.own.State == CopyRunning {
+	if c.take(ctx) {
 		c.end(ctx, c.work(ctx))
 	}
 	c.leave(ctx)
 }
 
 // take writes down what the press made of the copy, with what the goroutine knows of
-// its files, and answers whether the disk has it. A copy that is to go on does not
-// where that fails. A pause and a cancel hold all the same, and are written as soon as
-// that is possible.
+// its files, and answers whether it goes on. Where the disk does not take that it is to,
+// it is paused, or stays so for the reason that the disk has. A pause and a cancel hold all
+// the same, and are written as soon as that is possible; the status says so until then.
 func (c *copying) take(ctx context.Context) bool {
+	if c.to.over() || ctx.Err() != nil { // leave alone had something to do, or another press came
+		return false
+	}
 	next := *c.to
 	if own := c.own; own != nil && own.plan.ID == next.plan.ID {
 		next.batch, next.record, next.Left, next.Outcomes = own.batch, own.record, own.Left, own.Outcomes
@@ -237,25 +251,45 @@ func (c *copying) take(ctx context.Context) bool {
 			next.Moved = own.Moved
 		}
 	}
-	if next.State == CopyCancelling {
+	switch next.State {
+	case CopyCancelling:
 		next.State, next.Ended = CopyCancelled, c.now().UTC()
+	case CopyPausing:
+		next.State = CopyPaused
 	}
-	for wait := time.Duration(0); ; wait = longer(wait) {
-		if c.wait(ctx, wait) != nil {
-			return false
-		}
-		err := c.become(ctx, &next, nil)
-		if err == nil {
-			return true
-		}
-		if next.State != CopyCancelled {
-			c.be(next.as(CopyPaused, because(err)))
-		} else if wait == 0 { // and nobody is told of it before the disk has it
-			logger.Warn("cloud copy: a cancel is not on the disk yet", "file", PlanFileName, "cause", because(err).Error())
-		}
-		if next.State == CopyRunning {
-			return false
-		}
+	err := c.become(ctx, &next, nil)
+	switch was := c.onDisk; {
+	case err == nil:
+	case next.State != CopyRunning:
+		c.insist(ctx, &next, err)
+	case was != nil && was.State == CopyPaused && was.plan.ID == next.plan.ID:
+		logger.Warn("cloud copy: a resume is not on the disk, and the copy stays paused", "file", PlanFileName, "cause", because(err).Error())
+		c.be(was)
+	default:
+		c.pauses(ctx, next.as(CopyPaused, because(err)))
+	}
+	return err == nil && next.State == CopyRunning
+}
+
+// pauses makes h the copy, which is paused. It is called so once the disk has it: a restart
+// before that would have it go on.
+func (c *copying) pauses(ctx context.Context, h *copyHead) {
+	c.be(h.in(CopyPausing))
+	if err := c.become(ctx, h, nil); err != nil {
+		c.insist(ctx, h, err)
+	}
+}
+
+// insist writes h down, which the disk did not take for err, as soon as that is possible or
+// until the next press, and shows it only then.
+func (c *copying) insist(ctx context.Context, h *copyHead, err error) {
+	what := "pause"
+	if h.over() {
+		what = "cancel"
+	}
+	logger.Warn("cloud copy: a "+what+" is not on the disk yet", "file", PlanFileName, "cause", because(err).Error())
+	for wait := longer(0); c.wait(ctx, wait) == nil && c.become(ctx, h, nil) != nil; {
+		wait = longer(wait)
 	}
 }
 
@@ -279,7 +313,7 @@ func (c *copying) keep(ctx context.Context, h *copyHead, files []file) error {
 
 // be makes h the copy as far as this run goes. Unless a press came since, it shows that,
 // answers whoever made the last one, and logs what is new to whoever looks: a return to
-// work after a wait is, once there was a step forward.
+// work after a wait is, once there was a step forward, and a pause once the disk has it.
 func (c *copying) be(h *copyHead) {
 	c.own = h
 	shown, at := false, h.State+" "+h.Reason
@@ -287,7 +321,7 @@ func (c *copying) be(h *copyHead) {
 		c.copy, c.leaving, shown = h, h.over() && h.batch != nil, true
 		c.tell()
 	})
-	if !shown || at == c.logged || h.State == CopyRunning && !c.since.IsZero() {
+	if !shown || at == c.logged || h.State == CopyPausing || h.State == CopyRunning && !c.since.IsZero() {
 		return
 	}
 	c.logged = at
@@ -312,11 +346,13 @@ func (c *copying) end(ctx context.Context, err error) {
 		}
 		next = c.own.as(state, why)
 	}
-	if next.over() {
-		next.Ended = c.now().UTC()
+	if !next.over() {
+		c.pauses(ctx, next)
+		return
 	}
+	next.Ended = c.now().UTC()
 	if err := c.become(ctx, next, nil); err != nil {
-		c.be(c.own.as(CopyPaused, because(err)))
+		c.pauses(ctx, c.own.as(CopyPaused, because(err)))
 	}
 }
 

@@ -26,7 +26,7 @@ func TestTheWordsOfACopy(t *testing.T) {
 		if slices.Contains(plans, reason) {
 			continue
 		}
-		states := []string{CopyPaused}
+		states := []string{CopyPaused, CopyPausing}
 		if slices.Contains(ends, reason) {
 			states = []string{CopyStopped}
 		} else if slices.Contains(passing, reason) {
@@ -44,11 +44,14 @@ func TestTheWordsOfACopy(t *testing.T) {
 					t.Errorf("a copy that is %s for %s says %q", state, reason, all)
 				}
 			}
-			does := map[string]string{CopyPaused: "esume the copy", CopyWaiting: "goes on by itself", CopyStopped: "new plan"}[state]
+			does := map[string]string{CopyPaused: "esume the copy", CopyPausing: "neither full nor read-only", CopyWaiting: "goes on by itself", CopyStopped: "new plan"}[state]
 			if !strings.Contains(w.next, does) {
 				t.Errorf("a copy that is %s for %s has the next step %q", state, reason, w.next)
 			}
 			if day := strings.Contains(w.is, "24 hours"); day != (state == CopyPaused && slices.Contains(passing, reason)) {
+				t.Errorf("a copy that is %s for %s says %q", state, reason, w.is)
+			}
+			if yet := strings.Contains(w.is, "a restart can have the copy go on"); yet != (state == CopyPausing) {
 				t.Errorf("a copy that is %s for %s says %q", state, reason, w.is)
 			}
 			if strings.HasPrefix(reason, "source-") && !strings.Contains(w.is, `"Attic"`) {
