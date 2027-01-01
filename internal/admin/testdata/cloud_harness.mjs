@@ -138,6 +138,7 @@ class World {
   holds = [];
   busy = 0;
   away = false; // nothing answers
+  waits = false; // the switch was turned on since the bridge started
   albums = [];
   playlists = [];
 
@@ -198,7 +199,7 @@ class World {
   answer(request) {
     const { method, path, query, headers } = request;
     if (this.away) return LOST;
-    if (headers["x-bridge-partial"]) return { status: 200, ...input.fragments[path] };
+    if (headers["x-bridge-partial"]) return { status: 200, ...(this.waits && path === "/settings" ? input.waiting : input.fragments[path]) };
     const route = path.startsWith(ROOT) ? path.slice(ROOT.length) : path;
     const key = `${method} ${route}`;
     let body;
@@ -1766,8 +1767,13 @@ S.TestTheLinksBetweenTheCloudPageAndTheSettings = async () => {
   await back(tab);
   same("back by the browser's own button, to the switch", is(tab), SWITCH);
 
+  const button = (tab) => rendered(tab.$("#restart-btn"));
+  same("where nothing waits for a restart, no button offers one", button(tab), false);
   const waiting = await world.open("/cloud", "restart");
+  world.waits = true;
   await follow(waiting, "main", "Settings");
+  world.waits = false;
+  same("where the button for it is there, though this tab has saved nothing", button(waiting), true);
   same("from the page that waits for a restart to where one restarts", is(waiting), ["/settings#restart-actions", "restart-actions", "restart-actions", []]);
 
   // Every address that names no place on the page begins at its top, as before.

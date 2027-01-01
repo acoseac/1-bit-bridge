@@ -52,7 +52,7 @@ func (s *Server) cloudShut(r *http.Request, cfg *config.Config) string {
 		return cloudShutLAN
 	case s.deps.CloudCopy != nil:
 		return ""
-	case cfg.CloudCopy.Enabled:
+	case s.cloudCopyWaits(cfg):
 		return cloudShutRestart
 	}
 	return cloudShutOff

@@ -99,6 +99,7 @@ func cloudHarnessInput(t *testing.T) string {
 	cfg.CloudCopy.Enabled = true // or on, from the next start of the bridge
 	srv.deps.CfgHolder.Store(cfg)
 	pages["restart"] = page("/cloud", "Music")
+	waiting := get("/settings", true) // the page that one sends to
 	srv.deps.CloudCopy = cloudcopy.WithoutLock()
 	shapes := map[string]any{}
 	for _, t := range []reflect.Type{
@@ -112,6 +113,7 @@ func cloudHarnessInput(t *testing.T) string {
 	raw, err := json.Marshal(map[string]any{
 		"pages":     pages,
 		"fragments": map[string]cloudPagePart{"/cloud": get("/cloud", true), "/settings": get("/settings", true), other: get(other, true)},
+		"waiting":   waiting,
 		"scripts":   map[string]string{"/static/app.js": get("/static/app.js", false).Text, "/static/cloud.js": get("/static/cloud.js", false).Text},
 		"other":     other,
 		"folders":   named,
@@ -313,8 +315,9 @@ func TestLeavingTheCloudPageAndComingBack(t *testing.T) { cloudScenario(t, 24) }
 
 // TestTheLinksBetweenTheCloudPageAndTheSettings load no page anew, which would end what this
 // browser plays, and the one into the Settings goes to the place that it names, the focus with
-// it, also on the way back. Every other address begins at the top of its page.
-func TestTheLinksBetweenTheCloudPageAndTheSettings(t *testing.T) { cloudScenario(t, 12) }
+// it, also on the way back. Every other address begins at the top of its page. Where the page
+// sends somebody to restart the bridge, the button for it is there.
+func TestTheLinksBetweenTheCloudPageAndTheSettings(t *testing.T) { cloudScenario(t, 14) }
 
 // TestACopyThatIsBeingPaused: a pause is done once the bridge says so, and can be taken back
 // until then; and what asks first, and in which words.

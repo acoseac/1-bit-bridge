@@ -559,3 +559,98 @@ func TestACloudCopySwitchWhoseSaveGotNoAnswer(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) { tc.run(t) })
 	}
 }
+
+// TestTheRestartThatTheCloudCopySwitchWaitsFor: where the saved switch is not the one that the
+// bridge runs with, Settings has the button that restarts it, whoever turned the switch and
+// whenever: the page for the copy sends somebody there. Everywhere else the button waits for a
+// save, as before, and a bridge whose restarts are its host's has none.
+func TestTheRestartThatTheCloudCopySwitchWaitsFor(t *testing.T) {
+	restarts := config.DeploymentConfig{ManagedControls: []string{config.ManagedControlRestart}}
+	named := config.DeploymentConfig{ManagedSettings: []string{"cloudCopyEnabled"}}
+	for _, tc := range []struct {
+		name                       string
+		saved, runs, demo, onLAN   bool
+		managed                    config.DeploymentConfig
+		none, shown, pageSendsHere bool
+	}{
+		{name: "off"},
+		{name: "on since the start", saved: true, runs: true},
+		{name: "turned on", saved: true, shown: true, pageSendsHere: true},
+		{name: "turned on, over the home network", saved: true, onLAN: true, shown: true},
+		{name: "turned off, and still running", runs: true, shown: true},
+		{name: "a demo bridge, which runs none", saved: true, demo: true},
+		{name: "the control plane restarts this bridge", saved: true, managed: restarts, none: true},
+		{name: "the control plane decides the switch", saved: true, managed: named},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _, _ := newTestServer(t)
+			cfg := srv.deps.CfgHolder.Clone()
+			cfg.CloudCopy.Enabled, cfg.Demo.Enabled, cfg.Deployment = tc.saved, tc.demo, tc.managed
+			srv.deps.CfgHolder.Store(cfg)
+			if tc.runs {
+				srv.deps.CloudCopy = cloudcopy.WithoutLock()
+			}
+			actions := htmlByID(parsedPage(t, srv, "/settings", tc.onLAN), "restart-actions")
+			button := railFind(actions, func(n *html.Node) bool { return railAttr(n, "id") == "restart-btn" })
+			if (button == nil) != tc.none {
+				t.Fatalf("the page has a button for the restart: %t, want %t", button != nil, !tc.none)
+			}
+			if button != nil && htmlHasAttr(button, "hidden") == tc.shown {
+				t.Errorf("the button for the restart is there to press: %t, want %t", !tc.shown, tc.shown)
+			}
+			main := railFind(parsedPage(t, srv, "/cloud", tc.onLAN), func(n *html.Node) bool { return n.Data == "main" })
+			sends := railFind(main, func(n *html.Node) bool { return railAttr(n, "href") == "/settings#restart-actions" }) != nil
+			if sends != tc.pageSendsHere {
+				t.Errorf("the page for the copy sends somebody to it: %t, want %t", sends, tc.pageSendsHere)
+			}
+		})
+	}
+}
+
+// TestTheRestartButtonAfterASaveOfTheCloudCopySwitch: the button that the bridge has drawn stays
+// through a save of something else. A save of the switch that got no answer, and that the bridge
+// has all the same, is followed by a restart as one that was answered: the button comes up, and
+// this tab remembers it for the next page. One that the bridge does not have changes neither.
+func TestTheRestartButtonAfterASaveOfTheCloudCopySwitch(t *testing.T) {
+	type due struct{ button, remembered bool }
+	const rename = "libraryName=Attic, save"
+	for _, tc := range []struct {
+		name, file, steps string
+		runs, hosted      bool
+		want              []due
+	}{
+		{name: "nothing waits", steps: rename, want: []due{{}}},
+		{name: "turned on before this page was opened", file: cloudCopyIsOn, steps: rename + ", " + rename, want: []due{{button: true}, {button: true}}},
+		{name: "turned off before this page was opened", runs: true, steps: rename, want: []due{{button: true}}},
+		{name: "turned on here", steps: "the switch, save, " + rename, want: []due{{true, true}, {true, true}}},
+		{name: "an on that was written and got no answer", steps: "the switch, send, lose 1, " + rename, want: []due{{true, true}, {true, true}}},
+		{name: "an off that was written and got no answer", file: cloudCopyIsOn, runs: true, steps: "the switch, send, lose 1", want: []due{{true, true}}},
+		{name: "an on that never reached the bridge", steps: "the switch, cut, " + rename, want: []due{{}, {}}},
+		{name: "an on that the bridge is heard to have only later", steps: "the switch, reads fail, send, lose 1, reads work, " + rename,
+			want: []due{{}, {true, true}}},
+		{name: "a save of something else that got no answer", steps: "libraryName=Attic, send, lose 1", want: []due{{}}},
+		{name: "where the host restarts this bridge", hosted: true, steps: rename, want: []due{{}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _, cfgPath := newTestServer(t)
+			writePlayerConfig(t, srv, cfgPath, tc.file)
+			if tc.runs {
+				srv.deps.CloudCopy = cloudcopy.WithoutLock()
+			}
+			if tc.hosted {
+				cfg := srv.deps.CfgHolder.Clone()
+				cfg.Deployment.ManagedControls = []string{config.ManagedControlRestart}
+				srv.deps.CfgHolder.Store(cfg)
+			}
+			saves, did := settingsFormSaves(t, srv, strings.ReplaceAll(tc.steps, "the switch", "tick cloudCopyEnabled"))
+			if len(saves) != len(tc.want) {
+				t.Fatalf("the page made the saves %q, want %d", did, len(tc.want))
+			}
+			for n, save := range saves {
+				if got := (due{save.Restart, save.Due}); got != tc.want[n] {
+					t.Errorf("after save %d, of which the page says %q: %+v, want %+v", n+1, save.Says, got, tc.want[n])
+				}
+			}
+		})
+	}
+}

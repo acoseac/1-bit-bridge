@@ -1146,7 +1146,10 @@
       nothing highlighted and no visible Restart button. `#restart-btn`
       itself can't be the anchor target because it's `hidden` until a
       restart is actually pending, and the browser won't scroll to a
-      hidden element.
+      hidden element. Which changes wait for one only this tab's memory
+      says (RESTART_PENDING_KEY in app.js), but for the switch of the copy
+      to 1-bit Cloud: its page sends people here days later and from other
+      browsers, so the bridge draws the button itself while that one waits.
     */}}
     <div class="actions" id="restart-actions">
       <button type="submit" class="btn primary">Save</button>
@@ -1154,7 +1157,7 @@
            greyed button still says "this is yours, just not now". The
            endpoint refuses it too (internal/admin/managed_controls.go)
            — this only stops it being offered. */}}
-      {{if not .Data.RestartManaged}}<button type="button" id="restart-btn" class="btn" hidden data-supervised="{{if .Data.IsSupervised}}true{{else}}false{{end}}">{{if .Data.IsSupervised}}Restart now{{else}}Stop now{{end}}</button>{{end}}
+      {{if not .Data.RestartManaged}}<button type="button" id="restart-btn" class="btn" {{if not .Data.CloudCopy.Waits}}hidden{{end}} data-supervised="{{if .Data.IsSupervised}}true{{else}}false{{end}}">{{if .Data.IsSupervised}}Restart now{{else}}Stop now{{end}}</button>{{end}}
     </div>
     <p id="settings-msg" class="status" hidden></p>
   </form>

@@ -149,6 +149,13 @@ const boxes = () => Object.fromEntries(controls.map((c) => [c.name, { value: c.v
   .concat(Object.entries(lines).map(([id, l]) => [id, { value: l.value, hidden: l.hidden || l.gone }])));
 const ticks = () => Object.fromEntries(controls.filter((c) => c.type === "checkbox").map((c) => [c.name, { on: c.checked, held: c.disabled }]));
 const msg = { textContent: "", className: "", hidden: true };
+const restart = input.restart && { ...input.restart, addEventListener() {} }; // null where the page has no such button
+const RESTART_PENDING_KEY = "restart"; // by any name
+const kept = new Map(); // what this tab remembers from page to page
+Object.defineProperty(globalThis, "sessionStorage", { value: {
+  getItem: (key) => kept.get(key) ?? null, setItem: (key, v) => { kept.set(key, v); }, removeItem: (key) => { kept.delete(key); },
+} });
+globalThis.location = { hash: "" };
 let submit = null, autocertPollTimer = null, opened;
 const open = new Promise((r) => { opened = r; });
 function collapseEmptySettingsSections() { opened(); }
@@ -159,7 +166,7 @@ const form = {
 };
 globalThis.document = {
   activeElement: null,
-  getElementById: (id) => ({ "settings-form": form, "settings-msg": msg })[id] ?? (lines[id]?.gone === false ? lines[id] : null),
+  getElementById: (id) => ({ "settings-form": form, "settings-msg": msg, "restart-btn": restart })[id] ?? (lines[id]?.gone === false ? lines[id] : null),
   querySelectorAll: (sel) => (sel === "[name]" ? controls : []),
 };
 globalThis.CSS = { escape: (s) => s };
@@ -209,7 +216,8 @@ const steps = {
     save.answer = new Promise((r) => { save.settle = r; });
     saves.push(save);
     save.ended = submit({ preventDefault() {} }).then(() => {
-      Object.assign(save, { how: said(), says: msg.textContent, boxes: boxes(), ticks: ticks(), reads: asked - before });
+      Object.assign(save, { how: said(), says: msg.textContent, boxes: boxes(), ticks: ticks(), reads: asked - before,
+        restart: restart?.hidden === false, due: kept.get(RESTART_PENDING_KEY) === "1" });
     });
     return Promise.race([reached, save.ended]);
   },
@@ -217,6 +225,7 @@ const steps = {
   answer: (n, status, body) => end(n, { status, body }),
   lose: (n) => end(n, { lost: true }),
   cut: async () => { cut = true; await steps.send(); await end(saves.length, { lost: true }); },
+  late: (n) => patch(JSON.stringify(saves[n - 1].sent)),
   elsewhere: (what) => patch(what.startsWith("{") ? what : '{"backupKeep":' + what + "}"),
   tick: (name) => { control(name).checked = !control(name).checked; },
   reads: (how) => { reads = how; },
@@ -246,6 +255,8 @@ process.stdout.write("\n" + JSON.stringify(saves) + "\n" + did.join("; "), () =>
 //	save         Save is clicked, and hears the bridge's answer
 //	cut          Save is clicked, its request never reaches the bridge, and it
 //	             hears nothing
+//	late N       the request of the Nth save, which was cut, reaches the bridge
+//	             after all
 //	elsewhere K  another page saves the count K, or the JSON object given
 //	tick box     the box of that name is ticked, or is no longer
 //	reads HOW    the page's reads of the settings from here on fail, wait for
@@ -261,13 +272,17 @@ func settingsForm(t *testing.T, srv *Server, steps string) string {
 
 // settingsFormSave is one save of the form: the whole body it sent, how it
 // ended, what the page then said, every box and every checkbox as the end of
-// the save left it, and how often the page read the settings meanwhile.
+// the save left it, and how often the page read the settings meanwhile. Restart
+// says that the button that restarts the bridge is there then, and Due that the
+// tab remembers a restart that is still to come.
 type settingsFormSave struct {
 	Sent      map[string]any
 	How, Says string
 	Boxes     map[string]settingsFormBox
 	Ticks     map[string]settingsFormTick
 	Reads     int
+	Restart   bool
+	Due       bool
 }
 
 // settingsFormTick is a checkbox of the form: ticked, and held, which is
@@ -316,6 +331,10 @@ func settingsFormSaves(t *testing.T, srv *Server, steps string) ([]settingsFormS
 		}
 		controls = append(controls, c)
 	}
+	var restart map[string]any
+	if button := htmlByID(doc, "restart-btn"); button != nil {
+		restart = map[string]any{"hidden": htmlHasAttr(button, "hidden")}
+	}
 	src := readConsoleJS(t, "static/app.js")
 	script := extractJSConst(t, src, "API") + extractJSConst(t, src, "PATCH_INPUT_NAMES") + settingsFormRun
 	for _, rest := range strings.Fields(`initSettingsTabs
@@ -326,7 +345,7 @@ func settingsFormSaves(t *testing.T, srv *Server, steps string) ([]settingsFormS
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 	printed := strings.Split(string(runScriptUnderNode(t, node, withReachedFunctions(t, script, src, "initSettings", "errorFromResponse"),
-		map[string]any{"controls": controls, "lines": lines, "steps": steps, "bridge": ts.URL})), "\n")
+		map[string]any{"controls": controls, "lines": lines, "restart": restart, "steps": steps, "bridge": ts.URL})), "\n")
 	var saves []settingsFormSave
 	if len(printed) < 2 {
 		t.Fatalf("the form's run printed %q, want its saves and what they did", printed)

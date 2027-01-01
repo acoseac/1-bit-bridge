@@ -23,6 +23,8 @@ type cloudCopyRow struct {
 	// Filed says that bridge.yaml writes the key, whatever is in effect: a release from
 	// before the key does not start with such a file.
 	Filed bool
+	// Waits says that the switch waits for a restart, so the page has the button for one.
+	Waits bool
 	// SignedIn says that the bridge holds a permission in its owner's account, which
 	// turning the switch off would leave there.
 	SignedIn bool
@@ -34,7 +36,7 @@ func (s *Server) cloudCopyRowFor(r *http.Request, cfg *config.Config) cloudCopyR
 	if cfg.CloudCopyManaged() {
 		return cloudCopyRow{}
 	}
-	row := cloudCopyRow{Offered: true, Filed: s.filesCloudCopy()}
+	row := cloudCopyRow{Offered: true, Filed: s.filesCloudCopy(), Waits: s.cloudCopyWaits(cfg)}
 	if s.deps.CloudCopy != nil && !onLANSocket(r) {
 		switch s.deps.CloudCopy.Status().State {
 		case cloudcopy.StateFetching, cloudcopy.StateSignedIn, cloudcopy.StateEnding:
@@ -42,6 +44,14 @@ func (s *Server) cloudCopyRowFor(r *http.Request, cfg *config.Config) cloudCopyR
 		}
 	}
 	return row
+}
+
+// cloudCopyWaits reports whether the switch under cfg is not the one that this bridge runs
+// with, which a restart changes, on or off: no demo bridge runs the feature, nor one whose
+// control plane decides the switch. The page "1-bit Cloud" sends somebody to the button for
+// the restart, and the Settings page has it there, by this one answer.
+func (s *Server) cloudCopyWaits(cfg *config.Config) bool {
+	return !cfg.CloudCopyManaged() && !cfg.Demo.Enabled && cfg.CloudCopy.Enabled != (s.deps.CloudCopy != nil)
 }
 
 // filesCloudCopy reports whether bridge.yaml writes the key. A file that is not there

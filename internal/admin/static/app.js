@@ -5542,7 +5542,10 @@ function buildSettingsPayload(form, fd, enrichBases, keepUnconfirmed) {
 // The line on going back to an older version is there while bridge.yaml holds the
 // key, or may. Its advice to take the key out by hand holds for the file that the
 // page was opened over, until a save has changed that.
-function cloudCopySwitch(form) {
+//
+// A save whose answer got lost and that the bridge has all the same waits for a
+// restart like any other, which restartWaits is told.
+function cloudCopySwitch(form, restartWaits) {
   const box = form.querySelector('[name="cloudCopyEnabled"]');
   const line = document.getElementById("cloud-copy-rollback");
   const advice = document.getElementById("cloud-copy-filed");
@@ -5565,10 +5568,11 @@ function cloudCopySwitch(form) {
   return {
     out: () => setDisabled(box, true),
     saved: (on, status) => show(on, status === "restart"),
-    // A refusal wrote nothing, so box and line stay as they are.
-    failed(refused) {
+    // A refusal of the save that sent on wrote nothing, so box and line stay as they
+    // are.
+    failed(refused, on) {
       if (refused) setDisabled(box, false);
-      else doubt = {};
+      else doubt = { sent: on };
     },
     // settle ends a save: where nobody knows how the switch stands, it asks the
     // bridge, and adds what came of that to what the page says of the save.
@@ -5583,7 +5587,10 @@ function cloudCopySwitch(form) {
         // The bridge is not heard, and on stays undefined.
       }
       if (doubt && doubt !== about) return; // this answer is older than the save in doubt now
-      if (doubt && typeof on === "boolean") show(on, false); // which ends the doubt
+      if (doubt && typeof on === "boolean") {
+        show(on, false); // which ends the doubt
+        if (on === about.sent) restartWaits();
+      }
       if (doubt) showLines();
       const words = doubt ? 'Load this page again to see whether "Copy music to 1-bit Cloud" is on.'
         : '"Copy music to 1-bit Cloud" shows what the bridge has saved.';
@@ -5680,8 +5687,11 @@ function initSettings() {
   // upstream add/remove/edit on the /upnp page (whose banner links here).
   // Without this the button stays `hidden` until the operator happens to
   // make another restart-requiring save on this page, so following that
-  // banner led to a page with no way to restart.
-  if (restartBtn && restartPending()) {
+  // banner led to a page with no way to restart. Where the bridge itself knows
+  // of a change that waits (cloudCopyWaits), it has drawn the button, and no
+  // save takes that one away.
+  const restartDrawn = restartBtn?.hidden === false;
+  if (restartBtn && (restartDrawn || restartPending())) {
     restartBtn.hidden = false;
     // The hash lands before this runs, and the browser won't scroll to
     // an element that was hidden at that moment — do it ourselves.
@@ -5711,7 +5721,11 @@ function initSettings() {
   // count sent after it.
   let keepSaves = 0;
   let keepUnconfirmed = false;
-  const copySwitch = cloudCopySwitch(form);
+  const restartWaits = () => {
+    markRestartPending(true);
+    if (restartBtn) restartBtn.hidden = false;
+  };
+  const copySwitch = cloudCopySwitch(form, restartWaits);
 
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -5798,9 +5812,8 @@ function initSettings() {
       // CLEAR it here — an unrelated hot-applied save doesn't undo a
       // restart another change is still waiting on.
       if (r.restartRequired) {
-        markRestartPending(true);
-        if (restartBtn) restartBtn.hidden = false;
-      } else if (!restartPending()) {
+        restartWaits();
+      } else if (!restartDrawn && !restartPending()) {
         if (restartBtn) restartBtn.hidden = true;
       }
       // The update check's switch changed (backlog B761): the Updates panel
@@ -5821,7 +5834,7 @@ function initSettings() {
       // the count stands as it did before this save.
       const refused = Boolean(err.code) && err.status >= 400 && err.status < 500;
       if (keepSave && keepSave === keepSaves && refused) keepUnconfirmed = unconfirmedBefore;
-      if (copySent) copySwitch.failed(refused);
+      if (copySent) copySwitch.failed(refused, body.cloudCopyEnabled);
       showMsg(msg, "err", "Save failed: " + err.message + updateChecksOffLost(body, err));
     }
     await copySwitch.settle(msg);
