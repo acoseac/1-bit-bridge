@@ -232,7 +232,8 @@ func TestTheDiskKeepsEachWord(t *testing.T) {
 // request, and then once more a few steps after the next start. The copy comes to the
 // same end: no byte is sent twice, no session is left, and no file is called copied by
 // what was not said, or at another time than the disk had. What the disk calls copied
-// goes missing in the library while the bridge is down, which changes none of that.
+// goes missing in the library while the bridge is down, which changes none of that: no
+// commit speaks of these files again (TestTheBridgeDiesBeforeABatchIsWrittenDown).
 func TestTheBridgeCanDieAnywhereInACopy(t *testing.T) {
 	all := steps(t)
 	if all < 80 {
@@ -267,6 +268,64 @@ func TestTheBridgeCanDieAnywhereInACopy(t *testing.T) {
 				s.begins()
 			}
 			s.ends(lost)
+		})
+	}
+}
+
+// TestTheBridgeDiesBeforeABatchIsWrittenDown: the record of its session calls the first file
+// copied, and the second changed, which it did at home while the library took the two in; the
+// rows of the files have neither yet. The next start asks for the commit once more. What the
+// library says of the first file now is what counts; where that is what it said then, the file
+// keeps its time, and nothing else is asked or sent.
+func TestTheBridgeDiesBeforeABatchIsWrittenDown(t *testing.T) {
+	const first, second = "Music/A/1.flac", "Music/A/2.flac"
+	for name, c := range map[string]struct {
+		down  func(t *testing.T, s *scene)
+		want  cloudcopy.Fates
+		keeps bool // the first file its time
+		asks  string
+	}{
+		"nothing happened": {func(*testing.T, *scene) {}, cloudcopy.Fates{cloudcopy.OutcomeCopied: {first}, cloudcopy.OutcomeChanged: {second}}, true, "commit"},
+		"the first changed too": {func(_ *testing.T, s *scene) { s.home.Put(first, "another song") },
+			cloudcopy.Fates{cloudcopy.OutcomeChanged: {first, second}}, false, "commit"},
+		"the library lost the first": {func(_ *testing.T, s *scene) { s.loses("A/1.flac") },
+			cloudcopy.Fates{cloudcopy.OutcomeCopied: {first}, cloudcopy.OutcomeChanged: {second}}, false, "commit status check capacity create chunk chunk chunk commit"},
+		"the library has another in its place": {func(_ *testing.T, s *scene) { s.loses("A/1.flac"); s.has("A/1.flac", "somebody else's") },
+			cloudcopy.Fates{cloudcopy.OutcomeOther: {first}, cloudcopy.OutcomeChanged: {second}}, false, "commit"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := pair2(t)
+			h, taken := s.home, false
+			died := h.DiesOnce(func(step string) bool {
+				if step == cloudcopy.StepAsked && s.last() == "commit" && !taken {
+					taken = true
+					should(t, os.WriteFile(h.At(second), []byte("a song that changed"), 0o644))
+				}
+				return taken && step == cloudcopy.StepWritten
+			})
+			s.begins()
+			if !h.Dies(died) {
+				t.Fatal("the copy came to its end first")
+			}
+			disk, err := h.Kept()
+			at := disk.Copied["A/1.flac"]
+			if err != nil || disk.State != cloudcopy.CopyRunning || disk.Session == "" || at.IsZero() {
+				t.Fatalf("the disk has %+v (%v)", disk, err)
+			}
+			h.Hands.Move(time.Hour)
+			c.down(t, s)
+			s.was()
+			h.Again()
+			_, files := h.Finishes(c.want)
+			if got := strings.Join(s.was(), " "); got != c.asks {
+				t.Errorf("the next start asked\n  %s\nwant\n  %s", got, c.asks)
+			}
+			if f := files[first]; f.At.Equal(at) != c.keeps || f.At.Before(at) {
+				t.Errorf("the first file was copied at %v by what the disk had, and is now said to be of %v", at, f.At)
+			}
+			if left := s.sessions(); len(left) != 0 {
+				t.Errorf("%d sessions are left", len(left))
+			}
 		})
 	}
 }

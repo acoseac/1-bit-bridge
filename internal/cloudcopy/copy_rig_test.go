@@ -105,9 +105,15 @@ func (h *Home) Touches(each func(root string)) {
 // ends where it stands, and nothing more of it is asked or written. died is closed
 // then, and whoever waits for the answer to a press has none.
 func (h *Home) DiesAt(n int) (died <-chan struct{}) {
+	return h.DiesOnce(func(string) bool { n--; return n == 0 })
+}
+
+// DiesOnce is DiesAt for the first step that here answers true for. It is told each step
+// until then, on the goroutine that copies.
+func (h *Home) DiesOnce(here func(step string) bool) (died <-chan struct{}) {
 	gone := make(chan struct{})
-	h.On(func(string) {
-		if n--; n != 0 {
+	h.On(func(step string) {
+		if !here(step) {
 			return
 		}
 		h.Job.mu.Lock()

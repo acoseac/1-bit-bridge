@@ -52,7 +52,8 @@ type Result struct {
 	Digest string
 	// At is when the outcome was found, zero for a file without one: for the
 	// library's word the moment of its answer, which the last look at home then
-	// bore out. A run that finds the outcome in its record hands that time on.
+	// bore out. A run that finds the outcome in its record, or hears the same of the
+	// file once more, hands that time on.
 	At  time.Time
 	Err error // why a file is unreadable, as Open or the read said it in this run
 }
@@ -78,7 +79,7 @@ type Batch struct {
 	// library answered instead of what it was asked for, or that it gave no answer.
 	Sleep func(ctx context.Context, d time.Duration, why SessionError)
 	// Moved is told whenever the library has taken more of a file, or a commit
-	// has settled one that had no outcome in this run before.
+	// has settled one that had no outcome before.
 	Moved func()
 	// Now dates an outcome.
 	Now func() time.Time
@@ -126,7 +127,7 @@ type session struct {
 	by      *http.Transport
 	buf     []byte
 	chunk   int64
-	settled int // files that have had an outcome in this run, each counted once
+	settled int // files that got their first outcome in this run
 }
 
 // Send brings the files of a batch into the library in one upload session. It
@@ -182,6 +183,10 @@ func (s *session) run(ctx context.Context) error {
 	default:
 		s.rec = *before
 		s.rec.Files = slices.Clone(before.Files)
+		for i, f := range s.rec.Files {
+			s.files[i].settled = f.Outcome != ""
+			s.files[i].told = f.Outcome == OutcomeCopied || f.Outcome == OutcomeReceived
+		}
 	}
 	if !s.pending() {
 		// The end of the session first: while the library is out of reach this run
@@ -194,6 +199,9 @@ func (s *session) run(ctx context.Context) error {
 		return err
 	}
 	ended, err := s.work(ctx)
+	if err == nil {
+		err = s.readAgain(ctx)
+	}
 	s.lastLook()
 	if err == nil && s.rec.Session != "" {
 		err = s.save()
@@ -216,8 +224,9 @@ func (s *session) end(ctx context.Context) error {
 	return err
 }
 
-// readAgain is for a record in which every file has its outcome. A run after a
-// restart says that a file is copied only once it has read it itself.
+// readAgain reads what the record of an earlier run calls copied and this run has not
+// read yet, whether or not there was anything else to do: a run says that a file is
+// copied only once it has read it itself.
 func (s *session) readAgain(ctx context.Context) error {
 	for i, f := range s.rec.Files {
 		if f.Outcome == OutcomeCopied {
@@ -619,8 +628,9 @@ var states = map[string]Outcome{
 }
 
 // judge settles the files a commit's answer speaks of and leaves those it
-// failed. A file that an earlier commit of this run was asked about is judged
-// anew: the library can have lost it since. ended says that it failed none,
+// failed. A file that an earlier commit spoke of, in this run or in the one whose
+// record this is, is judged anew: the library can have lost it since. One that it
+// says the same of as then keeps the time of that. ended says that it failed none,
 // whoever's outcome that was, which ends the session.
 func (s *session) judge(ctx context.Context, got []wireFile) (ended bool, err error) {
 	at, left, err := s.pair(got)
@@ -639,6 +649,7 @@ func (s *session) judge(ctx context.Context, got []wireFile) (ended bool, err er
 			continue // it was settled at home, whatever the library made of it
 		}
 		// What the commit before this one said of it is no longer the last word.
+		was := *f
 		f.Outcome, f.Reason, f.At, file.told = "", "", time.Time{}, false
 		switch {
 		case as == "":
@@ -661,6 +672,9 @@ func (s *session) judge(ctx context.Context, got []wireFile) (ended bool, err er
 		}
 		s.settle(i, as, one.Reason)
 		f.At, file.told = said, true // not of the reading that came after the answer
+		if f.Outcome == was.Outcome {
+			f.At = was.At
+		}
 	}
 	return ended, nil
 }

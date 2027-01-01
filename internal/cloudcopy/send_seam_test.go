@@ -32,3 +32,6 @@ func Named(address string) string {
 
 // ChangeTime is changeTime.
 func ChangeTime(info fs.FileInfo) int64 { return changeTime(info) }
+
+// Anew is anew.
+func Anew(rec *SessionRecord) *SessionRecord { return anew(rec) }

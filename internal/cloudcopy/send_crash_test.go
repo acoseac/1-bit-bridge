@@ -337,6 +337,95 @@ func TestAnOutcomeKeepsItsTime(t *testing.T) {
 	is(results, 2, 24, 2, 1, 2)
 }
 
+// TestARestartWithAFileStillToSettle: a run died between its last save and its caller's own
+// word. Its record calls a.flac copied, and the caller has b.flac, which had changed at home,
+// judged again (Anew). So the next run has something to settle, and asks for the commit once
+// more, of a session that is still there or of one that the first commit had ended. a.flac is
+// read at home again all the same, and keeps its time where the library says the same of it as
+// then. What else the library says of it now counts; where it says nothing, a.flac stays what
+// it was.
+func TestARestartWithAFileStillToSettle(t *testing.T) {
+	again := func(change func(f map[string]any)) trick {
+		return altered(func(in map[string]any) { change(files(in)[0]) })
+	}
+	gone := func(t *testing.T, a *attic) { // and nobody knows the session any more
+		a.ahead.Store(int64(8 * 24 * time.Hour))
+		if _, err := a.mgr.Sweep(); err != nil {
+			t.Error(err)
+		}
+	}
+	for name, c := range map[string]struct {
+		down   func(*testing.T, *attic, *home) // what happens while the bridge is down
+		commit trick                           // what becomes of the commit that is asked for again
+		keeps  bool                            // a.flac its time
+		there  [2]string                       // the outcomes and the requests, with a session that is there
+		ended  [2]string                       // and with one that has ended
+	}{
+		"nothing happened": {keeps: true, there: [2]string{"copied changed", "commit status delete"}, ended: [2]string{"copied changed", "commit"}},
+		"it changed at home": {down: func(_ *testing.T, _ *attic, h *home) { h.write("a.flac", music("one more", aChunk+1)) },
+			there: [2]string{"changed changed", "commit status delete"}, ended: [2]string{"changed changed", "commit"}},
+		"it is gone from the library": {down: func(_ *testing.T, a *attic, _ *home) { a.loses("a.flac") },
+			there: [2]string{"copied changed", "commit status a@0 a@1 commit delete"}, ended: [2]string{"unknown changed", "commit status"}},
+		"another file is in its place": {down: func(_ *testing.T, a *attic, _ *home) { a.loses("a.flac"); a.put("a.flac", "another program's") },
+			there: [2]string{"other changed", "commit status delete"}, ended: [2]string{"other changed", "commit"}},
+		"the library has not stored it after all": {commit: again(func(f map[string]any) { f["state"] = "received" }),
+			there: [2]string{"received changed", "commit status delete"}, ended: [2]string{"received changed", "commit"}},
+		"the library has other bytes": {commit: again(func(f map[string]any) { f["sha256"] = strings.Repeat("0", 64) }),
+			there: [2]string{"other changed", "commit status delete"}, ended: [2]string{"other changed", "commit"}},
+		"the library knows no such session": {down: func(t *testing.T, a *attic, _ *home) { gone(t, a) }, keeps: true,
+			there: [2]string{"copied unknown", "commit"}, ended: [2]string{"copied unknown", "commit"}},
+		"nor is the file the same at home": {down: func(t *testing.T, a *attic, h *home) { gone(t, a); h.write("a.flac", music("one more", aChunk+1)) },
+			there: [2]string{"changed unknown", "commit"}, ended: [2]string{"changed unknown", "commit"}},
+	} {
+		for _, ended := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, with a session that has ended: %v", name, ended), func(t *testing.T) {
+				a, l, h := pair(t)
+				first := time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)
+				clock := first
+				h.now = func() time.Time { return clock }
+				h.write("a.flac", music("a", aChunk+1))
+				h.write("b.flac", music("b", aChunk+1))
+				change := meanwhile(func() { h.write("b.flac", music("another", aChunk+1)) })
+				if ended {
+					l.on("commit", change)
+				} else {
+					l.on("chunk", pass, pass, change)
+				}
+				h.at = nth("saved", 4, func() { panic(died{}) })
+				if _, err := h.send(t.Context(), h.batch("a.flac", "b.flac")); err != errDied {
+					t.Fatal(err)
+				}
+				if got := string(h.record.Files[0].Outcome + " " + h.record.Files[1].Outcome); got != "copied changed" {
+					t.Fatalf("the record says %s", got)
+				}
+				l.forget()
+				h.at, h.record, h.moved, clock = func(string) {}, cloudcopy.Anew(h.record), 0, first.Add(24*time.Hour)
+				if c.down != nil {
+					c.down(t, a, h)
+				}
+				if c.commit != nil {
+					l.on("commit", c.commit)
+				}
+				want := c.there
+				if ended {
+					want = c.ended
+				}
+				results := h.becomes(want[0], h.batch("a.flac", "b.flac"))
+				l.asks(want[1])
+				if at := map[bool]time.Time{true: first, false: clock}[c.keeps]; !results[0].At.Equal(at) {
+					t.Errorf("a.flac is %s at %v, want %v", results[0].Outcome, results[0].At, at)
+				}
+				if h.moved != 0 && name == "nothing happened" && !ended {
+					t.Errorf("what was known already is called a step forward, %d times", h.moved)
+				}
+				if left := a.sessions(); len(left) != 0 {
+					t.Errorf("%d sessions are left", len(left))
+				}
+			})
+		}
+	}
+}
+
 // quietly is a test that a helper's complaint about one thing does not fail.
 type quietly struct{ testing.TB }
 
