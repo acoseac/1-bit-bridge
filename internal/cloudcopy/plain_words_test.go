@@ -51,7 +51,7 @@ func sentences(t *testing.T, v any) (all []string) {
 // "plan". They are walked as they stand, and as the three statuses put them together.
 func TestWhatTheConsoleSaysHasNoPlanInIt(t *testing.T) {
 	all := []string{notOnDisk, signOutNotOnDisk, checkTheDisk, mayNotFit, copyLeft, copyNotPartOf, saidStuck, saidNoName}
-	for _, words := range []map[string]said{stateWords, reasonWords, planWords, stopWords, copyWords, copyReasons} {
+	for _, words := range []map[string]said{stateWords, phoneWords, reasonWords, planWords, stopWords, copyWords, copyReasons} {
 		for _, w := range words {
 			all = append(all, w.is, w.next)
 		}
@@ -76,7 +76,10 @@ func TestWhatTheConsoleSaysHasNoPlanInIt(t *testing.T) {
 	}
 	for _, state := range []string{PlanMaking, PlanCancelled} {
 		h := &planHead{State: state, Kind: ChoiceAlbums}
-		all = append(all, sentences(t, (&Job{rec: signedIn, saved: true, plans: &planner{last: h, files: 7, asked: 3}}).PlanStatus(t.Context(), here))...)
+		for _, blind := range []bool{false, true} {
+			j := &Job{rec: signedIn, saved: true, blind: blind, plans: &planner{last: h, files: 7, asked: 3}}
+			all = append(all, sentences(t, Heard(j.PlanStatus(t.Context(), Console(), here)))...)
+		}
 	}
 	for reason := range stopWords {
 		all = append(all, sentences(t, (&planHead{State: PlanStopped, Reason: reason, Folder: "Attic"}).status())...)
@@ -85,7 +88,7 @@ func TestWhatTheConsoleSaysHasNoPlanInIt(t *testing.T) {
 	// A copy in each state, and for each reason where it has one.
 	copied := func(state, reason string) {
 		h := &copyHead{plan: &planHead{Kind: ChoicePlaylists}, State: state, Reason: reason, Folder: "Attic", Short: 5}
-		all = append(all, sentences(t, (&Job{plans: &planner{copy: h}}).CopyStatus())...)
+		all = append(all, sentences(t, Heard((&Job{plans: &planner{copy: h}}).CopyStatus(Console())))...)
 	}
 	for state := range copyWords {
 		copied(state, "")
@@ -101,9 +104,20 @@ func TestWhatTheConsoleSaysHasNoPlanInIt(t *testing.T) {
 	// Neither of them, signed in and not.
 	for _, rec := range []record{{}, signedIn} {
 		j := &Job{rec: rec, saved: true, plans: &planner{}}
-		all = append(all, sentences(t, j.PlanStatus(t.Context(), here))...)
-		all = append(all, sentences(t, j.CopyStatus())...)
-		all = append(all, sentences(t, j.Status())...)
+		all = append(all, sentences(t, Heard(j.PlanStatus(t.Context(), Console(), here)))...)
+		all = append(all, sentences(t, Heard(j.CopyStatus(Console())))...)
+		all = append(all, sentences(t, j.Status(Console()))...)
+	}
+
+	// A phone's sign-in at each step, as that phone and as the console read it.
+	const phone = pairing("0123456789ab")
+	for _, step := range []string{stepAsking, stepWaiting, stepIssued, stepActive, stepEnding} {
+		for _, blind := range []bool{false, true} {
+			j := &Job{rec: record{step: step, byToken: phone}, saved: true, blind: blind, clock: wallClock(), plans: &planner{}}
+			for _, by := range []Caller{Console(), {phone: phone}} {
+				all = append(all, sentences(t, j.Status(by))...)
+			}
+		}
 	}
 
 	had := map[string]bool{}
@@ -130,7 +144,7 @@ func TestARoomThatIsTooSmallIsNoNumberInASentence(t *testing.T) {
 	}
 	for _, state := range []string{CopyPaused, CopyPausing} {
 		h := &copyHead{plan: plan, State: state, Reason: reasonFull, Kind: KindFull, Short: short, Began: time.Unix(1, 0)}
-		st := (&Job{plans: &planner{copy: h}}).CopyStatus()
+		st := Heard((&Job{plans: &planner{copy: h}}).CopyStatus(Console()))
 		if w := h.words(); st.ShortBytes != short || st.Message != w.is || w.is == copyWords[state].is || number(w.is) || number(w.next) {
 			t.Errorf("of a shortage of %d bytes a copy that is %s says %q and %q, and beside it %d", short, state, w.is, w.next, st.ShortBytes)
 		}

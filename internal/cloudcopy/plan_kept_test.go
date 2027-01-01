@@ -69,7 +69,7 @@ func keeps(t *testing.T, h *cloudcopy.Home, files map[string]string) {
 func signOut(t *testing.T, h *cloudcopy.Home) {
 	t.Helper()
 	h.Script.Answer("revoke")
-	if _, err := h.Job.SignOut(t.Context(), false); err != nil {
+	if _, err := h.Job.SignOut(t.Context(), cloudcopy.Console(), false); err != nil {
 		t.Fatal(err)
 	}
 	h.Rests()
@@ -87,10 +87,10 @@ func noPlan(t *testing.T, h *cloudcopy.Home, was string) {
 	if st := h.Status(); st.State != cloudcopy.PlanNone || st.Before != nil || st.Next != "Sign in to 1-bit Cloud first." {
 		t.Errorf("after the sign-out the plan says %+v", st)
 	}
-	if _, err := h.Job.PlanFiles(t.Context(), h.Here(), was, cloudcopy.GroupToSend, ""); !errors.Is(err, cloudcopy.ErrNoPlan) {
+	if _, err := h.Job.PlanFiles(t.Context(), cloudcopy.Console(), h.Here(), was, cloudcopy.GroupToSend, ""); !errors.Is(err, cloudcopy.ErrNoPlan) {
 		t.Errorf("its files are answered %v", err)
 	}
-	if err := h.Job.Plan(h.Here(), cloudcopy.Choice{}); !errors.Is(err, cloudcopy.ErrNotSignedIn) {
+	if err := h.Job.Plan(cloudcopy.Console(), h.Here(), cloudcopy.Choice{}); !errors.Is(err, cloudcopy.ErrNotSignedIn) {
 		t.Errorf("another plan is answered %v", err)
 	}
 }
@@ -154,7 +154,7 @@ func TestAPlanOfAnotherSignInIsNone(t *testing.T) {
 	} {
 		restart(change)
 		h.Stopped("other-sign-in", "")
-		if _, err := h.Job.PlanFiles(t.Context(), h.Here(), made.ID, cloudcopy.GroupToSend, ""); !errors.Is(err, cloudcopy.ErrNoPlan) {
+		if _, err := h.Job.PlanFiles(t.Context(), cloudcopy.Console(), h.Here(), made.ID, cloudcopy.GroupToSend, ""); !errors.Is(err, cloudcopy.ErrNoPlan) {
 			t.Errorf("%v: its files are answered %v", change, err)
 		}
 		restart(mine)

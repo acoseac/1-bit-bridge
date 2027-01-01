@@ -34,10 +34,11 @@ const (
 	pageOrigin = "http://127.0.0.1:7789"
 )
 
-// routes are the sign-in's three, the plan's four and the copy's six, each with a body
+// routes are the sign-in's four, the plan's four and the copy's six, each with a body
 // that it takes.
 var routes = []struct{ method, route, body string }{
 	{http.MethodGet, "status", ""},
+	{http.MethodPost, "stands", ""},
 	{http.MethodPost, "sign-in", ""},
 	{http.MethodPost, "sign-out", ""},
 	{http.MethodGet, "plan", ""},
@@ -344,6 +345,7 @@ func TestAPressTakesNoOtherBody(t *testing.T) {
 	name := copyNamed("any", "2000-01-01T00:00:00Z")
 	sentences := map[string]bool{}
 	for route, bodies := range map[string][]string{
+		"stands":      {`[]`, `{"name":"x"}`, `{}{}`, `{`, ` `},
 		"sign-in":     {`[]`, `"x"`, `{"name":"x"}`, `{"forget":true}`, `{}{}`, `{} x`, `{`, ` `},
 		"sign-out":    {`[true]`, `true`, `{"forget":"yes"}`, `{"forget":1}`, `{"forget":true,"other":1}`, `{"forget":true}{}`, `{"forget":true`, `{"forget":true}` + strings.Repeat(" ", 1<<20)},
 		"copy":        {`[]`, `"any"`, `{"plan":1}`, `{"plan":["any"]}`, `{"id":"any"}`, `{"plan":"any","sources":["Music"]}`, `{"plan":"any"}{}`, `{"plan":"any"`},

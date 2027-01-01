@@ -26,10 +26,13 @@ import (
 
 // pair2 is a plan that is ready, of two files that are to be sent, the first of them in
 // three chunks.
-func pair2(t *testing.T) *scene {
+func pair2(t *testing.T) *scene { t.Helper(); return pairOf(t, "") }
+
+// pairOf is pair2 with a sign-in that a phone called phone made.
+func pairOf(t *testing.T, phone string) *scene {
 	t.Helper()
 	c := newCloud(t)
-	h := c.home()
+	h := c.homeOf(phone)
 	s := &scene{cloud: c, home: h, sent: map[string]string{"A/1.flac": music("1", 2*aChunk+7), "A/2.flac": "a short song"},
 		want: cloudcopy.Fates{cloudcopy.OutcomeCopied: {"Music/A/1.flac", "Music/A/2.flac"}}}
 	for name, body := range s.sent {
@@ -60,7 +63,7 @@ func (s *scene) waits() func() []waited {
 	var mu sync.Mutex
 	var all []waited
 	s.home.Hands.Free(func(d time.Duration) {
-		st := s.home.Job.CopyStatus()
+		st := cloudcopy.Heard(s.home.Job.CopyStatus(cloudcopy.Console()))
 		mu.Lock()
 		defer mu.Unlock()
 		all = append(all, waited{d, st})
@@ -268,7 +271,7 @@ func TestFilesThatTurnStoredAreProgress(t *testing.T) {
 	})
 	var asked, early atomic.Int64
 	h.Hands.Free(func(d time.Duration) {
-		st := h.Job.CopyStatus()
+		st := cloudcopy.Heard(h.Job.CopyStatus(cloudcopy.Console()))
 		if d < time.Minute || d > 5*time.Minute || st.State != cloudcopy.CopyWaiting || st.Reason != "library-storing" {
 			t.Errorf("a wait of %v while the copy is %s", d, brief(st))
 		}
@@ -314,7 +317,7 @@ func TestALibraryThatStoresNothingPausesTheCopy(t *testing.T) {
 				h.Comes(cloudcopy.CopyWaiting, cloudcopy.CopyPaused)
 				press(t, func() error { return h.Cancel(t.Context()) })
 				st = h.Comes(cloudcopy.CopyCancelled)
-				goes = func() error { return h.Job.StartCopy(t.Context(), h.Here(), st.PlanID) }
+				goes = func() error { return h.Job.StartCopy(t.Context(), cloudcopy.Console(), h.Here(), st.PlanID) }
 			} else if st = h.Pauses("library-storing", ""); h.Hands.Now().Sub(*st.StartedAt) < 24*time.Hour {
 				t.Errorf("after %v the copy is %s", h.Hands.Now().Sub(*st.StartedAt), brief(st))
 			}
@@ -428,7 +431,7 @@ func TestALibraryThatDoesNotSayItsRoomIsSentTo(t *testing.T) {
 	s.answers("capacity", wrote(http.StatusOK, `{"availableBytes":null,"maxFileBytes":1048576,"maxSessionFiles":100}`))
 	here := s.home.Here()
 	here.Playing = nil
-	if err := s.home.Job.StartCopy(t.Context(), here, s.home.Status().ID); err != nil {
+	if err := s.home.Job.StartCopy(t.Context(), cloudcopy.Console(), here, s.home.Status().ID); err != nil {
 		t.Fatal(err)
 	}
 	s.ends(nil)
@@ -570,7 +573,7 @@ func TestAPlanThatDoesNotHoldStopsTheCopy(t *testing.T) {
 				h.Restored()
 				h.Job.Ready(h.Here())
 				if h.Copy().State == cloudcopy.CopyNone { // the press was not on the disk
-					if err := h.Job.StartCopy(t.Context(), h.Here(), h.Status().ID); !errors.Is(err, cloudcopy.ErrNoPlan) {
+					if err := h.Job.StartCopy(t.Context(), cloudcopy.Console(), h.Here(), h.Status().ID); !errors.Is(err, cloudcopy.ErrNoPlan) {
 						t.Errorf("a plan from before the restore is answered %v", err)
 					}
 					return
@@ -598,10 +601,10 @@ func TestAPlanThatDoesNotHoldStopsTheCopy(t *testing.T) {
 			if err := h.Resume(t.Context()); !errors.Is(err, cloudcopy.ErrNotPaused) {
 				t.Errorf("a resume is answered %v", err)
 			}
-			if err := h.Job.StartCopy(t.Context(), h.Here(), st.PlanID); !errors.Is(err, cloudcopy.ErrNoPlan) {
+			if err := h.Job.StartCopy(t.Context(), cloudcopy.Console(), h.Here(), st.PlanID); !errors.Is(err, cloudcopy.ErrNoPlan) {
 				t.Errorf("the same copy is answered %v", err)
 			}
-			if err := h.Job.MayPlan(); err != nil {
+			if err := h.Job.MayPlan(cloudcopy.Console()); err != nil {
 				t.Errorf("a new plan is answered %v", err)
 			}
 		})
@@ -629,7 +632,7 @@ func TestALibraryThatRefusesTheTokenEndsTheCopy(t *testing.T) {
 			if was := s.was(); was[len(was)-1] != what || slices.Contains(was[:len(was)-1], what) && what != "chunk" {
 				t.Errorf("the library was asked %q", was)
 			}
-			if _, err := h.Job.CopyFiles(t.Context(), st.PlanID, cloudcopy.OutcomeCopied, ""); !errors.Is(err, cloudcopy.ErrNoCopy) {
+			if _, err := h.Job.CopyFiles(t.Context(), cloudcopy.Console(), st.PlanID, cloudcopy.OutcomeCopied, ""); !errors.Is(err, cloudcopy.ErrNoCopy) {
 				t.Errorf("its files are answered %v", err)
 			}
 			if err := h.Resume(t.Context()); !errors.Is(err, cloudcopy.ErrNotPaused) {
@@ -645,7 +648,7 @@ func TestWhatAPressOnACopyIsRefusedFor(t *testing.T) {
 	s := pair2(t)
 	h := s.home
 	id := h.Status().ID
-	start := func(id string) error { return h.Job.StartCopy(t.Context(), h.Here(), id) }
+	start := func(id string) error { return h.Job.StartCopy(t.Context(), cloudcopy.Console(), h.Here(), id) }
 	resume := func() error { return h.Resume(t.Context()) }
 	want := func(what string, got, want error) {
 		t.Helper()
@@ -667,7 +670,7 @@ func TestWhatAPressOnACopyIsRefusedFor(t *testing.T) {
 	want("a cancel without a copy", h.Cancel(t.Context()), cloudcopy.ErrNoCopy)
 	gone, cancel := context.WithCancel(t.Context())
 	cancel()
-	want("a copy where the index cannot be read", h.Job.StartCopy(gone, h.Here(), id), context.Canceled)
+	want("a copy where the index cannot be read", h.Job.StartCopy(gone, cloudcopy.Console(), h.Here(), id), context.Canceled)
 	none()
 
 	h.Resolver.SetRoots([]string{h.At("Music"), h.At("More")})
@@ -704,10 +707,10 @@ func TestWhatAPressOnACopyIsRefusedFor(t *testing.T) {
 	cloudcopy.Within(t, held.Here, "the first chunk")
 	want("a second copy", start(id), cloudcopy.ErrCopying)
 	want("a resume of a copy that is not paused", resume(), cloudcopy.ErrNotPaused)
-	want("a plan while a copy is made", h.Job.MayPlan(), cloudcopy.ErrCopying)
-	want("the same, by its press", h.Job.Plan(h.Here(), cloudcopy.Choice{Kind: cloudcopy.ChoiceSources, From: h.Resolver.Snapshot()}), cloudcopy.ErrCopying)
+	want("a plan while a copy is made", h.Job.MayPlan(cloudcopy.Console()), cloudcopy.ErrCopying)
+	want("the same, by its press", h.Job.Plan(cloudcopy.Console(), h.Here(), cloudcopy.Choice{Kind: cloudcopy.ChoiceSources, From: h.Resolver.Snapshot()}), cloudcopy.ErrCopying)
 	want("a pause", h.Pause(t.Context()), nil)
-	want("a plan while a copy is paused", h.Job.MayPlan(), cloudcopy.ErrCopying)
+	want("a plan while a copy is paused", h.Job.MayPlan(cloudcopy.Console()), cloudcopy.ErrCopying)
 	want("a copy while one is paused", start(id), cloudcopy.ErrCopying)
 	want("a second pause", h.Pause(t.Context()), nil)
 	h.Pauses("", "")
@@ -718,7 +721,7 @@ func TestWhatAPressOnACopyIsRefusedFor(t *testing.T) {
 	want("a cancel of it", h.Cancel(t.Context()), nil)
 	h.Finishes(s.want)
 	want("a copy of a plan that is copied", start(id), cloudcopy.ErrNothingToCopy)
-	want("a plan after a copy", h.Job.MayPlan(), nil)
+	want("a plan after a copy", h.Job.MayPlan(cloudcopy.Console()), nil)
 
 	h.Hands.Free(nil)
 	signOut(t, h)
@@ -729,14 +732,14 @@ func TestWhatAPressOnACopyIsRefusedFor(t *testing.T) {
 		t.Errorf("without a sign-in the next step is %q", st.Next)
 	}
 	off := cloudcopy.WithoutLock()
-	for what, err := range map[string]error{"copy": off.StartCopy(t.Context(), h.Here(), id), "pause": off.PauseCopy(t.Context(), cloudcopy.CopyName{}),
-		"resume": off.ResumeCopy(t.Context(), h.Here(), cloudcopy.CopyName{}), "cancel": off.CancelCopy(t.Context(), cloudcopy.CopyName{})} {
+	for what, err := range map[string]error{"copy": off.StartCopy(t.Context(), cloudcopy.Console(), h.Here(), id), "pause": off.PauseCopy(t.Context(), cloudcopy.Console(), cloudcopy.CopyName{}),
+		"resume": off.ResumeCopy(t.Context(), cloudcopy.Console(), h.Here(), cloudcopy.CopyName{}), "cancel": off.CancelCopy(t.Context(), cloudcopy.Console(), cloudcopy.CopyName{})} {
 		want("without the lock a "+what, err, cloudcopy.ErrUnavailable)
 	}
-	if st := off.CopyStatus(); st.State != cloudcopy.StateUnavailable || st.Reason == "" || st.Message == "" {
+	if st := cloudcopy.Heard(off.CopyStatus(cloudcopy.Console())); st.State != cloudcopy.StateUnavailable || st.Reason == "" || st.Message == "" {
 		t.Errorf("without the lock the copy is %s", brief(st))
 	}
-	if _, err := off.CopyFiles(t.Context(), id, cloudcopy.OutcomeCopied, ""); !errors.Is(err, cloudcopy.ErrUnavailable) {
+	if _, err := off.CopyFiles(t.Context(), cloudcopy.Console(), id, cloudcopy.OutcomeCopied, ""); !errors.Is(err, cloudcopy.ErrUnavailable) {
 		t.Errorf("without the lock its files are answered %v", err)
 	}
 	off.Ready(h.Here())

@@ -2,11 +2,12 @@
 // start, follow. layout.html loads this file beside app.js, whose helpers it uses and
 // whose dispatchPageInit calls initCloud whenever the page is shown.
 //
-// Three GETs say how the sign-in, the plan and the copy stand. The page shows that, and
-// keeps nothing of its own but what is being chosen. What it starts adds files to a library
-// elsewhere and can't be called back, so the press that starts a copy names the plan whose
-// figures are drawn. Names and reasons come from files and from other servers: they are set
-// as text, never as markup.
+// Three GETs say how the sign-in, the plan and the copy stand, and ask nobody but this bridge.
+// The page shows that, and keeps nothing of its own but what is being chosen. Whether 1-bit
+// Cloud still has the permission is asked for once, as the page is opened or shown again
+// (stands). What the page starts adds files to a library elsewhere and can't be called back, so
+// the press that starts a copy names the plan whose figures are drawn. Names and reasons come
+// from files, from phones and from other servers: they are set as text, never as markup.
 
 "use strict";
 
@@ -43,6 +44,7 @@ function initCloud() {
   let shut = ""; // why no part can be shown any more: OUT, or the bridge's words
   let fault = null; // what came of a press that was refused or got no answer
   let awaited = null; // a press for a plan got no answer: which plan was there before, and until when to look
+  let owed = true; // the page was opened or shown again, and nothing has come of stands since
 
   // What is drawn.
   let shown = {}; // the parts
@@ -129,14 +131,15 @@ function initCloud() {
   }
 
   // pace is when to ask again: soon where something ends by itself, and not at all where
-  // only a press can change something.
+  // only a press can change something. A sign-in with a reason beside it waits for something
+  // that passes by itself.
   function pace() {
     const { sign, plan, copy } = now;
     if (["asking", "waiting", "fetching", "ending"].includes(sign.state)) return FAST;
     if (["signed-out", "unavailable"].includes(sign.state)) return 0;
     if (plan.state === "making" || ["running", "pausing", "cancelling"].includes(copy.state)) return FAST;
     if (awaited && Date.now() < awaited.until) return FAST;
-    const rests = sign.state === "signed-in" && ["none", ...OVER].includes(copy.state) &&
+    const rests = sign.state === "signed-in" && !sign.reason && ["none", ...OVER].includes(copy.state) &&
       ["none", "ready", "cancelled", "stopped"].includes(plan.state);
     return rests ? 0 : SLOW;
   }
@@ -182,6 +185,29 @@ function initCloud() {
     if (awaited && now.plan.id && now.plan.id !== awaited.before) arrived();
     draw();
     again(pace());
+    if (owed) stands();
+  }
+
+  // back is for whoever returns to the page: how things stand may be long ago by then.
+  function back() {
+    owed = !document.hidden;
+    look();
+  }
+
+  // stands has a bridge that is signed in ask 1-bit Cloud whether the permission still stands:
+  // whoever ended it in their account did so without this bridge. Nothing here waits for the
+  // answer, and nothing is said of a question that failed, which changes nothing.
+  async function stands() {
+    owed = false;
+    if (now.sign.state !== "signed-in") return;
+    try {
+      const sign = stated(await within(READ, (s) => API.post("/api/cloud-copy/stands", {}, s), signal));
+      if (sign.state === "signed-in" || signal.aborted) return;
+      owed = pressing; // no look goes out beside a press, so the answer to that brings it up again
+      look();
+    } catch {
+      // The next look says what is wrong, if anything is.
+    }
   }
 
   // arrived ends the choice once the plan that a press was for is there. The address has done
@@ -326,7 +352,10 @@ function initCloud() {
   function drawAccount(sign) {
     const code = (sign.state === "waiting" && sign.code) || "";
     const letters = code && `The code, letter by letter: ${[...code].map((c) => (c === "-" ? "dash" : c)).join(", ")}.`;
+    const phone = sign.phone || ""; // whose the sign-in is, where it isn't this console's
     say("name", sign.libraryName);
+    fill("phone", phone, () => (phone ? ["Set up on ", name(phone), "."] : []));
+    el("phone").hidden = !phone;
     say("account-message", sign.message);
     say("code-shown", code);
     say("code-spoken", letters);
@@ -336,12 +365,12 @@ function initCloud() {
 
     let word = "Sign out";
     if (sign.state === "signed-out") word = "Sign in";
-    else if (code || ["asking", "fetching"].includes(sign.state)) word = "Cancel";
+    else if (code || ["asking", "fetching"].includes(sign.state) || (phone && sign.state === "waiting")) word = "Cancel";
     else if (["ending", "unavailable"].includes(sign.state)) word = ""; // a press would do nothing
     say("sign", word);
     el("sign").classList.toggle("primary", word === "Sign in");
     el("forget").hidden = !sign.mayForget;
-    return [[sign.state, sign.reason, code], [sign.message, letters, sign.next]];
+    return [[sign.state, sign.reason, code, phone], [phone && `Set up on ${phone}.`, sign.message, letters, sign.next]];
   }
 
   function drawPlan(plan) {
@@ -734,9 +763,9 @@ function initCloud() {
     if (e.repeat && e.key === "Enter") e.preventDefault();
   }, true);
 
-  on(document, "visibilitychange", look);
+  on(document, "visibilitychange", back);
   on(window, "pageshow", (e) => {
-    if (e.persisted) look();
+    if (e.persisted) back();
   });
   signal.addEventListener("abort", () => {
     clearTimeout(timer);

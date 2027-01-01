@@ -1,6 +1,7 @@
 package cloudcopy
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/acoseac/1-bit-bridge/internal/auth"
 	"github.com/acoseac/1-bit-bridge/internal/config"
 	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 	"github.com/acoseac/1-bit-bridge/internal/logging"
@@ -28,35 +30,40 @@ var (
 )
 
 const (
-	tooOften  = time.Minute      // after a 429, which names no time
-	pressWait = 10 * time.Second // how long a sign-out waits for its first write
-	idle      = time.Duration(-1)
+	tooOften    = time.Minute      // after a 429, which names no time
+	pressWait   = 10 * time.Second // how long a sign-out waits for its first write, and a Stands for its answer
+	standsEvery = 10 * time.Second // between two questions whether the permission still stands
+	idle        = time.Duration(-1)
 )
 
-// clock is what the goroutine waits by; after idle nothing is ever due.
+// clock is what the goroutines wait by; after idle nothing is ever due. tick is after
+// for the looks at a pairing alone.
 type clock struct {
-	now   func() time.Time
-	after func(time.Duration) (due <-chan time.Time, stop func() bool)
+	now         func() time.Time
+	after, tick func(time.Duration) (due <-chan time.Time, stop func() bool)
 }
 
 func wallClock() clock {
-	return clock{now: time.Now, after: func(d time.Duration) (<-chan time.Time, func() bool) {
+	after := func(d time.Duration) (<-chan time.Time, func() bool) {
 		if d == idle {
 			return nil, func() bool { return false }
 		}
 		t := time.NewTimer(d)
 		return t.C, t.Stop
-	}}
+	}
+	return clock{now: time.Now, after: after, tick: after}
 }
 
-// Job is the bridge's one sign-in and the goroutine that moves it on, with the
-// one beside it that makes plans (planner). The first alone writes the file and
-// asks the service, one after the other and with no lock held; a press (SignIn,
+// Job is the bridge's one sign-in and the goroutine that moves it on, with one
+// beside it that makes plans (planner) and one that looks whether the phone it
+// belongs to is still paired (watch). The first alone writes the file and asks
+// the service, one after the other and with no lock held; a press (SignIn,
 // SignOut) changes the state in memory, ends the request under way and wakes it.
 type Job struct {
 	dir    string
 	client *client
 	clock  clock
+	paired func(ctx context.Context, id string) (name string, there bool, err error) // auth.Store.Paired
 	done   chan struct{}
 	broken string   // why the feature is off, "" where it runs
 	plans  *planner // nil where the feature is off
@@ -65,7 +72,7 @@ type Job struct {
 	backoff   time.Duration // the last wait after a failure, 0 after none
 	backoffOf uint64        // the press it belongs to
 	notBefore time.Time     // the service wants no new asking until then
-	logged    Status        // the state the log has
+	logged    outline       // the state the log has
 
 	mu      sync.Mutex
 	rec     record
@@ -77,20 +84,34 @@ type Job struct {
 	wake    chan struct{}
 	cancel  context.CancelFunc // ends the request under way
 	tried   chan struct{}      // closed, and replaced, once a write was tried
+
+	// Of the phone whose sign-in rec is (pairing.go), under mu as well.
+	phone   string        // what its pairing was called at the last look
+	doubts  uint64        // counts what asked for a look
+	looked  uint64        // and the doubts that the last look came after
+	blind   bool          // the last look could not read the pairings
+	known   chan struct{} // closed, and replaced, at each look's answer and at each press
+	doubted chan struct{} // wakes the goroutine that looks
+
+	// Whether the permission still stands (Stands), under mu as well.
+	standing chan struct{} // closed once that is answered; nil while nobody has asked
+	stood    time.Time     // when the service was asked last
 }
 
 // Start reads the sign-in that the data directory dir holds and goes on with
 // what an earlier press began, until ctx ends; ended is called once nothing of
 // the job runs any more. The caller holds the directory's lock until then: two
 // processes would undo each other's sign-out. A file that cannot be read is
-// left as it is, and turns this feature alone off.
-func Start(ctx context.Context, dir string, ended func()) *Job {
-	return start(ctx, dir, ended, newClient(service, transport()), wallClock())
+// left as it is, and turns this feature alone off. phones are the paired devices,
+// one of which a sign-in can belong to: it ends with that one's pairing.
+func Start(ctx context.Context, dir string, phones *auth.Store, ended func()) *Job {
+	return start(ctx, dir, phones, ended, newClient(service, transport()), wallClock())
 }
 
-func start(ctx context.Context, dir string, ended func(), c *client, by clock) *Job {
-	j := &Job{dir: dir, client: c, clock: by, done: make(chan struct{}),
-		wake: make(chan struct{}, 1), cancel: func() {}, tried: make(chan struct{})}
+func start(ctx context.Context, dir string, phones *auth.Store, ended func(), c *client, by clock) *Job {
+	j := &Job{dir: dir, client: c, clock: by, paired: phones.Paired, done: make(chan struct{}),
+		wake: make(chan struct{}, 1), cancel: func() {}, tried: make(chan struct{}),
+		known: make(chan struct{}), doubted: make(chan struct{}, 1)}
 	sweep(dir) // whatever the file holds: what a crash left holds the same secrets
 	rec, err := load(ctx, dir)
 	if err != nil {
@@ -105,13 +126,20 @@ func start(ctx context.Context, dir string, ended func(), c *client, by clock) *
 	// it is acted on: a file that is there may be one whose sync failed.
 	j.rec, j.saved = rec, rec.step == stepNone && !rec.forgotten || rec.step == stepActive
 	j.plans = newPlanner(ctx, j)
+	j.doubt()
+	phones.OnPairingEnd(func() {
+		j.mu.Lock()
+		defer j.mu.Unlock()
+		j.doubt()
+	})
 	go func() {
 		defer close(j.done)
 		defer ended()
-		var both sync.WaitGroup
-		both.Go(func() { j.run(ctx) })
-		both.Go(func() { j.plans.run(ctx) })
-		both.Wait()
+		var all sync.WaitGroup
+		all.Go(func() { j.run(ctx) })
+		all.Go(func() { j.plans.run(ctx) })
+		all.Go(func() { j.watch(ctx) })
+		all.Wait()
 	}()
 	return j
 }
@@ -125,7 +153,7 @@ func WithoutLock() *Job {
 func (j *Job) off(reason, cause string) *Job {
 	j.broken = reason
 	close(j.done)
-	logger.Warn("cloud copy: "+j.Status().Message, "reason", reason, "cause", cause)
+	logger.Warn("cloud copy: "+reasonWords[reason].is, "reason", reason, "cause", cause)
 	return j
 }
 
@@ -152,18 +180,20 @@ func (j *Job) library() (Library, bool) {
 }
 
 // SignIn starts a sign-in under name, what the owner's account will call this
-// bridge, where the one place for it is free.
-func (j *Job) SignIn(name string) (Status, error) {
+// bridge, where the one place for it is free. It belongs to by from then on.
+func (j *Job) SignIn(by Caller, name string) (Status, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	switch {
-	case j.broken != "":
-		return j.status(), ErrUnavailable
-	case j.rec.step != stepNone || !j.saved:
-		return j.status(), ErrTaken
+	if err := j.may(by); err != nil {
+		return j.status(by), err
 	}
-	j.pressed(record{step: stepAsking, name: name, forgotten: j.rec.forgotten}, true)
-	return j.status(), nil
+	if !j.free() {
+		return j.status(by), ErrTaken
+	}
+	j.phone, j.blind = "", false
+	j.pressed(record{step: stepAsking, byToken: by.phone, name: name, forgotten: j.rec.forgotten}, true)
+	j.doubt()
+	return j.status(by), nil
 }
 
 // SignOut ends the sign-in, whatever its step: from here on the token is given
@@ -172,32 +202,30 @@ func (j *Job) SignIn(name string) (Status, error) {
 // alone, so what it answers says whether the disk has the sign-out. With
 // forget, which only a sign-out that is under way takes, the bridge stops
 // asking the service: the permission may stay in the owner's account.
-func (j *Job) SignOut(ctx context.Context, forget bool) (Status, error) {
-	tried, err := j.signOut(forget)
+func (j *Job) SignOut(ctx context.Context, by Caller, forget bool) (Status, error) {
+	tried, err := j.signOut(by, forget)
 	if tried != nil {
-		ctx, cancel := context.WithTimeout(ctx, pressWait)
-		defer cancel()
-		select {
-		case <-tried:
-		case <-ctx.Done():
-		case <-j.done:
-		}
+		j.await(ctx, tried, pressWait)
+		j.back()
 	}
-	return j.Status(), err
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.status(by), cmp.Or(err, j.may(by))
 }
 
 // signOut makes the press, and answers what is closed once it was written, nil
 // where there is nothing to write.
-func (j *Job) signOut(forget bool) (<-chan struct{}, error) {
+func (j *Job) signOut(by Caller, forget bool) (<-chan struct{}, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	if err := j.may(by); err != nil {
+		return nil, err
+	}
 	switch step := j.rec.step; {
-	case j.broken != "":
-		return nil, ErrUnavailable
 	case step == stepNone:
 		return nil, nil
 	case step == stepEnding && forget:
-		j.pressed(record{reason: reasonForgotten, forgotten: true}, false)
+		j.pressed(record{byToken: j.rec.byToken, reason: reasonForgotten, forgotten: true}, false)
 	case forget:
 		return nil, ErrNotEnding
 	case step == stepEnding:
@@ -211,13 +239,73 @@ func (j *Job) signOut(forget bool) (<-chan struct{}, error) {
 	return j.tried, nil
 }
 
+// await waits for c to be closed: for most at the longest, and no longer than ctx
+// or the job lasts.
+func (j *Job) await(ctx context.Context, c <-chan struct{}, most time.Duration) {
+	select {
+	case <-c:
+	case <-time.After(most):
+	case <-ctx.Done():
+	case <-j.done:
+	}
+}
+
+// Stands has the service say whether the permission still stands, which its owner
+// can have ended in their account, and answers the status once it has, or after
+// pressWait. Only its word that the permission is over changes anything. Calls that
+// come together share one question, one that comes moments after the last is
+// answered without any, and without a sign-in nobody is asked.
+func (j *Job) Stands(ctx context.Context, by Caller) (Status, error) {
+	if answered := j.wonder(by); answered != nil {
+		j.await(ctx, answered, pressWait)
+		j.back()
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.status(by), j.may(by)
+}
+
+// wonder has the goroutine ask whether the permission stands (stands), and answers
+// what is closed once that is known, nil where there is nothing to wait for. The file
+// of a sign-in can lack the issue that the question names: that one is not asked about.
+func (j *Job) wonder(by Caller) <-chan struct{} {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if _, ok := j.library(); !ok || j.may(by) != nil || j.rec.issue == nil {
+		return nil
+	}
+	if j.standing == nil {
+		if since := j.clock.now().Sub(j.stood); !j.stood.IsZero() && since >= 0 && since < standsEvery {
+			return nil
+		}
+		j.standing = make(chan struct{})
+		j.rouse()
+	}
+	return j.standing
+}
+
+// answered lets whoever waits in Stands go, for a caller that holds mu.
+func (j *Job) answered() {
+	if j.standing != nil {
+		close(j.standing)
+		j.standing = nil
+	}
+}
+
 // pressed makes rec the state, for a caller that holds mu. A sign-in begins or
-// ends by it, so no plan outlives it.
+// ends by it, so no plan outlives it, and no question about the one before.
 func (j *Job) pressed(rec record, saved bool) {
 	j.set(rec, saved)
 	j.plans.forget()
 	j.press++
 	j.cancel()
+	j.heard()
+	j.answered()
+	j.rouse()
+}
+
+// rouse has the goroutine take its next turn, for a caller that holds mu.
+func (j *Job) rouse() {
 	select {
 	case j.wake <- struct{}{}:
 	default:
@@ -246,7 +334,9 @@ func (j *Job) run(ctx context.Context) {
 }
 
 // turn does what is due, a write and then the request that needs it on the
-// disk, and answers how long until the next: 0 for at once, idle for a press.
+// disk, and answers how long until the next: 0 for at once, idle for a press. A
+// request for a phone's sign-in waits until its pairing is known to be there, but
+// for the one that ends the permission.
 func (j *Job) turn(ctx context.Context) time.Duration {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -255,7 +345,7 @@ func (j *Job) turn(ctx context.Context) time.Duration {
 	case <-j.wake: // this turn sees what it was for
 	default:
 	}
-	rec, press, saved := j.rec, j.press, j.saved
+	rec, press, saved, asked := j.rec, j.press, j.saved, j.standing != nil
 	j.cancel = cancel
 	j.mu.Unlock()
 	if press != j.backoffOf {
@@ -274,14 +364,17 @@ func (j *Job) turn(ctx context.Context) time.Duration {
 		}
 	}
 	wait := idle
-	switch rec.step {
-	case stepAsking:
+	switch step := rec.step; {
+	case step == stepNone, step == stepActive && !asked, j.stillPaired(ctx, nil) != nil:
+	case step == stepAsking:
 		wait = j.ask(ctx, press, rec)
-	case stepWaiting:
+	case step == stepWaiting:
 		wait = j.redeem(ctx, press, rec)
-	case stepIssued:
+	case step == stepIssued:
 		wait = j.ack(ctx, press, rec)
-	case stepEnding:
+	case step == stepActive:
+		j.stands(ctx, press, rec)
+	case step == stepEnding:
 		wait = j.revoke(ctx, press, rec)
 	}
 	if ctx.Err() != nil {
@@ -375,7 +468,7 @@ func (j *Job) ask(ctx context.Context, press uint64, rec record) time.Duration {
 	refused := ""
 	switch {
 	case a.status == http.StatusCreated && g.whole():
-		return j.become(press, record{step: stepWaiting, grantID: g.GrantID, secret: g.DeviceSecret,
+		return j.become(press, record{step: stepWaiting, byToken: rec.byToken, grantID: g.GrantID, secret: g.DeviceSecret,
 			code: g.UserCode, expires: g.ExpiresAt, poll: bounded(g.PollSeconds), forgotten: rec.forgotten})
 	case a.status == http.StatusBadRequest:
 		refused = reasonRefused
@@ -406,7 +499,7 @@ func (j *Job) redeem(ctx context.Context, press uint64, rec record) time.Duratio
 		if !libraryAddress(t.LibraryURL) {
 			return j.become(press, rec.ending(reasonBadAddress))
 		}
-		rec.step, rec.issue = stepIssued, *t.Issue
+		rec.step, rec.issue = stepIssued, t.Issue
 		rec.library = Library{URL: t.LibraryURL, Token: t.UploadToken}
 		rec.libraryName = config.RepairLibraryName(t.LibraryName)
 		return j.become(press, rec)
@@ -435,20 +528,38 @@ func (j *Job) again(press uint64, rec record, why string, approved bool) time.Du
 // takes: it may have done so before, with only its answer lost, and from then
 // on a redeem hears that the grant is over although the permission stands.
 func (j *Job) ack(ctx context.Context, press uint64, rec record) time.Duration {
-	body := rec.proof()
-	body["issue"] = rec.issue
-	a := j.client.post(ctx, "/v1/upload-grants/ack", body, nil)
+	a := j.confirm(ctx, rec)
 	switch {
 	case a.status == http.StatusNoContent:
-		return j.become(press, record{step: stepActive, grantID: rec.grantID, secret: rec.secret,
-			library: rec.library, libraryName: rec.libraryName})
+		return j.become(press, record{step: stepActive, byToken: rec.byToken, grantID: rec.grantID, secret: rec.secret,
+			library: rec.library, libraryName: rec.libraryName, issue: rec.issue})
 	case a.over():
 		return j.become(press, rec.ending(reasonOver))
 	case a.status == http.StatusConflict && (a.code == codeNotReady || a.code == codeNewerIssue):
-		return j.become(press, record{step: stepWaiting, grantID: rec.grantID, secret: rec.secret,
+		return j.become(press, record{step: stepWaiting, byToken: rec.byToken, grantID: rec.grantID, secret: rec.secret,
 			code: rec.code, expires: rec.expires, poll: rec.poll, approved: true, forgotten: rec.forgotten})
 	}
 	return j.later(press, a)
+}
+
+// confirm names rec's token by its issue. The service answers that with a 204 the
+// first time and for as long as the permission stands, where a redeem is told that it
+// is over either way.
+func (j *Job) confirm(ctx context.Context, rec record) answer {
+	body := rec.proof()
+	body["issue"] = rec.issue
+	return j.client.post(ctx, "/v1/upload-grants/ack", body, nil)
+}
+
+// stands asks the service whether the permission of rec still stands, for Stands. Its word
+// that it is over ends the sign-in as the library's own refusal does. Any other answer, and
+// none, says nothing about the permission.
+func (j *Job) stands(ctx context.Context, press uint64, rec record) {
+	j.settle(press, func() { j.stood = j.clock.now() })
+	if j.confirm(ctx, rec).over() {
+		j.refused(Library{Grant: rec.grantID})
+	}
+	j.settle(press, j.answered)
 }
 
 func (j *Job) revoke(ctx context.Context, press uint64, rec record) time.Duration {
@@ -459,11 +570,12 @@ func (j *Job) revoke(ctx context.Context, press uint64, rec record) time.Duratio
 	return j.later(press, a)
 }
 
-// report logs the state once it is another, in this package's own words:
-// neither the code, nor the library's address, nor a secret is in them.
+// report logs the state once it is another, in this package's own words (outline):
+// neither the code, nor the library's address or name, nor a phone's, nor a secret is
+// in them.
 func (j *Job) report() {
 	j.mu.Lock()
-	st, cause, disk := j.status(), j.cause, j.disk
+	st, cause, disk := j.outline(j.rec.byToken == ""), j.cause, j.disk
 	j.mu.Unlock()
 	if st.State == j.logged.State && st.Reason == j.logged.Reason && st.NotSaved == j.logged.NotSaved {
 		return

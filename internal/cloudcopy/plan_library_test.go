@@ -320,7 +320,7 @@ func TestA401EndsTheSignIn(t *testing.T) {
 	if _, ok := h.Job.Library(); ok {
 		t.Error("the token is still given out")
 	}
-	if err := h.Job.MayPlan(); !errors.Is(err, cloudcopy.ErrNotSignedIn) {
+	if err := h.Job.MayPlan(cloudcopy.Console()); !errors.Is(err, cloudcopy.ErrNotSignedIn) {
 		t.Errorf("another plan is answered %v", err)
 	}
 	close(ends.Go)

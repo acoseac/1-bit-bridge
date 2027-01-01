@@ -207,7 +207,7 @@ func (c *copying) short(need int64, room capacity) int64 {
 func (c *copying) send(ctx context.Context, files []file) error {
 	r := c.reading(ctx)
 	defer r.halt(nil)
-	b := Batch{Library: c.current, Next: r.next, Pause: c.pace, Moved: c.moved, Now: c.now, limits: c.seams.limits,
+	b := Batch{Library: c.current, Hold: c.hold, Next: r.next, Pause: c.pace, Moved: c.moved, Now: c.now, limits: c.seams.limits,
 		Sleep: func(ctx context.Context, d time.Duration, why SessionError) {
 			if err := c.later(ctx, d, waiting(why)); err != nil {
 				r.halt(err)
@@ -215,6 +215,9 @@ func (c *copying) send(ctx context.Context, files []file) error {
 		}}
 	ids := make([]int64, len(files))
 	for i, f := range files {
+		if err := c.hold(ctx); err != nil {
+			return err
+		}
 		ids[i], b.Files = f.id, append(b.Files, r.file(f))
 	}
 	b.SaveRecord = func(rec SessionRecord) error {
@@ -423,9 +426,10 @@ func (c *copying) reading(ctx context.Context) *reading {
 }
 
 // next comes before a file is opened to be sent or compared: hours may have gone by since
-// the last, and its library folder been taken out of the bridge.
+// the last, and its library folder been taken out of the bridge, or the phone that the copy
+// is for unpaired.
 func (r *reading) next(ctx context.Context) error {
-	err := r.holds(ctx)
+	err := cmp.Or(r.hold(ctx), r.holds(ctx))
 	if err != nil {
 		r.halt(err)
 	}

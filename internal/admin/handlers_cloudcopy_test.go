@@ -16,7 +16,7 @@ import (
 // whose package alone can name another service than the real one: no job here
 // ever asks anything.
 
-// cloudCopyRoutes are the sign-in's three, the plan's four and the copy's six, with
+// cloudCopyRoutes are the sign-in's four, the plan's four and the copy's six, with
 // the answers each gives on the loopback socket where the feature is off and where
 // the bridge has no lock.
 var cloudCopyRoutes = []struct {
@@ -24,6 +24,7 @@ var cloudCopyRoutes = []struct {
 	off, withoutALock  int
 }{
 	{http.MethodGet, "/api/cloud-copy/status", "", http.StatusNotFound, http.StatusOK},
+	{http.MethodPost, "/api/cloud-copy/stands", "{}", http.StatusNotFound, http.StatusServiceUnavailable},
 	{http.MethodPost, "/api/cloud-copy/sign-in", "{}", http.StatusNotFound, http.StatusServiceUnavailable},
 	{http.MethodPost, "/api/cloud-copy/sign-out", "{}", http.StatusNotFound, http.StatusServiceUnavailable},
 	{http.MethodGet, "/api/cloud-copy/plan", "", http.StatusNotFound, http.StatusOK},

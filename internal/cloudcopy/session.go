@@ -73,6 +73,10 @@ type Batch struct {
 	// disk. The caller drops the record in the step in which it writes the
 	// outcomes down itself, never earlier; the engine never does.
 	SaveRecord func(SessionRecord) error
+	// Hold is asked before every request, nil for a caller with nothing to wait for: it may
+	// take its time, which is no part of the request's, and answers an error once its context
+	// has ended.
+	Hold func(context.Context) error
 	// Next is asked before a file is opened to be read for its digest, and before it is
 	// opened to be sent: an error ends the run there, with that error. A look at a file,
 	// of which nothing goes out, does not ask.

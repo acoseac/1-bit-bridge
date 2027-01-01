@@ -69,8 +69,13 @@ func touch[T any](ctx context.Context, t *task, i int, look func() (T, error)) (
 	}
 }
 
-// yield comes before each folder and each request (giveWay).
-func (t *task) yield(ctx context.Context) error { return t.giveWay(ctx, t.seams.yield) }
+// yield comes before each folder and each request (giveWay, hold).
+func (t *task) yield(ctx context.Context) error {
+	if err := t.giveWay(ctx, t.seams.yield); err != nil {
+		return err
+	}
+	return t.hold(ctx)
+}
 
 // giveWay waits while somebody listens, and after its longest wait, most, lets one
 // more step go all the same.
@@ -333,6 +338,9 @@ func (f *file) judge(largest int64) error {
 func (m *making) take(ctx context.Context, i int, dir string, files []file) (music int, err error) {
 	largest := m.max
 	for part := range slices.Chunk(files, lookAtOnce) {
+		if err := m.hold(ctx); err != nil {
+			return music, err
+		}
 		found, err := touch(ctx, &m.task, i, func() ([]file, error) { return judge(part, largest) })
 		if err != nil {
 			return music, m.failed(ctx, i, dir, err)

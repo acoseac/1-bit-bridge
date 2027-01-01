@@ -27,10 +27,13 @@ func TestTheWordsOfACopy(t *testing.T) {
 			continue
 		}
 		states := []string{CopyPaused, CopyPausing}
-		if slices.Contains(ends, reason) {
+		switch {
+		case slices.Contains(ends, reason):
 			states = []string{CopyStopped}
-		} else if slices.Contains(passing, reason) {
+		case slices.Contains(passing, reason):
 			states = append(states, CopyWaiting)
+		case reason == reasonPairings: // it is waited for however long it takes, and never paused for
+			states = []string{CopyWaiting}
 		}
 		for _, state := range states {
 			h := &copyHead{State: state, Reason: reason, Folder: "Attic"}

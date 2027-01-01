@@ -1,6 +1,7 @@
 package cloudcopy
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"path/filepath"
@@ -139,7 +140,7 @@ func (h *planHead) words() said {
 	return w
 }
 
-// PlanStatus is what the console says of the plan: this bridge's own state, with
+// PlanStatus is what a caller is told of the plan: this bridge's own state, with
 // no path of its disks, no secret and not the grant's id.
 type PlanStatus struct {
 	State   string `json:"state"`
@@ -216,23 +217,27 @@ func (h *planHead) stale(lib Library, roots []string, epoch string) string {
 
 // PlanStatus answers from this bridge's own state, and asks neither the library
 // nor a disk of the music. A plan that was ready and does not hold any more has
-// stopped, for that reason, and says nothing else.
-func (j *Job) PlanStatus(ctx context.Context, here Here) PlanStatus {
+// stopped, for that reason, and says nothing else. A phone hears of no plan that an
+// earlier sign-in left.
+func (j *Job) PlanStatus(ctx context.Context, by Caller, here Here) (PlanStatus, error) {
 	if j.broken != "" {
-		st := j.Status()
-		return PlanStatus{State: st.State, Reason: st.Reason, Message: st.Message, Next: st.Next}
+		st := j.Status(by)
+		return PlanStatus{State: st.State, Reason: st.Reason, Message: st.Message, Next: st.Next}, nil
 	}
-	epoch, err := here.Store.BackupEpoch(ctx)
+	epoch, unread := here.Store.BackupEpoch(ctx)
 	roots := here.Resolver.Roots()
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	if err := j.may(by); err != nil {
+		return PlanStatus{}, err
+	}
 	lib, ok := j.library()
 	now := func(h *planHead) PlanStatus {
 		if h.State != PlanReady {
 			return h.status()
 		}
 		why := h.stale(lib, roots, epoch)
-		if err != nil {
+		if unread != nil {
 			why = reasonOwnFiles
 		}
 		if why != "" {
@@ -241,22 +246,25 @@ func (j *Job) PlanStatus(ctx context.Context, here Here) PlanStatus {
 		return h.status()
 	}
 	p := j.plans
-	if p.last == nil {
+	if p.last == nil || !j.shows(by, p.last.Grant) {
 		w := planWords[PlanNone]
 		if !ok {
 			w.next = "Sign in to 1-bit Cloud first."
 		}
-		return PlanStatus{State: PlanNone, Message: w.is, Next: w.next}
+		return PlanStatus{State: PlanNone, Message: w.is, Next: w.next}, nil
 	}
 	st := now(p.last)
 	if st.State == PlanMaking {
 		st.Progress = &PlanProgress{Files: p.files, Asked: p.asked, Message: fmt.Sprintf("Files found: %d. Your library has answered for %d.", p.files, p.asked)}
+		if j.blind { // it waits (task.hold)
+			st.Reason, st.Message, st.Next = reasonPairings, st.Message+" "+unreadablePairings.is, unreadablePairings.next
+		}
 	}
-	if p.ready != nil && p.ready != p.last {
+	if p.ready != nil && p.ready != p.last && j.shows(by, p.ready.Grant) {
 		before := now(p.ready)
 		st.Before = &before
 	}
-	return st
+	return st, nil
 }
 
 // status is h in words.
@@ -346,11 +354,12 @@ func placed(after string) (plan string, row int64, ok bool) {
 
 // PlanFiles is the next files of a group of the plan called plan, by name, after
 // the Next of the part before, "" for the first. That plan has to be the one that
-// is ready: a list of another is none for whoever looks at this one's figures.
-func (j *Job) PlanFiles(ctx context.Context, here Here, plan, group, after string) (PlanPage, error) {
+// is ready: a list of another is none for whoever looks at this one's figures. It is none
+// either once the sign-in has changed hands, also while the list was read.
+func (j *Job) PlanFiles(ctx context.Context, by Caller, here Here, plan, group, after string) (PlanPage, error) {
 	page := PlanPage{Plan: plan, Group: group, Files: []PlanFile{}}
-	if j.broken != "" {
-		return page, ErrUnavailable
+	if err := j.allows(by); err != nil {
+		return page, err
 	}
 	known := group == GroupMayNotFit
 	for _, g := range planGroups {
@@ -360,23 +369,32 @@ func (j *Job) PlanFiles(ctx context.Context, here Here, plan, group, after strin
 	if !known || !ok || plan == "" {
 		return page, ErrNoGroup
 	}
-	epoch, err := here.Store.BackupEpoch(ctx)
+	epoch, unread := here.Store.BackupEpoch(ctx)
+	roots := here.Resolver.Roots()
+	now := func() (*planHead, *planStore, error) {
+		j.mu.Lock()
+		defer j.mu.Unlock()
+		if err := cmp.Or(j.may(by), unread); err != nil {
+			return nil, nil, err
+		}
+		lib, _ := j.library()
+		h, db := j.plans.ready, j.plans.db
+		if h == nil || db == nil || h.stale(lib, roots, epoch) != "" || plan != h.ID || after != "" && of != h.ID {
+			return nil, nil, ErrNoPlan
+		}
+		return h, db, nil
+	}
+	h, db, err := now()
 	if err != nil {
 		return page, err
 	}
-	j.mu.Lock()
-	lib, _ := j.library()
-	h, db := j.plans.ready, j.plans.db
-	j.mu.Unlock()
-	if h == nil || db == nil || h.stale(lib, here.Resolver.Roots(), epoch) != "" || plan != h.ID || after != "" && of != h.ID {
-		return page, ErrNoPlan
-	}
 	files, found, err := db.after(ctx, h.id, group, id, pageOf+1)
-	j.mu.Lock()
-	same := j.plans.ready == h
-	j.mu.Unlock()
+	j.back()
+	same, _, none := now()
 	switch {
-	case !same: // it was replaced, or went with its sign-in, while it was read
+	case none != nil: // it was replaced, or went with its sign-in, while it was read
+		return page, none
+	case same != h:
 		return page, ErrNoPlan
 	case err != nil:
 		return page, err

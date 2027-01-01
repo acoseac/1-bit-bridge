@@ -11,7 +11,9 @@ import (
 
 // The console's routes for this bridge's sign-in to 1-bit Cloud (backlog
 // B2023). internal/cloudcopy holds the sign-in, its file and the words; what a
-// route answers is its Status, which has no secret in it.
+// route answers is its Status, which has no secret in it. Every one asks as the
+// console: a sign-in can belong to a paired phone as well, whose code the job keeps
+// from here.
 
 // cloudCopy is the sign-in a route asks, nil once the route is refused. The
 // home-network socket asks for no password, so every route of the sign-in, of the
@@ -34,8 +36,25 @@ func (s *Server) cloudCopy(w http.ResponseWriter, r *http.Request) *cloudcopy.Jo
 // itself, so it waits for nothing.
 func (s *Server) apiCloudCopyStatus(w http.ResponseWriter, r *http.Request) {
 	if job := s.cloudCopy(w, r); job != nil {
-		writeJSON(w, http.StatusOK, job.Status())
+		writeJSON(w, http.StatusOK, job.Status(cloudcopy.Console()))
 	}
+}
+
+// apiCloudCopyStands handles POST /api/cloud-copy/stands, which the page sends when it is
+// opened or shown again: the bridge asks 1-bit Cloud whether a sign-in that is here still
+// stands, and the answer is its status after that. It is a POST since, alone among the looks
+// here, it has somebody else asked.
+func (s *Server) apiCloudCopyStands(w http.ResponseWriter, r *http.Request) {
+	job := s.cloudCopy(w, r)
+	if job == nil || !decodeCloudCopyBody(w, r, &struct{}{}) {
+		return
+	}
+	st, err := job.Stands(r.Context(), cloudcopy.Console())
+	if err != nil {
+		writeCloudCopy(w, st, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
 }
 
 // apiCloudCopySignIn handles POST /api/cloud-copy/sign-in, which takes no
@@ -45,7 +64,7 @@ func (s *Server) apiCloudCopySignIn(w http.ResponseWriter, r *http.Request) {
 	if job == nil || !decodeCloudCopyBody(w, r, &struct{}{}) {
 		return
 	}
-	st, err := job.SignIn(s.deps.CfgHolder.Load().LibraryName)
+	st, err := job.SignIn(cloudcopy.Console(), s.deps.CfgHolder.Load().LibraryName)
 	writeCloudCopy(w, st, err)
 }
 
@@ -59,7 +78,7 @@ func (s *Server) apiCloudCopySignOut(w http.ResponseWriter, r *http.Request) {
 	if job == nil || !decodeCloudCopyBody(w, r, &body) {
 		return
 	}
-	st, err := job.SignOut(r.Context(), body.Forget)
+	st, err := job.SignOut(r.Context(), cloudcopy.Console(), body.Forget)
 	writeCloudCopy(w, st, err)
 }
 

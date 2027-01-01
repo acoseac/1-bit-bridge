@@ -70,8 +70,18 @@ func (s *Server) copyHere() cloudcopy.Here {
 // itself, so it waits for neither the library nor a disk of the music.
 func (s *Server) apiCloudCopyPlan(w http.ResponseWriter, r *http.Request) {
 	if job := s.cloudCopy(w, r); job != nil {
-		writeJSON(w, http.StatusOK, job.PlanStatus(r.Context(), s.copyHere()))
+		s.answerPlan(w, r, job, http.StatusOK)
 	}
+}
+
+// answerPlan answers with the plan as it is now, and with status.
+func (s *Server) answerPlan(w http.ResponseWriter, r *http.Request, job *cloudcopy.Job, status int) {
+	st, err := job.PlanStatus(r.Context(), cloudcopy.Console(), s.copyHere())
+	if err != nil {
+		refuseCopy(w, r, job, err)
+		return
+	}
+	writeJSON(w, status, st)
 }
 
 // apiCloudCopyPlanFiles handles GET /api/cloud-copy/plan/files: a part of one
@@ -82,7 +92,7 @@ func (s *Server) apiCloudCopyPlanFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := safeQuery(r)
-	page, err := job.PlanFiles(r.Context(), s.copyHere(), q.Get("plan"), q.Get("group"), q.Get("after"))
+	page, err := job.PlanFiles(r.Context(), cloudcopy.Console(), s.copyHere(), q.Get("plan"), q.Get("group"), q.Get("after"))
 	if err != nil {
 		refuseCopy(w, r, job, err)
 		return
@@ -103,7 +113,7 @@ func (s *Server) apiCloudCopyMakePlan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "name what to copy in one of everything, sources, albums, playlists and mixes, and in one alone")
 		return
 	}
-	if err := job.MayPlan(); err != nil { // before the lookups, which can take a while
+	if err := job.MayPlan(cloudcopy.Console()); err != nil { // before the lookups, which can take a while
 		refuseCopy(w, r, job, err)
 		return
 	}
@@ -111,11 +121,11 @@ func (s *Server) apiCloudCopyMakePlan(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := job.Plan(s.copyHere(), choice); err != nil {
+	if err := job.Plan(cloudcopy.Console(), s.copyHere(), choice); err != nil {
 		refuseCopy(w, r, job, err)
 		return
 	}
-	writeJSON(w, http.StatusAccepted, job.PlanStatus(r.Context(), s.copyHere()))
+	s.answerPlan(w, r, job, http.StatusAccepted)
 }
 
 // apiCloudCopyCancelPlan handles POST /api/cloud-copy/plan/cancel. The plan is named as
@@ -133,11 +143,11 @@ func (s *Server) apiCloudCopyCancelPlan(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "bad_request", "name what to cancel, by the id that it has in GET /api/cloud-copy/plan")
 		return
 	}
-	if err := job.CancelPlan(body.Plan); err != nil {
+	if err := job.CancelPlan(cloudcopy.Console(), body.Plan); err != nil {
 		refuseCopy(w, r, job, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, job.PlanStatus(r.Context(), s.copyHere()))
+	s.answerPlan(w, r, job, http.StatusOK)
 }
 
 // refuseCopy answers what refused a press on the plan or on the copy, or a look at
@@ -145,7 +155,7 @@ func (s *Server) apiCloudCopyCancelPlan(w http.ResponseWriter, r *http.Request) 
 func refuseCopy(w http.ResponseWriter, r *http.Request, job *cloudcopy.Job, err error) {
 	switch {
 	case errors.Is(err, cloudcopy.ErrUnavailable):
-		st := job.Status()
+		st := job.Status(cloudcopy.Console())
 		writeError(w, http.StatusServiceUnavailable, "cloud_copy_unavailable", st.Message+" "+st.Next)
 	case errors.Is(err, cloudcopy.ErrNotSignedIn):
 		writeError(w, http.StatusConflict, "cloud_copy_not_signed_in",

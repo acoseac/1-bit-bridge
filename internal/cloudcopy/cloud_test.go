@@ -517,7 +517,13 @@ func (c *cloud) sends(method, route string, body any, status int, out any) {
 // (Setup.Folders).
 func (c *cloud) home(folders ...string) *cloudcopy.Home {
 	c.t.Helper()
-	return cloudcopy.NewHome(c.t, cloudcopy.Setup{Token: c.token, Reach: c.reach, Folders: folders})
+	return c.homeOf("", folders...)
+}
+
+// homeOf is home with a sign-in that a phone called phone made.
+func (c *cloud) homeOf(phone string, folders ...string) *cloudcopy.Home {
+	c.t.Helper()
+	return cloudcopy.NewHome(c.t, cloudcopy.Setup{Token: c.token, Reach: c.reach, Folders: folders, Phone: phone})
 }
 
 // wrote is an answer with the header that a bridge's API gives each of its own,
@@ -547,7 +553,7 @@ func consoleOf(t *testing.T, h *cloudcopy.Home) *console {
 	c := newConsole(t, h.Job, func(cfg *config.Config, deps *admin.Deps) {
 		cfg.LibraryRoots, cfg.DataDir = slices.Clone(h.Roots), h.Dir
 		deps.Manifest, deps.Scanner, deps.Resolver, deps.InflightSessions = h.Store, h.Scanner, h.Resolver, h.Playing.Load
-		deps.ScanCtx = noScan
+		deps.ScanCtx, deps.Auth = noScan, h.Phones
 		lock, err := config.LockFile(deps.CfgPath)
 		if err != nil {
 			t.Fatal(err)

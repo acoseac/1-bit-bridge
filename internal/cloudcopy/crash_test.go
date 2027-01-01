@@ -29,7 +29,7 @@ func TestACrashAtEveryBoundary(t *testing.T) {
 		}
 	}
 	signOut := func(r *Rig) {
-		if _, err := r.Job.SignOut(t.Context(), false); err != nil {
+		if _, err := r.Job.SignOut(t.Context(), Console(), false); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -105,7 +105,7 @@ func TestACrashAtEveryBoundary(t *testing.T) {
 				r.Pass(c.after)
 			}
 			Within(t, held.Here, "the first request after the restart")
-			if st := r.Job.Status(); st.State != c.says || st.NotSaved {
+			if st := r.Job.Status(Console()); st.State != c.says || st.NotSaved {
 				t.Errorf("after the restart: %+v", st)
 			}
 			if _, ok := r.Job.Library(); ok {
@@ -133,7 +133,7 @@ func TestACrashAtEveryBoundary(t *testing.T) {
 			if c.asks == PathRevoke {
 				end = StateSignedOut
 			}
-			if st := r.Job.Status(); st.State != end {
+			if st := r.Job.Status(Console()); st.State != end {
 				t.Errorf("it ends in %+v, want %q", st, end)
 			}
 		})
@@ -267,7 +267,7 @@ func TestALostConfirmationIsAskedForUntilItComes(t *testing.T) {
 		if got := r.Script.Paths(); !slices.Equal(got, asked) {
 			t.Fatalf("while the service is away the bridge asked %v, want %v", got, asked)
 		}
-		if st := r.Job.Status(); st.State != StateFetching || st.Reason == "" {
+		if st := r.Job.Status(Console()); st.State != StateFetching || st.Reason == "" {
 			t.Errorf("while the service is away: %+v", st)
 		}
 		if _, ok := r.Job.Library(); ok {
@@ -303,7 +303,7 @@ func TestTheServiceSaysThatItIsOver(t *testing.T) {
 			r.Pass(5 * time.Second)
 			r.Waits(minWait)
 			r.Is(StateEnding, reasonUnreachable)
-			if _, err := r.Job.SignIn("again"); !errors.Is(err, ErrTaken) {
+			if _, err := r.Job.SignIn(Console(), "again"); !errors.Is(err, ErrTaken) {
 				t.Fatalf("a sign-in before the revoke's answer: %v", err)
 			}
 			r.Pass(minWait)
@@ -361,8 +361,8 @@ func TestTheIssueGoesBackAsItCame(t *testing.T) {
 	r.Waits(minWait)
 	r.Stop()
 	rec, err := load(t.Context(), r.Dir)
-	if err != nil || rec.issue != issue || rec.step != stepIssued {
-		t.Fatalf("the file gives the issue %d back at step %q (%v), want %d", rec.issue, rec.step, err, issue)
+	if err != nil || rec.issue == nil || *rec.issue != issue || rec.step != stepIssued {
+		t.Fatalf("the file gives the issue %v back at step %q (%v), want %d", r.File()["issue"], rec.step, err, issue)
 	}
 }
 
@@ -404,7 +404,7 @@ func TestASignOutWhoseWriteFails(t *testing.T) {
 			e.take()
 			r.Script.On(PathRevoke, revoke...)
 			broken.Store(true)
-			st, err := r.Job.SignOut(t.Context(), false)
+			st, err := r.Job.SignOut(t.Context(), Console(), false)
 			if err != nil || !st.NotSaved || st.State != StateEnding ||
 				!strings.Contains(st.Message, "The sign-out may not be on this bridge's disk yet") {
 				t.Fatalf("the sign-out: %v, %+v", err, st)
@@ -485,7 +485,7 @@ func TestAFileThatCannotBeRemovedKeepsThePlace(t *testing.T) {
 	r.ToActive()
 	broken.Store(true)
 	r.Script.Answer("revoke")
-	if _, err := r.Job.SignOut(t.Context(), false); err != nil {
+	if _, err := r.Job.SignOut(t.Context(), Console(), false); err != nil {
 		t.Fatal(err)
 	}
 	r.Waits(minWait)
@@ -494,10 +494,10 @@ func TestAFileThatCannotBeRemovedKeepsThePlace(t *testing.T) {
 		st.MayForget {
 		t.Errorf("a removal that failed: %+v", st)
 	}
-	if got, err := r.Job.SignOut(t.Context(), true); err != nil || got != st {
+	if got, err := r.Job.SignOut(t.Context(), Console(), true); err != nil || got != st {
 		t.Errorf("a forget where nothing is left to forget: %v, %+v, want %+v", err, got, st)
 	}
-	if _, err := r.Job.SignIn("again"); !errors.Is(err, ErrTaken) {
+	if _, err := r.Job.SignIn(Console(), "again"); !errors.Is(err, ErrTaken) {
 		t.Errorf("a sign-in before the file is gone for good: %v", err)
 	}
 	broken.Store(false)
@@ -515,7 +515,7 @@ func TestASignOutDuringAWrite(t *testing.T) {
 	e := watch(t, r, func(step string) bool {
 		if step == stepIssued {
 			once.Do(func() {
-				if _, err := r.Job.signOut(false); err != nil {
+				if _, err := r.Job.signOut(Console(), false); err != nil {
 					t.Error(err)
 				}
 			})
@@ -550,7 +550,7 @@ func TestASignOutThatCannotWaitForTheDisk(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	go func() {
-		st, _ := r.Job.SignOut(ctx, false)
+		st, _ := r.Job.SignOut(ctx, Console(), false)
 		done <- st
 	}()
 	Within(t, here, "the write")
@@ -567,7 +567,17 @@ func TestASignOutThatCannotWaitForTheDisk(t *testing.T) {
 // nothing is asked.
 func TestAFileThisReleaseCannotRead(t *testing.T) {
 	whole := `{"version":1,"step":"active","grantId":"g","deviceSecret":"s","libraryURL":"https://l.example","uploadToken":"t"}`
+	by := func(phone string) string { return strings.Replace(whole, `{`, `{"byToken":`+phone+`,`, 1) }
 	for name, data := range map[string]string{
+		"an upload token's id for the phone's":     by(`"up_0123456789ab"`),
+		"a phone's id that is too short":           by(`"0123456789a"`),
+		"a phone's id in upper case":               by(`"0123456789AB"`),
+		"a phone's id with something after it":     by(`"0123456789ab\n"`),
+		"a number for the phone's id":              by(`12`),
+		"null for the phone's id":                  by(`null`),
+		"forgotten, by a phone without a right id": `{"version":1,"step":"","forgotten":true,"byToken":"up_0123456789ab"}`,
+		"forgotten, by null":                       `{"version":1,"step":"","forgotten":true,"byToken":null}`,
+
 		"empty":                    "",
 		"no JSON":                  "\x00\x00\x00",
 		"cut short":                whole[:40],
@@ -651,11 +661,11 @@ func (r *Rig) off(t *testing.T, reason string) {
 	if st := r.Is(StateUnavailable, reason); st.Message == "" || st.Next == "" || !strings.Contains(st.Next, "restart") {
 		t.Errorf("what the owner is told: %+v", st)
 	}
-	if st, err := r.Job.SignIn("again"); !errors.Is(err, ErrUnavailable) || st.State != StateUnavailable {
+	if st, err := r.Job.SignIn(Console(), "again"); !errors.Is(err, ErrUnavailable) || st.State != StateUnavailable {
 		t.Errorf("a sign-in: %v, %+v", err, st)
 	}
 	for _, forget := range []bool{false, true} {
-		if st, err := r.Job.SignOut(t.Context(), forget); !errors.Is(err, ErrUnavailable) || st.State != StateUnavailable {
+		if st, err := r.Job.SignOut(t.Context(), Console(), forget); !errors.Is(err, ErrUnavailable) || st.State != StateUnavailable {
 			t.Errorf("a sign-out: %v, %+v", err, st)
 		}
 	}
@@ -710,7 +720,7 @@ func TestWhereAFolderCannotBeSynced(t *testing.T) {
 	r := NewRig(t)
 	r.ToActive()
 	r.Script.Answer("revoke")
-	if st, err := r.Job.SignOut(t.Context(), false); err != nil || st.NotSaved {
+	if st, err := r.Job.SignOut(t.Context(), Console(), false); err != nil || st.NotSaved {
 		t.Fatalf("the sign-out: %v, %+v", err, st)
 	}
 	r.Rests()

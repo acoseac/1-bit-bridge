@@ -146,7 +146,7 @@ func TestASourceThatIsNotAsItWasStopsThePlan(t *testing.T) {
 					}
 					choice := of.choice
 					choice.From = h.Resolver.Snapshot()
-					if err := h.Job.Plan(here, choice); err != nil {
+					if err := h.Job.Plan(cloudcopy.Console(), here, choice); err != nil {
 						t.Fatal(err)
 					}
 					stays(t, h, h.Stopped(reason, c.folder), 3)
