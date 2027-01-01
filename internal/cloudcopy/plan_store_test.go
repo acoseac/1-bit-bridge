@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -35,6 +36,13 @@ func count(t *testing.T, s *planStore, query string, args ...any) (n int64) {
 	t.Helper()
 	if err := s.db.QueryRowContext(t.Context(), query, args...).Scan(&n); err != nil {
 		t.Fatal(err)
+	}
+	return n
+}
+
+func sum(all []int64) (n int64) {
+	for _, one := range all {
+		n += one
 	}
 	return n
 }
@@ -193,13 +201,13 @@ func TestNoPageReadsTheWholePlan(t *testing.T) {
 	}
 }
 
-// TestAPlanThatIsOverIsTidiedAwayInParts, with the last attempt's head kept, and
-// whole the plan that is ready and the one that was copied last, whichever of the two
-// is the newer one.
+// TestAPlanThatIsOverIsTidiedAwayInParts, with the last attempt's head kept, and whole the
+// plan that is ready, the one whose copy is shown and the one whose copy the disk has, in
+// whichever order they were made, and also where some of them are one.
 func TestAPlanThatIsOverIsTidiedAwayInParts(t *testing.T) {
 	s := planDB(t)
 	var ids []int64
-	for _, n := range []int{3, tidyPart + 1, 2, 4} {
+	for _, n := range []int{3, tidyPart + 1, 2, 4, 6} {
 		h := planHead{State: PlanMaking}
 		if err := s.begin(t.Context(), &h); err != nil {
 			t.Fatal(err)
@@ -211,7 +219,7 @@ func TestAPlanThatIsOverIsTidiedAwayInParts(t *testing.T) {
 		puts(t, s, h.id, int64(n), all...)
 		ids = append(ids, h.id)
 	}
-	copied, ready, last := ids[0], ids[2], ids[3]
+	kept, shown, ready, last := ids[0], ids[2], ids[3], ids[4]
 	of := func(plan int64) int64 {
 		t.Helper()
 		return count(t, s, `SELECT COUNT(*) FROM files WHERE plan = ?`, plan)
@@ -219,30 +227,43 @@ func TestAPlanThatIsOverIsTidiedAwayInParts(t *testing.T) {
 	times := 0
 	for more := true; more; times++ {
 		var err error
-		if more, err = s.tidy(t.Context(), last, ready, copied); err != nil {
+		if more, err = s.tidy(t.Context(), last, ready, shown, kept); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if times != 3 { // a part, the rest, and nothing
 		t.Errorf("the files of the plans that are over go in %d steps", times)
 	}
-	if all := count(t, s, `SELECT COUNT(*) FROM files`); all != 5 || of(ready) != 2 || of(copied) != 3 {
-		t.Errorf("%d files are left, %d of the plan that is ready and %d of the copied one, want 2 and 3", all, of(ready), of(copied))
+	left := func(when string, want ...int64) {
+		t.Helper()
+		if got := []int64{of(kept), of(shown), of(ready), of(last)}; !slices.Equal(got, want) || count(t, s, `SELECT COUNT(*) FROM files`) != sum(want) {
+			t.Errorf("%s, %v files are left of the copy on the disk, the one shown, the plan that is ready and the last, want %v", when, got, want)
+		}
 	}
+	left("once it is tidied up", 3, 2, 4, 0)
 	heads, err := s.heads(t.Context())
-	if err != nil || len(heads) != 3 || heads[0].id != copied || heads[1].id != ready || heads[2].id != last {
+	if err != nil || len(heads) != 4 || heads[0].id != kept || heads[1].id != shown || heads[2].id != ready || heads[3].id != last {
 		t.Errorf("the heads that are left are %+v (%v)", heads, err)
 	}
-	if _, err := s.tidy(t.Context(), 0, copied, ready); err != nil || of(ready) != 2 || of(copied) != 3 {
-		t.Errorf("the other way round %d and %d files are left (%v)", of(ready), of(copied), err)
-	}
-	if _, err := s.tidy(t.Context(), 0, ready, 0); err != nil || of(ready) != 2 || of(copied) != 0 {
-		t.Errorf("without a copy %d and %d files are left (%v)", of(ready), of(copied), err)
+	for _, c := range []struct {
+		when               string
+		ready, shown, kept int64
+		want               []int64
+	}{
+		{"the other way round", kept, shown, ready, []int64{3, 2, 4, 0}},
+		{"in another order", shown, ready, kept, []int64{3, 2, 4, 0}},
+		{"where the disk has the copy that is shown", ready, shown, shown, []int64{0, 2, 4, 0}},
+		{"without a copy", ready, 0, 0, []int64{0, 0, 4, 0}},
+	} {
+		if _, err := s.tidy(t.Context(), 0, c.ready, c.shown, c.kept); err != nil {
+			t.Fatal(err)
+		}
+		left(c.when, c.want...)
 	}
 	// A plan's number is never given to another: its files go by it, and those of
 	// the one before may still be there.
 	h := planHead{}
-	if _, err := s.tidy(t.Context(), 0, 0, 0); err != nil {
+	if _, err := s.tidy(t.Context(), 0, 0, 0, 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.begin(t.Context(), &h); err != nil || h.id <= last {

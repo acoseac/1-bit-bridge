@@ -94,6 +94,7 @@ type planner struct {
 	// Its goroutine's own.
 	busy   map[string]chan struct{} // the disk calls under way, by library folder
 	own    *copyHead                // the copy as the disk has it, but for a wait and a failed write; nil for none
+	onDisk *copyHead                // the copy of the last write that went through: until a new one's first has, the copy before it
 	logged string                   // the state of the copy that the log has
 
 	// Under the Job's mu.
@@ -163,7 +164,7 @@ func newPlanner(ctx context.Context, j *Job) *planner {
 		p.last = &planHead{State: PlanStopped, Reason: reasonOwnFiles}
 		return p
 	}
-	p.db, p.copy = db, p.own
+	p.db, p.copy, p.onDisk = db, p.own, p.own
 	p.resumes = p.own != nil && (p.own.State == CopyRunning || p.own.over() && p.own.batch != nil)
 	for _, h := range heads {
 		switch h.State {
@@ -194,7 +195,7 @@ func (p *planner) run(ctx context.Context) {
 		}
 		p.j.mu.Unlock()
 		if drop {
-			p.own = nil
+			p.own, p.onDisk = nil, nil
 			p.remove(db)
 		}
 		if order != nil {
@@ -223,7 +224,7 @@ func (p *planner) remove(db *planStore) {
 // tidy removes what plans that are over have left in the database, in parts.
 func (p *planner) tidy(ctx context.Context) {
 	p.j.mu.Lock()
-	db, last, ready, copied := p.db, int64(0), int64(0), int64(0)
+	db, last, ready, shown, kept := p.db, int64(0), int64(0), int64(0), int64(0)
 	if p.last != nil {
 		last = p.last.id
 	}
@@ -231,12 +232,15 @@ func (p *planner) tidy(ctx context.Context) {
 		ready = p.ready.id
 	}
 	if p.copy != nil {
-		copied = p.copy.plan.id
+		shown = p.copy.plan.id
 	}
 	p.j.mu.Unlock()
+	if p.onDisk != nil {
+		kept = p.onDisk.plan.id
+	}
 	for more := db != nil; more; {
 		var err error
-		if more, err = db.tidy(ctx, last, ready, copied); err != nil && ctx.Err() == nil {
+		if more, err = db.tidy(ctx, last, ready, shown, kept); err != nil && ctx.Err() == nil {
 			logger.Warn("cloud copy: an earlier plan is still in the database", "file", PlanFileName, "cause", err)
 		}
 	}

@@ -270,7 +270,11 @@ func (c *copying) become(ctx context.Context, h *copyHead, files []file) error {
 }
 
 func (c *copying) keep(ctx context.Context, h *copyHead, files []file) error {
-	return c.seams.keep(func() error { return c.db.keep(ctx, h, files) })
+	err := c.seams.keep(func() error { return c.db.keep(ctx, h, files) })
+	if err == nil {
+		c.onDisk = h
+	}
+	return err
 }
 
 // be makes h the copy as far as this run goes. Unless a press came since, it shows that,

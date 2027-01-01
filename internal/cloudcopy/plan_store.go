@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 
 	_ "modernc.org/sqlite" // the driver sql.Open names
 
@@ -317,16 +318,19 @@ func (s *planStore) heads(ctx context.Context) ([]*planHead, error) {
 	}, `SELECT id, head FROM plans ORDER BY id`)
 }
 
-// tidy forgets every plan but the last, the one that is ready and the one that is
-// or was copied, and some of the files of every one but the latter two. more says
-// that there may be others.
-func (s *planStore) tidy(ctx context.Context, last, ready, copied int64) (more bool, err error) {
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM plans WHERE id NOT IN (?, ?, ?)`, last, ready, copied); err != nil {
+// tidy forgets every plan but the last, the one that is ready, the one whose copy is
+// shown and the one whose copy the disk has, and some of the files of every one but the
+// latter three. more says that there may be others.
+func (s *planStore) tidy(ctx context.Context, last, ready, shown, kept int64) (more bool, err error) {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM plans WHERE id NOT IN (?, ?, ?, ?)`, last, ready, shown, kept); err != nil {
 		return false, err
 	}
+	whole := []int64{ready, shown, kept}
+	slices.Sort(whole)
 	res, err := s.db.ExecContext(ctx, `DELETE FROM files WHERE id IN
 		(SELECT id FROM files WHERE plan < ?1 UNION ALL SELECT id FROM files WHERE plan > ?1 AND plan < ?2
-			UNION ALL SELECT id FROM files WHERE plan > ?2 LIMIT ?3)`, min(ready, copied), max(ready, copied), tidyPart)
+			UNION ALL SELECT id FROM files WHERE plan > ?2 AND plan < ?3
+			UNION ALL SELECT id FROM files WHERE plan > ?3 LIMIT ?4)`, whole[0], whole[1], whole[2], tidyPart)
 	if err != nil {
 		return false, err
 	}

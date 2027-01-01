@@ -85,10 +85,10 @@ func TestAChunkThatArrivedWithoutItsAnswer(t *testing.T) {
 		dies  bool // the bridge, before it hears how much of the file the library has
 		moved int
 	}{
-		"it has its answer":                   {pass, false, 3}, // two chunks, and the commit
-		"it arrived":                          {unanswered, false, 3},
-		"it arrived twice":                    {twice, false, 3}, // the second answer is that the offset is another
-		"it did not arrive":                   {swallowed, false, 3},
+		"it has its answer":                    {pass, false, 3}, // two chunks, and the commit
+		"it arrived":                           {unanswered, false, 3},
+		"it arrived twice":                     {twice, false, 3}, // the second answer is that the offset is another
+		"it did not arrive":                    {swallowed, false, 3},
 		"it arrived, and then the bridge died": {unanswered, true, 2},
 	} {
 		t.Run(name, func(t *testing.T) {

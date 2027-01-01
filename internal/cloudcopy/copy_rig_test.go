@@ -2,6 +2,7 @@ package cloudcopy
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"reflect"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -198,6 +200,61 @@ func (h *Home) Kept() (d Disk, err error) {
 		}
 	}
 	return d, err
+}
+
+// Counts is how many files the database has of each plan, by what the plan is called, and
+// under "" of plans that it has no more; for any goroutine.
+func (h *Home) Counts() (map[string]int64, error) {
+	ctx := context.Background()
+	db, err := openPlans(ctx, h.Dir, false)
+	if db == nil || err != nil {
+		return nil, err
+	}
+	defer db.close()
+	heads, err := db.heads(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]int64{}
+	_, err = read(ctx, db, func(rows *sql.Rows) (_ struct{}, err error) {
+		var plan, files int64
+		err = rows.Scan(&plan, &files)
+		name := ""
+		for _, p := range heads {
+			if p.id == plan {
+				name = p.ID
+			}
+		}
+		out[name] += files
+		return struct{}{}, err
+	}, `SELECT plan, COUNT(*) FROM files GROUP BY plan`)
+	return out, err
+}
+
+// TidiesBeside has the bridge tidy up as it would with one more plan that is ready, of n
+// files, and answers what that one is called. It is for a step of a copy, on the goroutine
+// that copies.
+func (h *Home) TidiesBeside(n int) (id string, err error) {
+	p, ctx := h.Job.plans, context.Background()
+	p.j.mu.Lock()
+	next := *p.ready
+	p.j.mu.Unlock()
+	next.ID = "one more plan"
+	var files []file
+	for i := range n {
+		files = append(files, file{disk: strconv.Itoa(i), name: strconv.Itoa(i), group: GroupToSend})
+	}
+	if err := p.db.begin(ctx, &next); err != nil {
+		return "", err
+	}
+	if _, err := p.db.add(ctx, next.id, files); err != nil {
+		return "", err
+	}
+	p.j.mu.Lock()
+	p.last, p.ready = &next, &next
+	p.j.mu.Unlock()
+	p.tidy(ctx)
+	return next.ID, nil
 }
 
 // Leaves waits until a copy that has ended has said its last word to the library.
