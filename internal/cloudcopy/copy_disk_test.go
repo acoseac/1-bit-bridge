@@ -42,6 +42,34 @@ func atCall(t *testing.T, h *cloudcopy.Home, n int, what func() error) {
 	})
 }
 
+// gets waits until a copy whose disk is waited for only a moment has come to the call that
+// hangs, which there tells. A busy machine can answer an ordinary call before that one later
+// than that moment: the copy is paused for it, as it should be, and is resumed.
+func gets(t *testing.T, h *cloudcopy.Home, there func() bool) {
+	t.Helper()
+	comes(t, "the call to the disk that hangs", func() bool {
+		if there() {
+			return true
+		}
+		if st := h.Copy(); st.State == cloudcopy.CopyPaused && st.Reason == "disk-not-answering" && !there() {
+			press(t, func() error { return h.Job.ResumeCopy(t.Context(), h.Here()) })
+		}
+		return false
+	})
+}
+
+// hasCome is whether c has been closed.
+func hasCome(c <-chan struct{}) func() bool {
+	return func() bool {
+		select {
+		case <-c:
+			return true
+		default:
+			return false
+		}
+	}
+}
+
 // closed requires that nothing below the path at is open any more, where the system says what
 // is. The collector closes a file that was left open, so one case may miss it, and not all.
 func closed(t *testing.T, at string) {
@@ -155,7 +183,7 @@ func TestADiskThatHangsInTheMiddleOfACopy(t *testing.T) {
 				h.Look(20 * time.Millisecond)
 			}
 			s.begins()
-			cloudcopy.Within(t, in, "the call to the disk")
+			gets(t, h, hasCome(in))
 			if n%2 == 0 {
 				s.judged(h.Pauses("disk-not-answering", "Music"))
 				if err := h.Job.ResumeCopy(t.Context(), h.Here()); err != nil {

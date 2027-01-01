@@ -308,6 +308,7 @@ func TestADiskThatHangsInTheLastLook(t *testing.T) {
 			})
 			h.Look(20 * time.Millisecond)
 			h.Begin()
+			gets(t, h, hangs.Load)
 			st := h.Pauses("disk-not-answering", "Music")
 			if fates, _ := h.Fates(st); len(fates) != 0 || st.Left.Count != 2 || !hangs.Load() {
 				t.Errorf("the copy came to %v, with %d files left; the disk hung: %v", fates, st.Left.Count, hangs.Load())
