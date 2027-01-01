@@ -109,7 +109,9 @@ func directMediaSnapshot() *directmedia.Snapshot {
 
 // TestTheDirectMediaLineStatesTheState: the line fails for a setting that
 // cannot run, an untrusted state (a root run's in its own words), no policy,
-// a stale or unvouched one, a library hold that cannot be read, a hosted
+// a stale or unvouched one, a library hold that cannot be read (but a
+// missing one beside a policy taken with no legacy cutoff, the mirror and
+// the hosted-tenant hold off, which is said and is no failure), a hosted
 // lapse no poll has confirmed within the bound when asked, and any state
 // this bridge does not know; warns for a marker not taken, a newest policy
 // not taken beside one in force, and a library held (a hosted lapse said
@@ -124,6 +126,16 @@ func TestTheDirectMediaLineStatesTheState(t *testing.T) {
 	hosted := &config.Config{DirectMedia: config.DirectMediaConfig{Enabled: true, StateDir: state, SignerUID: &uid}}
 	mirror := &config.Config{Mirror: config.MirrorConfig{Enabled: true}, DirectMedia: config.DirectMediaConfig{StateDir: state}}
 	hostedAlone := &config.Config{DirectMedia: config.DirectMediaConfig{HostedTenant: true, StateDir: state}}
+	hostedBoth := &config.Config{DirectMedia: config.DirectMediaConfig{Enabled: true, HostedTenant: true, StateDir: state, SignerUID: &uid}}
+	mirrorBoth := &config.Config{Mirror: config.MirrorConfig{Enabled: true}, DirectMedia: hosted.DirectMedia}
+	// noHold takes the library hold's file away, beside a policy taken with
+	// c its legacy cutoff, nil for none.
+	noHold := func(c *directmedia.Cutoff) func(s *directmedia.Snapshot) {
+		return func(s *directmedia.Snapshot) {
+			s.Policy.Taken.LegacyCutoff = c
+			s.Hold = directmedia.Hold{State: directmedia.HoldUnknown, Reason: directmedia.ReasonMissing}
+		}
+	}
 	lapse := func(checked time.Duration, reasons ...string) func(s *directmedia.Snapshot) {
 		return func(s *directmedia.Snapshot) {
 			s.Hold = directmedia.Hold{State: directmedia.HoldHeld, Reasons: reasons, Epoch: 4,
@@ -214,6 +226,45 @@ func TestTheDirectMediaLineStatesTheState(t *testing.T) {
 			local(s)
 			s.Hold = directmedia.Hold{State: directmedia.HoldUnknown, Reason: "stale"}
 		}, false, doctor.Fail, "the library hold cannot be read (stale)"},
+		{"no library hold, and no cutoff in the policy taken", hosted, noHold(nil), false, doctor.OK,
+			"policy version 42 current; no library hold; with these settings new requests ask for none"},
+		{"no library hold beside a cutoff in force", hosted, noHold(&directmedia.Cutoff{Since: dmNow.Add(-time.Hour), MinClientVersion: "2.4"}),
+			false, doctor.Fail, "the library hold cannot be read (missing)"},
+		{"no library hold beside a cutoff that starts later", hosted, noHold(&directmedia.Cutoff{Since: dmNow.Add(time.Hour), MinClientVersion: "2.4"}),
+			false, doctor.Fail, "the library hold cannot be read (missing)"},
+		{"no library hold, the hosted-tenant hold on beside direct media", hostedBoth, noHold(nil), false, doctor.Fail,
+			"the library hold cannot be read (missing)"},
+		{"no library hold, the hosted-tenant hold alone", hostedAlone, noHold(nil), false, doctor.Fail,
+			"the library hold cannot be read (missing)"},
+		{"no library hold, the mirror on beside direct media", mirrorBoth, noHold(nil), false, doctor.Fail,
+			"the library hold cannot be read (missing)"},
+		{"no library hold, the mirror alone", mirror, noHold(nil), false, doctor.Fail, "the library hold cannot be read (missing)"},
+		{"no library hold and no policy taken", hosted, func(s *directmedia.Snapshot) {
+			noHold(nil)(s)
+			s.Policy = directmedia.PolicyReading{State: directmedia.PolicyNone, Reason: directmedia.ReasonMissing}
+		}, false, doctor.Fail, "no policy taken (missing); the library hold cannot be read (missing)"},
+		{"no library hold, and a marker that leaves the policy unopened", hosted, func(s *directmedia.Snapshot) {
+			noHold(nil)(s)
+			local(s)
+			s.Policy = directmedia.PolicyReading{State: directmedia.PolicyNone}
+		}, false, doctor.Fail, "the marker reads local; the library hold cannot be read (missing)"},
+		{"no library hold and a newest policy not taken beside a cutoff in force", hosted, func(s *directmedia.Snapshot) {
+			noHold(&directmedia.Cutoff{Since: dmNow.Add(-time.Hour), MinClientVersion: "2.4"})(s)
+			s.Policy.State, s.Policy.Reason = directmedia.PolicyInvalid, directmedia.ReasonVersionRegressed
+		}, false, doctor.Fail, "version 42 stays in force; the library hold cannot be read (missing)"},
+		{"no library hold and a newest policy not taken beside one with no cutoff", hosted, func(s *directmedia.Snapshot) {
+			noHold(nil)(s)
+			s.Policy.State, s.Policy.Reason = directmedia.PolicyInvalid, directmedia.ReasonVersionRegressed
+		}, false, doctor.Warn, "version 42 stays in force; no library hold; with these settings new requests ask for none"},
+		{"a stale hold beside a policy with no cutoff", hosted, func(s *directmedia.Snapshot) {
+			s.Hold = directmedia.Hold{State: directmedia.HoldUnknown, Reason: directmedia.ReasonStale}
+		}, false, doctor.Fail, "the library hold cannot be read (stale)"},
+		{"a malformed hold beside a policy with no cutoff", hosted, func(s *directmedia.Snapshot) {
+			s.Hold = directmedia.Hold{State: directmedia.HoldUnknown, Reason: directmedia.ReasonNotJSON}
+		}, false, doctor.Fail, "the library hold cannot be read (not_json)"},
+		{"an untrusted hold beside a policy with no cutoff", hosted, func(s *directmedia.Snapshot) {
+			s.Hold = directmedia.Hold{State: directmedia.HoldUnknown, Reason: directmedia.ReasonWritable, Element: directmedia.ElementHold}
+		}, false, doctor.Fail, "the library hold cannot be read (writable)"},
 		{"a library held", mirror, func(s *directmedia.Snapshot) {
 			local(s)
 			s.Hold = directmedia.Hold{State: directmedia.HoldHeld, Reasons: []string{"fair_use"}, Epoch: 4}
@@ -282,6 +333,53 @@ func TestTheDirectMediaLineStatesTheState(t *testing.T) {
 	}
 	if got := doctorDirectMedia(&config.Config{})(context.Background()); got != nil {
 		t.Errorf("with direct media and the mirror off, the doctor has the line %v", got)
+	}
+}
+
+// TestOnlyBridgeDoctorsOwnReadingLeavesTheServesPolicyToTheConsole: where a
+// missing library hold is no failure, bridge doctor's line adds that it goes
+// by the files as they are now and that the console shows what a running
+// serve goes by, since its fresh reader can take a policy that serve did not
+// (one at a lower version) while an earlier cutoff is in force there; the
+// console's line, which is that serve's own reading, adds nothing, and fails
+// for the same file while serve holds the earlier cutoff. A missing hold
+// that is asked, and a hold that is there, add nothing to either.
+func TestOnlyBridgeDoctorsOwnReadingLeavesTheServesPolicyToTheConsole(t *testing.T) {
+	const none = "no library hold; with these settings new requests ask for none"
+	const clause = none + "; this goes by the files as they are now: what a running serve goes by is on the console's Diagnostics page"
+	cfg := &config.Config{DirectMedia: config.DirectMediaConfig{Enabled: true, StateDir: dmAbs("run", "dm", "state")}}
+	reading := func(c *directmedia.Cutoff, h directmedia.Hold) *directmedia.Snapshot {
+		s := directMediaSnapshot()
+		s.Policy.Taken.LegacyCutoff, s.Hold = c, h
+		return s
+	}
+	missing := directmedia.Hold{State: directmedia.HoldUnknown, Reason: directmedia.ReasonMissing}
+	console := func(s *directmedia.Snapshot) doctor.Check {
+		t.Helper()
+		got := servingDirectMediaCheck(cfg, func() *directmedia.Snapshot { return s }, func() time.Time { return dmNow })(cfg)(context.Background())
+		if len(got) != 1 {
+			t.Fatalf("the console has %d lines, want one", len(got))
+		}
+		return got[0]
+	}
+	if c := freshDirectMediaCheck(cfg, reading(nil, missing), false, dmNow); c.Status != doctor.OK || !strings.HasSuffix(c.Summary, clause) {
+		t.Errorf("bridge doctor's line is %s %q, want ok ending %q", c.Status, c.Summary, clause)
+	}
+	if c := console(reading(nil, missing)); c.Status != doctor.OK || !strings.HasSuffix(c.Summary, none) {
+		t.Errorf("the console's line is %s %q, want ok ending %q", c.Status, c.Summary, none)
+	}
+	held := reading(&directmedia.Cutoff{Since: dmNow.Add(-time.Hour), MinClientVersion: "2.4"}, missing)
+	held.Policy.State, held.Policy.Reason = directmedia.PolicyInvalid, directmedia.ReasonVersionRegressed
+	if c := console(held); c.Status != doctor.Fail || !strings.Contains(c.Summary, "the library hold cannot be read (missing)") {
+		t.Errorf("with the earlier cutoff in force in serve the console's line is %s %q, want a fail for the missing hold", c.Status, c.Summary)
+	}
+	for name, s := range map[string]*directmedia.Snapshot{"a missing hold that is asked": held, "a hold that is there": directMediaSnapshot()} {
+		if c := freshDirectMediaCheck(cfg, s, false, dmNow); strings.Contains(c.Summary, "Diagnostics") || strings.Contains(c.Summary, none) {
+			t.Errorf("%s: bridge doctor's line is %q", name, c.Summary)
+		}
+		if c := console(s); strings.Contains(c.Summary, "Diagnostics") || strings.Contains(c.Summary, none) {
+			t.Errorf("%s: the console's line is %q", name, c.Summary)
+		}
 	}
 }
 

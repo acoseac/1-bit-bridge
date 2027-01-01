@@ -54,6 +54,10 @@ type loginPageData struct {
 	// Notice is a neutral explanation shown above the form, currently only for
 	// a login link that did not redeem. Empty renders nothing.
 	Notice string
+	// Managed is managedDeployment: somebody else runs this bridge, so the
+	// page says where its owner's way in is and folds the form below it. It is
+	// no proof of 1-bit Cloud, and the page names nothing of what is managed.
+	Managed bool
 }
 
 // staleLinkNotice is what a user sees after a login link fails to redeem.
@@ -62,12 +66,20 @@ type loginPageData struct {
 // ErrTicketInvalid means and therefore leaks nothing about whether a given
 // ticket ever existed. The instruction is the point: the natural response to a
 // login form is to click the link again, and that can never work.
-// The instruction stays SOURCE-NEUTRAL. These links are minted from two places
-// — the hosted uploader's share sheet and `bridge admin login-link` in a shell
-// — and naming either one tells the other half of the operators to go somewhere
-// that does not exist for them.
-const staleLinkNotice = "That sign-in link has expired or was already used — " +
-	"links are single-use. Request a new one to sign in."
+// These links are minted from two places: the hosted uploader's share sheet,
+// and `bridge admin login-link` in a shell. On a self-hosted bridge the
+// instruction stays SOURCE-NEUTRAL, since naming either place tells some of
+// its readers to go somewhere that does not exist for them. On a managed one
+// (staleLinkNoticeManaged) the reader most likely came from the app and has no
+// shell, so the app comes first. An operator makes links for such a bridge too,
+// in a shell, and "managed" is no proof of 1-bit Cloud: so the operator is
+// named beside the app, never left out.
+const (
+	staleLinkNotice = "That sign-in link has expired or was already used — " +
+		"links are single-use. Request a new one to sign in."
+	staleLinkNoticeManaged = "That sign-in link has expired or was already used. " +
+		"Send a new one from the 1-bit app, or ask the operator."
+)
 
 // pageLogin renders the standalone login form. Bypasses the page
 // nav (handled by the login.html template not extending layout).
@@ -81,9 +93,13 @@ func (s *Server) pageLogin(w http.ResponseWriter, r *http.Request) {
 	if s.deps.AdminAuth != nil {
 		username = s.deps.AdminAuth.Username()
 	}
+	managed := s.managedDeployment()
 	notice := ""
 	if r.URL.Query().Get("link") == "stale" {
 		notice = staleLinkNotice
+		if managed {
+			notice = staleLinkNoticeManaged
+		}
 	}
 	envelope := loginPageData{
 		LibraryName:   cfg.LibraryName,
@@ -91,6 +107,7 @@ func (s *Server) pageLogin(w http.ResponseWriter, r *http.Request) {
 		Username:      username,
 		Next:          next,
 		Notice:        notice,
+		Managed:       managed,
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
@@ -267,6 +284,9 @@ type loginTicketPageData struct {
 	// was (header and meta both `no-referrer`, and the button posted
 	// `Origin: null`).
 	ReferrerPolicy string
+	// Managed is managedDeployment, as on the form: it picks the hint's
+	// sentence and nothing else of this page.
+	Managed bool
 }
 
 // loginTicketMaxLen bounds what either half of the login-link flow will
@@ -412,6 +432,7 @@ func (s *Server) pageLoginTicket(w http.ResponseWriter, r *http.Request) {
 		ServerVersion:  version.ServerVersion,
 		Ticket:         ticket,
 		ReferrerPolicy: loginTicketReferrerPolicy,
+		Managed:        s.managedDeployment(),
 	}
 	if err := s.loginTmpl.ExecuteTemplate(w, "login_ticket", envelope); err != nil {
 		logger.Error("render login ticket page", "err", err)

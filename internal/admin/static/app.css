@@ -556,6 +556,18 @@ body.login-page {
   font-size: 13px;
 }
 
+/* A hosted library's page folds the operator's form below its own words
+ * (login.html). */
+.login-operator > summary {
+  color: var(--fg-muted);
+  font-size: 14px;
+  cursor: pointer;
+}
+.login-operator[open] > summary {
+  color: var(--fg);
+  margin-bottom: 16px;
+}
+
 .login-foot {
   margin-top: 32px;
   text-align: center;

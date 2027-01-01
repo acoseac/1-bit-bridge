@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<meta name="referrer" content="strict-origin">
+<title>Sign in — 1-bit Bridge</title>
+<link rel="icon" type="image/png" sizes="32x32" href="/static/favicon-32.png?v=2">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body class="login-page">
+<main class="login-card">
+  <div class="login-brand">
+    <img class="brand-mark" src="/static/bridge-mark.png?v=2" alt="" width="40" height="40">
+    <span class="name">Jazz &amp; Blues</span>
+  </div>
+  <h1>Sign in</h1>
+  <p class="login-hint">This link signs you in to the console for Jazz &amp; Blues — no password needed. It works once; Continue is what uses it.</p>
+  
+  <form method="post" action="/login/ticket?t=AbC-_0123456789">
+    <button type="submit">Continue</button>
+  </form>
+  <p class="login-foot">bridge @VERSION@</p>
+</main>
+</body>
+</html>

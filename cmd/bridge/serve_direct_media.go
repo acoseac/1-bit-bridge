@@ -79,6 +79,7 @@ func startDirectMedia(ctx context.Context, cfg *config.Config, w directMediaWiri
 		StateDir: cfg.DirectMedia.StateDir, DirectMedia: cfg.DirectMedia.Enabled,
 		Owners: cfg.DirectMediaOwners(), CannotRun: cannot,
 		Now: now, Ticks: w.Ticks, Trust: w.Trust, OnPoll: w.OnPoll,
+		HoldByCutoffAlone: holdByCutoffAlone(cfg),
 	}
 	var (
 		guard   *directmedia.Guard
@@ -125,6 +126,14 @@ func startDirectMedia(ctx context.Context, cfg *config.Config, w directMediaWiri
 		return startDirectMediaReader(ctx, r, w, nil, guard)
 	}
 	return startDirectMediaReader(ctx, directmedia.New(rc), w, nil, nil)
+}
+
+// holdByCutoffAlone reports whether, by cfg's settings, a policy's legacy
+// cutoff alone makes a new request ask the library hold: neither the mirror
+// nor the hosted-tenant hold is on, each of which asks it whatever the
+// policy says (directmedia.Snapshot.HoldNotAsked).
+func holdByCutoffAlone(cfg *config.Config) bool {
+	return !cfg.Mirror.Enabled && !cfg.DirectMedia.HostedTenant
 }
 
 // startDirectMediaReader reads r's state once, then serves the metrics
