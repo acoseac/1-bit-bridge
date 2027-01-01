@@ -119,6 +119,30 @@ func aPlanWaits(t *testing.T) {
 	}
 }
 
+// aDayStandsStill: a library that cannot take anything has a day before the copy pauses, and the
+// time in which nobody can read the pairings is no part of that day, however long it is.
+func aDayStandsStill(t *testing.T) {
+	t.Parallel()
+	s := pairOf(t, phoneA)
+	h, cannot := s.home, refusal(http.StatusServiceUnavailable, "storage_unavailable", "Retry-After", "300")
+	first := cloudcopy.NewHeld(cannot)
+	s.answers("create", first.ServeHTTP, cannot)
+	h.Begin()
+	cloudcopy.Within(t, first.Here, "the question for a session")
+	mend := damaged(t, h.Rig, damages[0].does)
+	h.Rig.Look()
+	began, blind := h.Hands.Now(), 25*time.Hour
+	close(first.Go)
+	waiting(t, h)
+	h.Hands.Move(blind)
+	mend()
+	h.Rig.Look()
+	h.Pauses("library-cannot-now", "")
+	if day := h.Hands.Now().Sub(began) - blind; day < 24*time.Hour || day > 24*time.Hour+5*time.Minute {
+		t.Errorf("without the time in which nobody can read the pairings the library had %v, want a day", day)
+	}
+}
+
 // aFolderGoesMeanwhile: a copy that has waited asks anew whether its plan holds, before it asks
 // the library for anything. A library folder that somebody took out of the bridge meanwhile is
 // no more of its business.

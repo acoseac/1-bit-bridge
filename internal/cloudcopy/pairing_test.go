@@ -627,6 +627,7 @@ func TestPairingStoreReplaced(t *testing.T) {
 			t.Run("by "+d.name+", at the start", func(t *testing.T) { t.Parallel(); aStartWaits(t, d.does) })
 		}
 	}
+	t.Run("for longer than a day", aDayStandsStill)
 	t.Run("before a sign-in", aSignInWaits)
 	t.Run("while a plan is made", aPlanWaits)
 	t.Run("while a library folder goes", aFolderGoesMeanwhile)
