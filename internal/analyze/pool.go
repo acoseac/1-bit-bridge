@@ -612,7 +612,7 @@ func (p *Pool) processJob(job poolJob) {
 // search silently incomplete. A const so a change to one is a change to all.
 const analyzeFailedMsg = "analyze: failed"
 
-// failureRecordTimeout bounds the debounce UPDATE. It runs on a context
+// failureRecordTimeout bounds the debounce's write. It runs on a context
 // DETACHED from the job's, because the job context is the thing that just
 // expired or was cancelled in a neighbouring branch and the record must
 // still land; a bound is what keeps that from being an unbounded write on a
@@ -648,11 +648,12 @@ func (p *Pool) noteFailure(spec AnalyzeSpec, err error) {
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(p.stopCtx), failureRecordTimeout)
 	defer cancel()
-	// The spec's own (size, mtime) is deliberately NOT passed: the store
-	// stamps the strike from the manifest row, so the version a verdict
-	// records is the version its predicates compare against. See
-	// RecordAnalysisFailure.
-	strikes, rerr := p.store.RecordAnalysisFailure(ctx, spec.SourceLibraryRel, err.Error())
+	// The spec's own (size, mtime) only keeps the store from dropping an
+	// analysis row that is of the file just refused. The strike is stamped
+	// from the manifest row, so the version a verdict records is the version
+	// its predicates compare against. See RecordAnalysisFailure.
+	strikes, rerr := p.store.RecordAnalysisFailure(ctx, spec.SourceLibraryRel, err.Error(),
+		manifest.SourceVersion{SizeBytes: spec.SourceSize, MTimeNS: spec.SourceMTimeNS})
 	if rerr != nil {
 		// The marker did not land, so the dedup key is unknown — log, as
 		// this is the un-deduplicated state the feature exists to leave.

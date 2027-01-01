@@ -682,7 +682,8 @@ func TestNoCurveOfASourceTheAnalysisSkipsIsRenderedAgain(t *testing.T) {
 		{name: "a suppressed source", rel: "Artist/Album/03 Broken.flac", body: []byte("truncated"),
 			prep: func(t *testing.T, f *regenFixture, rel string) {
 				for i := 0; i < manifest.AnalysisFailureThreshold(); i++ {
-					if _, err := f.store.RecordAnalysisFailure(f.ctx, rel, "sox: truncated"); err != nil {
+					if _, err := f.store.RecordAnalysisFailure(f.ctx, rel, "sox: truncated",
+						liveVersion(t, f.lib, rel)); err != nil {
 						t.Fatal(err)
 					}
 				}

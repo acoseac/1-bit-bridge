@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -87,7 +88,7 @@ func TestRecordAnalysisFailureCountsConsecutiveVerdicts(t *testing.T) {
 	seedAnalysisTrack(t, s, "a/broken.flac", 4096, 1234)
 
 	for want := 1; want <= analysisFailureThreshold; want++ {
-		got, err := s.RecordAnalysisFailure(ctx, "a/broken.flac", "sox: truncated")
+		got, err := s.RecordAnalysisFailure(ctx, "a/broken.flac", "sox: truncated", SourceVersion{4096, 1234})
 		if err != nil {
 			t.Fatalf("strike %d: %v", want, err)
 		}
@@ -102,8 +103,8 @@ func TestRecordAnalysisFailureCountsConsecutiveVerdicts(t *testing.T) {
 	}
 }
 
-// TestRecordAnalysisFailureStampsFromTheRowNotTheCaller is the reason
-// RecordAnalysisFailure takes no size/mtime argument.
+// TestRecordAnalysisFailureStampsFromTheRowNotTheCaller: the version the
+// caller passes, here another than the row's, never reaches the strike.
 //
 // The strike must record the version the PREDICATES compare against. Binding
 // the live stat the job decoded would stamp one world and compare in another,
@@ -115,7 +116,7 @@ func TestRecordAnalysisFailureStampsFromTheRowNotTheCaller(t *testing.T) {
 	s := openAnalysisFailStore(t)
 	ctx := context.Background()
 	seedAnalysisTrack(t, s, "a/broken.flac", 4096, 1234)
-	if _, err := s.RecordAnalysisFailure(ctx, "a/broken.flac", "sox: truncated"); err != nil {
+	if _, err := s.RecordAnalysisFailure(ctx, "a/broken.flac", "sox: truncated", SourceVersion{9001, 5678}); err != nil {
 		t.Fatal(err)
 	}
 	var size, mtime int64
@@ -140,7 +141,7 @@ func TestANewFileVersionRestartsTheCount(t *testing.T) {
 	ctx := context.Background()
 	seedAnalysisTrack(t, s, "a/broken.flac", 4096, 1234)
 	for i := 0; i < analysisFailureThreshold; i++ {
-		if _, err := s.RecordAnalysisFailure(ctx, "a/broken.flac", "sox: truncated"); err != nil {
+		if _, err := s.RecordAnalysisFailure(ctx, "a/broken.flac", "sox: truncated", SourceVersion{4096, 1234}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -153,7 +154,7 @@ func TestANewFileVersionRestartsTheCount(t *testing.T) {
 	if analysisSuppressed(t, s, "a/broken.flac") {
 		t.Fatal("still suppressed after the file was replaced — the version gate did not re-open it")
 	}
-	n, err := s.RecordAnalysisFailure(ctx, "a/broken.flac", "sox: truncated again")
+	n, err := s.RecordAnalysisFailure(ctx, "a/broken.flac", "sox: truncated again", SourceVersion{9001, 5678})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,17 +167,17 @@ func TestANewFileVersionRestartsTheCount(t *testing.T) {
 	}
 }
 
-// TestRecordAnalysisFailureDoesNotBumpIndexedAt — a refused decode changes
-// nothing a client can see, so it must not enter any paired device's delta.
-// The field report was 30 files; a bump per strike per sweep is 30 no-op
-// delta rows to every phone, forever.
+// TestRecordAnalysisFailureDoesNotBumpIndexedAt — a refused decode that drops
+// no measurements changes nothing a client can see, so it must not enter any
+// paired device's delta. The field report was 30 files; a bump per strike per
+// sweep is 30 no-op delta rows to every phone, forever.
 func TestRecordAnalysisFailureDoesNotBumpIndexedAt(t *testing.T) {
 	s := openAnalysisFailStore(t)
 	ctx := context.Background()
 	seedAnalysisTrack(t, s, "a/broken.flac", 4096, 1234)
 	before := indexedAtOf(t, s, "a/broken.flac")
 	for i := 0; i < analysisFailureThreshold; i++ {
-		if _, err := s.RecordAnalysisFailure(ctx, "a/broken.flac", "sox: truncated"); err != nil {
+		if _, err := s.RecordAnalysisFailure(ctx, "a/broken.flac", "sox: truncated", SourceVersion{4096, 1234}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -196,14 +197,14 @@ func TestASuccessClearsTheCount(t *testing.T) {
 	ctx := context.Background()
 	seedAnalysisTrack(t, s, "a/flaky.flac", 4096, 1234)
 	for i := 0; i < analysisFailureThreshold-1; i++ {
-		if _, err := s.RecordAnalysisFailure(ctx, "a/flaky.flac", "sox: pipe died"); err != nil {
+		if _, err := s.RecordAnalysisFailure(ctx, "a/flaky.flac", "sox: pipe died", SourceVersion{4096, 1234}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if err := s.ClearAnalysisFailure(ctx, "a/flaky.flac"); err != nil {
 		t.Fatal(err)
 	}
-	n, err := s.RecordAnalysisFailure(ctx, "a/flaky.flac", "sox: pipe died")
+	n, err := s.RecordAnalysisFailure(ctx, "a/flaky.flac", "sox: pipe died", SourceVersion{4096, 1234})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +223,7 @@ func TestAnalysisSuppressionExpiresWithTheTTL(t *testing.T) {
 	s.now = func() time.Time { return base }
 	seedAnalysisTrack(t, s, "a/broken.flac", 4096, 1234)
 	for i := 0; i < analysisFailureThreshold; i++ {
-		if _, err := s.RecordAnalysisFailure(ctx, "a/broken.flac", "sox: truncated"); err != nil {
+		if _, err := s.RecordAnalysisFailure(ctx, "a/broken.flac", "sox: truncated", SourceVersion{4096, 1234}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -249,7 +250,7 @@ func TestSuppressedAnalysisPathsCarryTheVersionTheyMatched(t *testing.T) {
 	seedAnalysisTrack(t, s, "a/broken.flac", 4096, 1234)
 	seedAnalysisTrack(t, s, "a/fine.flac", 512, 99)
 	for i := 0; i < analysisFailureThreshold; i++ {
-		if _, err := s.RecordAnalysisFailure(ctx, "a/broken.flac", "sox: truncated"); err != nil {
+		if _, err := s.RecordAnalysisFailure(ctx, "a/broken.flac", "sox: truncated", SourceVersion{4096, 1234}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -281,7 +282,7 @@ func TestClearAnalysisFailuresByPathsRefusesAnEmptyList(t *testing.T) {
 	ctx := context.Background()
 	seedAnalysisTrack(t, s, "a/broken.flac", 4096, 1234)
 	for i := 0; i < analysisFailureThreshold; i++ {
-		if _, err := s.RecordAnalysisFailure(ctx, "a/broken.flac", "sox: truncated"); err != nil {
+		if _, err := s.RecordAnalysisFailure(ctx, "a/broken.flac", "sox: truncated", SourceVersion{4096, 1234}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -314,7 +315,7 @@ func TestClearAllAnalysisFailuresIsWholeLibrary(t *testing.T) {
 	ctx := context.Background()
 	for _, p := range []string{"a/one.flac", "b/two.flac"} {
 		seedAnalysisTrack(t, s, p, 4096, 1234)
-		if _, err := s.RecordAnalysisFailure(ctx, p, "sox: truncated"); err != nil {
+		if _, err := s.RecordAnalysisFailure(ctx, p, "sox: truncated", SourceVersion{4096, 1234}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -345,11 +346,11 @@ func TestUnreadableCountAndListDescribeTheSameSet(t *testing.T) {
 	seedAnalysisTrack(t, s, "b/trying.flac", 2048, 5678) // one verdict only
 	seedAnalysisTrack(t, s, "c/fine.flac", 512, 99)      // never refused
 	for i := 0; i < analysisFailureThreshold; i++ {
-		if _, err := s.RecordAnalysisFailure(ctx, "a/gone.flac", "sox: truncated"); err != nil {
+		if _, err := s.RecordAnalysisFailure(ctx, "a/gone.flac", "sox: truncated", SourceVersion{4096, 1234}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := s.RecordAnalysisFailure(ctx, "b/trying.flac", "sox: bad header"); err != nil {
+	if _, err := s.RecordAnalysisFailure(ctx, "b/trying.flac", "sox: bad header", SourceVersion{2048, 5678}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -407,11 +408,11 @@ func TestFirstSeenSurvivesLaterVerdicts(t *testing.T) {
 	base := time.Unix(1_700_000_000, 0)
 	s.now = func() time.Time { return base }
 	seedAnalysisTrack(t, s, "a/broken.flac", 4096, 1234)
-	if _, err := s.RecordAnalysisFailure(ctx, "a/broken.flac", "sox: truncated"); err != nil {
+	if _, err := s.RecordAnalysisFailure(ctx, "a/broken.flac", "sox: truncated", SourceVersion{4096, 1234}); err != nil {
 		t.Fatal(err)
 	}
 	s.now = func() time.Time { return base.Add(6 * time.Hour) }
-	if _, err := s.RecordAnalysisFailure(ctx, "a/broken.flac", "sox: truncated"); err != nil {
+	if _, err := s.RecordAnalysisFailure(ctx, "a/broken.flac", "sox: truncated", SourceVersion{4096, 1234}); err != nil {
 		t.Fatal(err)
 	}
 	rows, err := s.ListUnreadableTracksForAdmin(ctx)
@@ -435,7 +436,7 @@ func TestRecordAnalysisFailureBoundsTheStoredReason(t *testing.T) {
 	ctx := context.Background()
 	seedAnalysisTrack(t, s, "a/broken.flac", 4096, 1234)
 	if _, err := s.RecordAnalysisFailure(ctx, "a/broken.flac",
-		strings.Repeat("é", analysisFailureReasonMax)); err != nil {
+		strings.Repeat("é", analysisFailureReasonMax), SourceVersion{4096, 1234}); err != nil {
 		t.Fatal(err)
 	}
 	rows, err := s.ListUnreadableTracksForAdmin(ctx)
@@ -459,7 +460,7 @@ func TestRecordAnalysisFailureBoundsTheStoredReason(t *testing.T) {
 // naming a track the manifest no longer has.
 func TestRecordAnalysisFailureOnAVanishedTrackIsNotAFirstStrike(t *testing.T) {
 	s := openAnalysisFailStore(t)
-	n, err := s.RecordAnalysisFailure(context.Background(), "gone/entirely.flac", "sox: truncated")
+	n, err := s.RecordAnalysisFailure(context.Background(), "gone/entirely.flac", "sox: truncated", SourceVersion{4096, 1234})
 	if err != nil {
 		t.Fatalf("unexpected error for a missing row: %v", err)
 	}
@@ -519,7 +520,7 @@ func TestMigrationV46AddsColumnsAndIndexIdempotently(t *testing.T) {
 	// A recorded verdict survives the re-run: the migration must not touch
 	// data, only shape.
 	seedAnalysisTrack(t, s, "a/broken.flac", 4096, 1234)
-	if _, err := s.RecordAnalysisFailure(ctx, "a/broken.flac", "sox: source appears truncated"); err != nil {
+	if _, err := s.RecordAnalysisFailure(ctx, "a/broken.flac", "sox: source appears truncated", SourceVersion{4096, 1234}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -577,7 +578,7 @@ func TestASuppressedTrackIsNotAlsoCountedAsAwaitingReanalysis(t *testing.T) {
 	}
 	for i := 0; i < analysisFailureThreshold; i++ {
 		if _, err := s.RecordAnalysisFailure(ctx, "a/stale-and-broken.flac",
-			"sox: source appears truncated"); err != nil {
+			"sox: source appears truncated", SourceVersion{4096, 1234}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -607,10 +608,9 @@ func TestASuppressedTrackIsNotAlsoCountedAsAwaitingReanalysis(t *testing.T) {
 // (Gemini and CodeRabbit on #947.)
 //
 // SCOPE, stated because the two halves are not equally strong. The
-// missing-row half is exact. The fault half exercises the UPDATE's error
-// path, not the SELECT's — a cancelled context fails at the Exec and never
-// reaches the Scan, and reaching the Scan's error branch on its own would need
-// a fault injected between two statements that run under the same mutex. The
+// missing-row half is exact. The fault half never reaches the Scan: a
+// cancelled context fails as the transaction begins.
+// TestTheStrikeTheDropAndTheStampAreOneWrite has a fault past the Scan. The
 // property asserted here is the one that matters to the caller either way:
 // a fault is returned, never laundered into "no row".
 func TestRecordAnalysisFailureSurfacesADatabaseError(t *testing.T) {
@@ -619,14 +619,14 @@ func TestRecordAnalysisFailureSurfacesADatabaseError(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	n, err := s.RecordAnalysisFailure(ctx, "a/broken.flac", "sox: source appears truncated")
+	n, err := s.RecordAnalysisFailure(ctx, "a/broken.flac", "sox: source appears truncated", SourceVersion{4096, 1234})
 	if err == nil {
 		t.Errorf("a cancelled context returned (%d, nil)", n)
 	}
 	// And the genuine missing-row case still reads as "not a first strike",
 	// so the error path above has not been widened over it.
 	if n, err := s.RecordAnalysisFailure(context.Background(),
-		"gone/entirely.flac", "sox: source appears truncated"); err != nil || n != 0 {
+		"gone/entirely.flac", "sox: source appears truncated", SourceVersion{4096, 1234}); err != nil || n != 0 {
 		t.Errorf("missing row = (%d, %v), want (0, nil)", n, err)
 	}
 }
@@ -672,3 +672,397 @@ func TestSuppressedPredicateUsesThePartialIndex(t *testing.T) {
 // idxAnalysisFail is the v46 partial index the two predicates above are
 // shaped for. Named rather than inlined twice so a rename reaches both.
 const idxAnalysisFail = "idx_tracks_analysis_fail"
+
+// measuredRow is an analysis row of version v of path, with a value for
+// everything the analysis measures.
+func measuredRow(path string, v SourceVersion) AnalysisRow {
+	loudness, peak := -3.25, 0.75
+	key, bpm, dr, bandwidth := 0, 171, 3, 15001 // 0 is a key too, C
+	return AnalysisRow{
+		SourcePath: path, SourceSize: v.SizeBytes, SourceMTimeNS: v.MTimeNS,
+		WaveformPath: "/w/" + path + ".bin", WaveformTag: "deadbeef", WaveformSize: 42,
+		SchemaVersion: "wf-CURRENT", CreatedAt: 1,
+		ReplayGainTrackDB: &loudness, BPM: &bpm, KeyRoot: &key, KeyMode: "minor",
+		TruePeakDB: &peak, DRScore: &dr, AudioMD5State: "verified", BandwidthHz: &bandwidth,
+	}
+}
+
+func seedMeasured(t *testing.T, s *Store, path string, v SourceVersion) {
+	t.Helper()
+	if err := s.UpsertAnalysis(context.Background(), measuredRow(path, v)); err != nil {
+		t.Fatalf("UpsertAnalysis %q: %v", path, err)
+	}
+}
+
+// analysisOf is path's analysis row, or nil where it has none.
+func analysisOf(t *testing.T, s *Store, path string) *AnalysisRow {
+	t.Helper()
+	row, err := s.GetAnalysis(context.Background(), path)
+	if err != nil {
+		t.Fatalf("GetAnalysis %q: %v", path, err)
+	}
+	return row
+}
+
+// refuse records that the decoders refused version v of path, times in a row,
+// and returns the count after the last. Each has to count on from the one
+// before, so a test that says three has had three.
+func refuse(t *testing.T, s *Store, path string, v SourceVersion, times int) int {
+	t.Helper()
+	var n int
+	for i := 0; i < times; i++ {
+		got, err := s.RecordAnalysisFailure(context.Background(), path, "sox: truncated", v)
+		if err != nil {
+			t.Fatalf("refusal %d of %q: %v", i+1, path, err)
+		}
+		if i > 0 && got != n+1 {
+			t.Fatalf("refusal %d of %q counts %d after %d", i+1, path, got, n)
+		}
+		n = got
+	}
+	return n
+}
+
+// listedSince is path's track in the song list since a stamp, the whole list
+// where since is nil, or nil where the list does not hold it.
+func listedSince(t *testing.T, s *Store, path string, since *time.Time) *Track {
+	t.Helper()
+	tracks, err := s.ListTracks(context.Background(), since)
+	if err != nil {
+		t.Fatalf("ListTracks: %v", err)
+	}
+	for i := range tracks {
+		if tracks[i].Path == path {
+			return &tracks[i]
+		}
+	}
+	return nil
+}
+
+// measuredValues is what tr carries of its analysis, as one value to compare.
+func measuredValues(tr *Track) string {
+	return fmt.Sprintf("waveform %q, loudness %s, tempo %s, key %s %q, true peak %s, dynamic range %s, MD5 %q, bandwidth %s",
+		tr.WaveformTag, orNone(tr.ReplayGainTrackDB), orNone(tr.BPM), orNone(tr.KeyRoot), tr.KeyMode,
+		orNone(tr.TruePeakDB), orNone(tr.DRScore), tr.AudioMD5State, orNone(tr.BandwidthHz))
+}
+
+func orNone[T any](v *T) string {
+	if v == nil {
+		return "none"
+	}
+	return fmt.Sprint(*v)
+}
+
+// replacedSong is a library with two songs. The first was measured, and then
+// its file was replaced by the version cut, which the decoders are to refuse;
+// the second was written last, so its stamp is the library's highest.
+func replacedSong(t *testing.T) (s *Store, song, other string, cut SourceVersion) {
+	t.Helper()
+	s = openAnalysisFailStore(t)
+	song, other, cut = "a/replaced.flac", "b/other.flac", SourceVersion{9001, 5678}
+	old := SourceVersion{4096, 1234}
+	seedAnalysisTrack(t, s, song, old.SizeBytes, old.MTimeNS)
+	seedMeasured(t, s, song, old)
+	seedAnalysisTrack(t, s, song, cut.SizeBytes, cut.MTimeNS)
+	seedAnalysisTrack(t, s, other, 512, 99)
+	return s, song, other, cut
+}
+
+// TestAReplacedSongThatCannotBeReadLosesTheOldRecordingsMeasurements: the song
+// list, the mixes and the coverage count read a song's analysis row by its
+// path alone, so until the row goes they give the new file the loudness, tempo
+// and key of the recording it replaced.
+func TestAReplacedSongThatCannotBeReadLosesTheOldRecordingsMeasurements(t *testing.T) {
+	s, song, other, cut := replacedSong(t)
+	ctx := context.Background()
+	nothing := measuredValues(&Track{})
+	if tr := listedSince(t, s, song, nil); tr == nil || measuredValues(tr) == nothing {
+		t.Fatal("the song list gives nothing of the old recording before the refusals, so the rest shows nothing")
+	}
+	stamp := time.Unix(0, indexedAtOf(t, s, song))
+	highest := time.Unix(0, indexedAtOf(t, s, other)) // where a phone stands that is up to date
+
+	refuse(t, s, song, cut, analysisFailureThreshold)
+
+	if tr := listedSince(t, s, song, nil); tr == nil {
+		t.Error("the song list lost the song itself")
+	} else if got := measuredValues(tr); got != nothing {
+		t.Errorf("the song list gives the old recording's values\n got: %s\nwant: %s", got, nothing)
+	}
+	features, err := s.TrackFeaturesForPaths(ctx, []string{song})
+	if err != nil || len(features) != 1 {
+		t.Fatalf("TrackFeaturesForPaths = (%d rows, %v), want the one song", len(features), err)
+	}
+	if f := features[0]; f.BPM != nil || f.KeyRoot != nil || f.KeyMode != "" || f.ReplayGainTrackDB != nil {
+		t.Errorf("the mixes get the old recording's tempo %s, key %s %q and loudness %s",
+			orNone(f.BPM), orNone(f.KeyRoot), f.KeyMode, orNone(f.ReplayGainTrackDB))
+	}
+	cov, err := s.AnalysisCoverage(ctx, "wf-CURRENT")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cov.UnreadableExcluded != 1 || cov.AnalysedFresh != 0 || cov.AnalysedStale != 0 {
+		t.Errorf("coverage = %+v, want the song unreadable and not analysed", cov)
+	}
+	if got := indexedAtOf(t, s, song); got <= highest.UnixNano() {
+		t.Errorf("indexed_at = %d, want it above the library's highest before, %d", got, highest.UnixNano())
+	}
+	if listedSince(t, s, song, &stamp) == nil {
+		t.Error("the list since the song's old stamp does not hold it")
+	}
+	if listedSince(t, s, song, &highest) == nil {
+		t.Error("a phone that was up to date is not told that the values are gone")
+	}
+}
+
+// TestTwoRefusalsLeaveTheOldRecordingsMeasurements: what makes a decoder refuse
+// a file once or twice may lie outside the file, so nothing goes before the
+// count at which the file is given up on.
+func TestTwoRefusalsLeaveTheOldRecordingsMeasurements(t *testing.T) {
+	s, song, _, cut := replacedSong(t)
+	before := indexedAtOf(t, s, song)
+	refuse(t, s, song, cut, analysisFailureThreshold-1)
+	if analysisOf(t, s, song) == nil {
+		t.Error("two refusals dropped the analysis row")
+	}
+	if after := indexedAtOf(t, s, song); after != before {
+		t.Errorf("two refusals moved indexed_at %d → %d", before, after)
+	}
+}
+
+// TestARefusedSongKeepsTheMeasurementsOfItsOwnVersion: a row of the version the
+// track has is right, whatever schema measured it, and nothing would measure
+// the song again.
+func TestARefusedSongKeepsTheMeasurementsOfItsOwnVersion(t *testing.T) {
+	for _, schema := range []string{"wf-CURRENT", "wf-OLD"} {
+		t.Run(schema, func(t *testing.T) {
+			s := openAnalysisFailStore(t)
+			const song = "a/refused.flac"
+			own := SourceVersion{4096, 1234}
+			seedAnalysisTrack(t, s, song, own.SizeBytes, own.MTimeNS)
+			row := measuredRow(song, own)
+			row.SchemaVersion = schema
+			if err := s.UpsertAnalysis(context.Background(), row); err != nil {
+				t.Fatal(err)
+			}
+			before := indexedAtOf(t, s, song)
+			for n := 1; n <= analysisFailureThreshold+1; n++ {
+				if got := refuse(t, s, song, own, 1); got != n {
+					t.Fatalf("refusal %d counts %d", n, got)
+				}
+				if analysisOf(t, s, song) == nil {
+					t.Fatalf("refusal %d dropped a row of the track's own version", n)
+				}
+			}
+			if after := indexedAtOf(t, s, song); after != before {
+				t.Errorf("the refusals moved indexed_at %d → %d", before, after)
+			}
+		})
+	}
+}
+
+// TestARowOfAnotherVersionGoesAtTheThirdRefusal: two versions are the same only
+// where the size and the date both are, to the nanosecond.
+func TestARowOfAnotherVersionGoesAtTheThirdRefusal(t *testing.T) {
+	own := SourceVersion{4096, 1234}
+	for _, tc := range []struct {
+		name     string
+		measured SourceVersion
+	}{
+		{"another size", SourceVersion{4095, 1234}},
+		{"another date", SourceVersion{4096, 1234 + int64(time.Hour)}},
+		{"a date one nanosecond off", SourceVersion{4096, 1235}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := openAnalysisFailStore(t)
+			const song = "a/replaced.flac"
+			seedAnalysisTrack(t, s, song, own.SizeBytes, own.MTimeNS)
+			seedMeasured(t, s, song, tc.measured)
+			refuse(t, s, song, own, analysisFailureThreshold-1)
+			if analysisOf(t, s, song) == nil {
+				t.Fatal("the row went before the third refusal")
+			}
+			refuse(t, s, song, own, 1)
+			if analysisOf(t, s, song) != nil {
+				t.Error("the row of another version is there after the third refusal")
+			}
+		})
+	}
+}
+
+// TestOnlyTheRefusalThatDropsTheRowMovesTheStamp: the refusals after it find no
+// row to drop. This asks nothing of the drop itself, which
+// TestAReplacedSongThatCannotBeReadLosesTheOldRecordingsMeasurements shows over
+// the same library.
+func TestOnlyTheRefusalThatDropsTheRowMovesTheStamp(t *testing.T) {
+	s, song, _, cut := replacedSong(t)
+	refuse(t, s, song, cut, analysisFailureThreshold)
+	third := indexedAtOf(t, s, song)
+	refuse(t, s, song, cut, 1)
+	if fourth := indexedAtOf(t, s, song); fourth != third {
+		t.Errorf("the fourth refusal moved indexed_at %d → %d", third, fourth)
+	}
+}
+
+// TestASongGivenUpOnBeforeThisIsClearedAtItsNextRefusal: a song whose third
+// refusal came while a refusal dropped nothing. It is offered again once its
+// seven days are over, and that refusal is its fourth.
+func TestASongGivenUpOnBeforeThisIsClearedAtItsNextRefusal(t *testing.T) {
+	s, song, _, cut := replacedSong(t)
+	then := time.Now().Add(-analysisFailureTTL - 24*time.Hour).UnixNano()
+	if _, err := s.db.Exec(`
+		UPDATE tracks
+		   SET analysis_fail_count = ?, analysis_fail_at = ?, analysis_fail_first_at = ?,
+		       analysis_fail_size = size, analysis_fail_mtime_ns = mtime_ns,
+		       analysis_fail_reason = 'sox: truncated'
+		 WHERE path = ?`, analysisFailureThreshold, then, then, song); err != nil {
+		t.Fatal(err)
+	}
+	before := indexedAtOf(t, s, song)
+	if n := refuse(t, s, song, cut, 1); n != analysisFailureThreshold+1 {
+		t.Fatalf("the next refusal counts %d, want %d, or this is no song given up on before", n, analysisFailureThreshold+1)
+	}
+	if analysisOf(t, s, song) != nil {
+		t.Error("the old recording's row is there after the fourth refusal")
+	}
+	if after := indexedAtOf(t, s, song); after <= before {
+		t.Errorf("indexed_at stayed at %d (now %d), so no phone is told", before, after)
+	}
+}
+
+// TestAScannerThatIsBehindDropsNothing: a walk offers the decoders the file as
+// it is on disk, which the track's row knows only once a scan has read it. A
+// row of the track's version stays, and so does one of the file's on disk,
+// which is right though the track's row is still the old one.
+func TestAScannerThatIsBehindDropsNothing(t *testing.T) {
+	scanned, onDisk := SourceVersion{4096, 1234}, SourceVersion{9001, 5678}
+	for _, tc := range []struct {
+		name     string
+		measured SourceVersion
+	}{
+		{"the row is of the version the track has", scanned},
+		{"the row is of the file on disk", onDisk},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := openAnalysisFailStore(t)
+			const song = "a/replaced.flac"
+			seedAnalysisTrack(t, s, song, scanned.SizeBytes, scanned.MTimeNS)
+			seedMeasured(t, s, song, tc.measured)
+			before := indexedAtOf(t, s, song)
+			refuse(t, s, song, onDisk, analysisFailureThreshold)
+			if analysisOf(t, s, song) == nil {
+				t.Error("the row went, and it was right")
+			}
+			if after := indexedAtOf(t, s, song); after != before {
+				t.Errorf("the refusals moved indexed_at %d → %d", before, after)
+			}
+		})
+	}
+}
+
+// TestAValueOfTheFilesOwnTagsOutlivesTheDrop: a loudness the file's tags name is
+// on the track's own row, which the drop does not touch.
+func TestAValueOfTheFilesOwnTagsOutlivesTheDrop(t *testing.T) {
+	s := openAnalysisFailStore(t)
+	ctx := context.Background()
+	const song = "a/tagged.flac"
+	tagged := -7.5 // the analysis row names another, -3.25
+	upsert := func(v SourceVersion) {
+		t.Helper()
+		if err := s.UpsertTrack(ctx, &Track{
+			Path: song, Size: v.SizeBytes, ModTime: time.Unix(0, v.MTimeNS),
+			Codec: "FLAC", ReplayGainTrackDB: &tagged,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old, cut := SourceVersion{4096, 1234}, SourceVersion{9001, 5678}
+	upsert(old)
+	seedMeasured(t, s, song, old)
+	upsert(cut)
+
+	refuse(t, s, song, cut, analysisFailureThreshold)
+
+	if analysisOf(t, s, song) != nil {
+		t.Error("the old recording's row is there after the third refusal")
+	}
+	tr := listedSince(t, s, song, nil)
+	if tr == nil || tr.ReplayGainTrackDB == nil || *tr.ReplayGainTrackDB != tagged {
+		t.Errorf("the song list does not give the tags' loudness %v: %+v", tagged, tr)
+	}
+	features, err := s.TrackFeaturesForPaths(ctx, []string{song})
+	if err != nil || len(features) != 1 {
+		t.Fatalf("TrackFeaturesForPaths = (%d rows, %v), want the one song", len(features), err)
+	}
+	if got := features[0].ReplayGainTrackDB; got == nil || *got != tagged {
+		t.Errorf("the mixes get the loudness %s, want the tags' %v", orNone(got), tagged)
+	}
+}
+
+// TestTheStrikeTheDropAndTheStampAreOneWrite: where the stamp cannot be
+// written, the strike and the drop are taken back with it, and nothing is
+// announced. A row that went without its stamp would stay on every phone that
+// has it, and a strike that stood alone would count a refusal twice.
+func TestTheStrikeTheDropAndTheStampAreOneWrite(t *testing.T) {
+	s, dbPath, notes := openNotifyingStore(t)
+	ctx := context.Background()
+	const song = "a/replaced.flac"
+	old, cut := SourceVersion{4096, 1234}, SourceVersion{9001, 5678}
+	seedAnalysisTrack(t, s, song, old.SizeBytes, old.MTimeNS)
+	seedMeasured(t, s, song, old)
+	seedAnalysisTrack(t, s, song, cut.SizeBytes, cut.MTimeNS)
+	before, sent := indexedAtOf(t, s, song), len(notes.lib)
+	refuse(t, s, song, cut, analysisFailureThreshold-1)
+
+	if _, err := s.db.Exec(`
+		CREATE TRIGGER no_stamp BEFORE UPDATE OF indexed_at ON tracks
+		BEGIN SELECT RAISE(ABORT, 'no stamp'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.RecordAnalysisFailure(ctx, song, "sox: truncated", cut); err == nil {
+		t.Fatalf("a refusal whose stamp could not be written returned (%d, nil)", n)
+	}
+	var strikes int
+	if err := s.db.QueryRow(`SELECT analysis_fail_count FROM tracks WHERE path = ?`, song).Scan(&strikes); err != nil {
+		t.Fatal(err)
+	}
+	if strikes != analysisFailureThreshold-1 {
+		t.Errorf("the count is %d after the write that failed, want %d as before it", strikes, analysisFailureThreshold-1)
+	}
+	if analysisOf(t, s, song) == nil {
+		t.Error("the row went in a write that failed")
+	}
+	if after := indexedAtOf(t, s, song); after != before {
+		t.Errorf("indexed_at moved %d → %d with nothing dropped", before, after)
+	}
+	if got := len(notes.lib) - sent; got != 0 {
+		t.Errorf("%d library notice(s) were sent with nothing dropped", got)
+	}
+
+	if _, err := s.db.Exec(`DROP TRIGGER no_stamp`); err != nil {
+		t.Fatal(err)
+	}
+	var told []int64
+	s.SetSyncHooks(SyncHooks{Library: func(ns int64) {
+		told = append(told, ns)
+		other, err := OpenStore(dbPath)
+		if err != nil {
+			t.Errorf("second open: %v", err)
+			return
+		}
+		defer other.Close()
+		if got, ok, err := other.LibraryWatermark(ctx); err != nil || !ok || got != ns {
+			t.Errorf("the notice says %d while another reader sees (%d, %v, %v)", ns, got, ok, err)
+		}
+	}})
+	if n := refuse(t, s, song, cut, 1); n != analysisFailureThreshold {
+		t.Errorf("the next refusal counts %d, want %d", n, analysisFailureThreshold)
+	}
+	if analysisOf(t, s, song) != nil {
+		t.Error("the old recording's row is there after the third refusal")
+	}
+	refuse(t, s, song, cut, 1) // the fourth drops nothing and says nothing
+	if len(told) != 1 || told[0] != indexedAtOf(t, s, song) {
+		t.Errorf("the library notices were %v, want one, of the song's new stamp %d", told, indexedAtOf(t, s, song))
+	}
+}

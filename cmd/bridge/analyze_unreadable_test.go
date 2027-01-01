@@ -36,6 +36,17 @@ func seedAnalysisFile(t *testing.T, store *manifest.Store, root, rel string, bod
 	}
 }
 
+// liveVersion is the version of a source file a walk offers the decoders: the
+// size and the mtime its stat of the file on disk gives.
+func liveVersion(t *testing.T, root, rel string) manifest.SourceVersion {
+	t.Helper()
+	info, err := os.Stat(filepath.Join(root, filepath.FromSlash(rel)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return manifest.SourceVersion{SizeBytes: info.Size(), MTimeNS: info.ModTime().UnixNano()}
+}
+
 func isCandidate(res analysisScanResult, rel string) bool {
 	for _, c := range res.candidates {
 		if c.SourceLibraryRel == rel {
@@ -84,7 +95,8 @@ func TestARefusedSourceStopsBeingOfferedAndComesBackWhenReplaced(t *testing.T) {
 	// Three sweeps, three refusals — what the pool records.
 	for i := 0; i < manifest.AnalysisFailureThreshold(); i++ {
 		if _, err := store.RecordAnalysisFailure(ctx, "Unknown Artist/Qobuz/06. Jasper Sea.flac",
-			"sox: decoded 51.5s of 357.2s probed — source appears truncated"); err != nil {
+			"sox: decoded 51.5s of 357.2s probed — source appears truncated",
+			liveVersion(t, root, "Unknown Artist/Qobuz/06. Jasper Sea.flac")); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -150,7 +162,8 @@ func TestALiveStatOverrulesAStaleSuppression(t *testing.T) {
 	rel := "Artist/Album/01 Broken.flac"
 	seedAnalysisFile(t, store, root, rel, []byte("fLaC-truncated"))
 	for i := 0; i < manifest.AnalysisFailureThreshold(); i++ {
-		if _, err := store.RecordAnalysisFailure(ctx, rel, "sox: source appears truncated"); err != nil {
+		if _, err := store.RecordAnalysisFailure(ctx, rel, "sox: source appears truncated",
+			liveVersion(t, root, rel)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -193,7 +206,8 @@ func TestRetryFailedClearsTheRecordAndHonoursTheFilter(t *testing.T) {
 		if err := store.UpsertTrack(ctx, &manifest.Track{Path: rel, Size: 10}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := store.RecordAnalysisFailure(ctx, rel, "sox: source appears truncated"); err != nil {
+		if _, err := store.RecordAnalysisFailure(ctx, rel, "sox: source appears truncated",
+			manifest.SourceVersion{SizeBytes: 10}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -241,7 +255,8 @@ func TestRetryFailedUnderDryRunClearsNothing(t *testing.T) {
 	if err := store.UpsertTrack(ctx, &manifest.Track{Path: "A/01.flac", Size: 10}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.RecordAnalysisFailure(ctx, "A/01.flac", "sox: source appears truncated"); err != nil {
+	if _, err := store.RecordAnalysisFailure(ctx, "A/01.flac", "sox: source appears truncated",
+		manifest.SourceVersion{SizeBytes: 10}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -282,7 +297,7 @@ func TestUnreadableSkipIsNotFoldedIntoMissing(t *testing.T) {
 	}
 	for i := 0; i < manifest.AnalysisFailureThreshold(); i++ {
 		if _, err := store.RecordAnalysisFailure(ctx, "present/but-broken.flac",
-			"sox: source appears truncated"); err != nil {
+			"sox: source appears truncated", liveVersion(t, root, "present/but-broken.flac")); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -331,7 +346,8 @@ func TestAFreshWaveformOutranksASuppression(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := 0; i < manifest.AnalysisFailureThreshold(); i++ {
-		if _, err := store.RecordAnalysisFailure(ctx, rel, "sox: source appears truncated"); err != nil {
+		if _, err := store.RecordAnalysisFailure(ctx, rel, "sox: source appears truncated",
+			liveVersion(t, root, rel)); err != nil {
 			t.Fatal(err)
 		}
 	}

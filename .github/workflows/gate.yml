@@ -303,6 +303,17 @@ jobs:
           go test -tags ts_omit_webclient,ts_omit_debugeventbus ./internal/transcode/ ./internal/analyze/ \
             -run 'TheFileItIsGivenAndNotItsNeighbour$' -count=1 -v | tee "$RUNNER_TEMP/sox-names.log"
           test "$(grep -c '^--- PASS: .*TheFileItIsGivenAndNotItsNeighbour' "$RUNNER_TEMP/sox-names.log")" = 2
+      - name: whole files and files cut short
+        # A file cut off in an upload is told from a whole one by the length it
+        # names, and a length read wrongly refuses a whole song (backlog B1990,
+        # B2050). These tests have the real sox and ffmpeg decode both kinds;
+        # they skip where either is missing, as on the other runners. The last
+        # line fails this step if one was skipped, failed or not there.
+        run: |
+          go test -tags ts_omit_webclient,ts_omit_debugeventbus ./internal/analyze/ \
+            -run '^(TestShortClips|TestTheITunesFixturesLengthIsRead|TestALengthThatIsNotTheAudiosRefusesNoWholeFile|TestTheFFmpegPathRefusesNoWholeFileForWhatStandsBesideItsAudio)$' \
+            -count=1 -v | tee "$RUNNER_TEMP/whole-and-cut.log"
+          test "$(grep -c '^--- PASS: ' "$RUNNER_TEMP/whole-and-cut.log")" = 4
 
   build-all:
     name: build-all

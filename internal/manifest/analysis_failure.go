@@ -180,8 +180,16 @@ func (s *Store) AnalysisFailureCutoff() int64 {
 // restating the number.
 func AnalysisFailureThreshold() int { return analysisFailureThreshold }
 
+// SourceVersion is one version of a source file: its size and its mtime.
+type SourceVersion struct {
+	SizeBytes int64
+	MTimeNS   int64
+}
+
 // RecordAnalysisFailure adds one decode verdict against `path` and returns
-// the resulting consecutive count.
+// the resulting consecutive count. At the threshold it also drops the
+// measurements of another file (the last section). `refused` is the version
+// the decoder was given.
 //
 // The returned count is the caller's LOG GATE: 1 means this is the first
 // verdict against this version of this file, which is the one occurrence
@@ -202,7 +210,8 @@ func AnalysisFailureThreshold() int { return analysisFailureThreshold }
 // world and compares in another, and a strike written while the scanner is
 // behind would then never match and never suppress. That is the
 // auto-optimize lesson stated exactly: staleness compares against the TRACK
-// ROW, and the writer stamps from that same row.
+// ROW, and the writer stamps from that same row. So `refused` is stamped
+// nowhere: it only guards the drop.
 //
 // The candidate walk still holds a live stat and still gets to disagree —
 // see SuppressedAnalysisPaths, which hands it the version it matched on so a
@@ -240,24 +249,50 @@ func AnalysisFailureThreshold() int { return analysisFailureThreshold }
 // from the variant debounce this one deliberately mirrors, against a
 // bounded and self-clearing cost.
 //
-// Deliberately does NOT touch `indexed_at`. A suppressed analysis changes
-// nothing a client can see, and bumping it would push a no-op delta row to
-// every paired device — the same reason RecordVariantFailure doesn't.
-//
 // Returns 0 when no row matched (the track was deleted mid-job), which reads
 // as "not the first strike" and so logs nothing. That is the right direction:
 // the file is gone, and a WARN naming it would be about a track the manifest
 // no longer has.
-func (s *Store) RecordAnalysisFailure(ctx context.Context, path, reason string) (int, error) {
+//
+// # The measurements of another file go at the threshold
+//
+// A replaced file that the decoders refuse is never measured, and the song
+// list, the mixes, the console's key views and the coverage count read the
+// `track_analysis` row by path alone: they went on giving the old recording's
+// loudness, key and tempo as the new one's (backlog B2050). Only a decode
+// that works brings a deleted row back, so it goes only when all of this
+// holds:
+//
+//   - the count is AT LEAST the threshold: fewer verdicts can be the host's
+//     fault. Not "equal to", so that a song given up on before there was a
+//     drop loses its row too, at its next strike;
+//   - the row is of another version than the track's;
+//   - and of another than `refused`. A walk measures the file on disk, so
+//     while the scanner is behind, the row can be of that file already and
+//     the track's row still of the one before. Such a row is right.
+//
+// Two versions differ when the size or the mtime does, by any amount: the
+// comparison analysisRowFresh (cmd/bridge) makes, stricter than
+// analysisSourceDrifted (internal/api), which forgives two seconds.
+//
+// The drop is the one verdict that moves `indexed_at`, so that the phones
+// hear of it. Any other changes nothing a client can see, and bumping it would
+// push a no-op delta row to every paired device — the same reason
+// RecordVariantFailure doesn't. The waveform file stays for
+// `bridge analyze --gc`, as after every dropped row.
+func (s *Store) RecordAnalysisFailure(ctx context.Context, path, reason string, refused SourceVersion) (int, error) {
 	reason = trimReasonToRuneBoundary(reason, analysisFailureReasonMax)
 	now := s.now().UnixNano()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	// One UPDATE then one SELECT rather than RETURNING: every writer in this
-	// package holds s.mu, so the pair is atomic against other writers, and
-	// readers of a half-applied strike do not exist (the count is only ever
-	// read to decide a log line and a candidacy).
-	if _, err := s.db.ExecContext(ctx, `
+	// One transaction, so that a fault leaves no strike the caller is not told
+	// of, and no row gone without its stamp.
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `
 		UPDATE tracks
 		   SET analysis_fail_count = CASE
 		           WHEN analysis_fail_count != 0
@@ -280,18 +315,38 @@ func (s *Store) RecordAnalysisFailure(ctx context.Context, path, reason string) 
 		return 0, err
 	}
 	var n int
-	if err := s.db.QueryRowContext(ctx,
-		`SELECT analysis_fail_count FROM tracks WHERE path = ?`, path).Scan(&n); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			// The track was removed between the job starting and the verdict
-			// landing. Not an error the pool can act on, and not a first
-			// strike either.
-			return 0, nil
-		}
+	var another bool // there is an analysis row, and it is of neither version
+	err = tx.QueryRowContext(ctx, `
+		SELECT t.analysis_fail_count,
+		       EXISTS (SELECT 1 FROM track_analysis a
+		                WHERE a.source_path = t.path
+		                  AND (a.source_size != t.size OR a.source_mtime_ns != t.mtime_ns)
+		                  AND (a.source_size != ? OR a.source_mtime_ns != ?))
+		  FROM tracks t
+		 WHERE t.path = ?`,
+		refused.SizeBytes, refused.MTimeNS, path).Scan(&n, &another)
+	if errors.Is(err, sql.ErrNoRows) {
+		// The track was removed between the job starting and the verdict
+		// landing. Not an error the pool can act on, and not a first
+		// strike either.
+		return 0, nil
+	}
+	if err != nil {
 		// Anything else is a fault, and the caller's log gate must not read
-		// it as "no row": the UPDATE above has already committed a strike, so
-		// reporting zero both loses the error and mis-sequences the WARN.
+		// it as "no row".
 		return 0, err
+	}
+	dropped := false
+	if another && n >= analysisFailureThreshold {
+		if dropped, err = deleteAnalysisTx(ctx, tx, path, now); err != nil {
+			return 0, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	if dropped {
+		s.noteLibrary(ctx)
 	}
 	return n, nil
 }

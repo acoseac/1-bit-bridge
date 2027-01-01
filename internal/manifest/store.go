@@ -245,10 +245,11 @@ const indexedAtAdvanceSQL = nextDeltaStampSQL
 // bumpIndexedAtByPathSQL is the whole statement for the nine writers whose
 // ONLY job is the bump (UpsertVariant / deleteVariantRow, the body of
 // DeleteVariant and DeleteVariantIfUnchanged / UpsertAnalysis /
-// DeleteAnalysis / writeLyricsRowTx / settleAtlasDocTx / writeSampleFormatTx /
-// advanceGainedSampleFormatsTx / CommitWaveformRepair) — one const, nine
-// callers, so those nine cannot drift from each other at all. Binds:
-// (clock, path).
+// deleteAnalysisTx, the body of DeleteAnalysis and of the row
+// RecordAnalysisFailure drops / writeLyricsRowTx / settleAtlasDocTx /
+// writeSampleFormatTx / advanceGainedSampleFormatsTx / CommitWaveformRepair)
+// — one const, nine callers, so those nine cannot drift from each other at
+// all. Binds: (clock, path).
 //
 // Said FIVE until 2026-09-23, having missed the Atlas tier's writer
 // (atlas_lyrics.go), which uses the const correctly. The rule held; the
@@ -11293,26 +11294,40 @@ func (s *Store) DeleteAnalysis(ctx context.Context, sourcePath string) error {
 		return err
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `DELETE FROM track_analysis WHERE source_path = ?`, sourcePath)
+	deleted, err := deleteAnalysisTx(ctx, tx, sourcePath, s.now().UnixNano())
 	if err != nil {
-		return err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return err // don't silently treat a driver fault as "nothing deleted" (CodeRabbit #395)
-	}
-	if n == 0 {
-		return tx.Commit() // nothing deleted → no bump.
-	}
-	now := s.now().UnixNano()
-	if _, err := tx.ExecContext(ctx, bumpIndexedAtByPathSQL, now, sourcePath); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	s.noteLibrary(ctx)
+	if deleted {
+		s.noteLibrary(ctx)
+	}
 	return nil
+}
+
+// deleteAnalysisTx is the body DeleteAnalysis shares with
+// RecordAnalysisFailure: the row and the bump, on the caller's transaction. It
+// goes by the path alone, whatever version the row is of, so a caller that
+// means one version asks for it first. It reports whether there was a row; the
+// caller holds s.mu, and notes the change once its commit has landed.
+func deleteAnalysisTx(ctx context.Context, tx dbTx, sourcePath string, now int64) (bool, error) {
+	res, err := tx.ExecContext(ctx, `DELETE FROM track_analysis WHERE source_path = ?`, sourcePath)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err // don't silently treat a driver fault as "nothing deleted" (CodeRabbit #395)
+	}
+	if n == 0 {
+		return false, nil // nothing deleted → no bump.
+	}
+	if _, err := tx.ExecContext(ctx, bumpIndexedAtByPathSQL, now, sourcePath); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // AnalysisCoverage is the whole-library analysed-vs-eligible breakdown
@@ -11370,12 +11385,15 @@ type AnalysisCoverage struct {
 	// the "a shrinking backlog that never reaches zero has a visible
 	// explanation" case SuppressedVariantFailureCount exists for.
 	//
-	// The not-already-analysed term keeps the arithmetic sound. A track
-	// analysed before its file was replaced with a truncated copy can be
-	// BOTH analysed-fresh here (this query is schema-versioned, not
-	// mtime-aware, by documented approximation) and suppressed; counting
-	// it in both would drive Eligible below Analysed and render a
-	// negative remainder.
+	// The not-already-analysed term keeps the arithmetic sound. A track can
+	// be BOTH analysed-fresh here and suppressed: the third refusal keeps a
+	// row of the version the track has, or of the file refused
+	// (RecordAnalysisFailure). A row of the file this one replaced reads as
+	// analysed-fresh too (this query is schema-versioned, not mtime-aware,
+	// by documented approximation), but goes at that refusal, or at the
+	// next one where the song was given up on before there was a drop.
+	// Counting a track in both would drive Eligible below Analysed and
+	// render a negative remainder.
 	UnreadableExcluded int
 }
 

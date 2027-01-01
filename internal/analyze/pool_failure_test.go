@@ -110,6 +110,61 @@ func TestPoolReachesTheThresholdAndStopsBeingOffered(t *testing.T) {
 	}
 }
 
+// TestThePoolDropsTheRowOfARecordingItsSourceReplaced — three sweeps on which
+// the decoders refuse the file drop an analysis row that is neither the track's
+// version's nor the file's on disk. The second case needs the version each job
+// was given to reach the store: the track's row alone cannot say that the
+// analysis row is right.
+func TestThePoolDropsTheRowOfARecordingItsSourceReplaced(t *testing.T) {
+	scanned := manifest.SourceVersion{SizeBytes: 100, MTimeNS: time.Unix(1, 0).UnixNano()} // putTrack's
+	another := manifest.SourceVersion{SizeBytes: 90, MTimeNS: time.Unix(2, 0).UnixNano()}
+	for _, tc := range []struct {
+		name              string
+		measured, offered manifest.SourceVersion
+		stays             bool
+	}{
+		{"the row is of the file that was replaced", another, scanned, false},
+		{"the scanner is behind and the row is of the file on disk", another, another, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newStore(t)
+			ctx := context.Background()
+			const rel = "A/B/01.flac"
+			putTrack(t, s, rel)
+			if err := s.UpsertAnalysis(ctx, manifest.AnalysisRow{
+				SourcePath: rel, SourceSize: tc.measured.SizeBytes, SourceMTimeNS: tc.measured.MTimeNS,
+				WaveformPath: "/w/01.waveform.bin", WaveformTag: "deadbeef", WaveformSize: 42,
+				SchemaVersion: WaveformSchemaVersion,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			p := NewPool(s, 1, 4,
+				WithFsync(noFsync),
+				WithRunner(func(context.Context, AnalyzeSpec) (Result, error) {
+					return Result{}, markUnreadable(errors.New("sox: source appears truncated"))
+				}))
+			defer p.Stop()
+
+			for sweep := uint64(1); sweep <= 3; sweep++ {
+				if err := p.Enqueue(AnalyzeSpec{
+					SourceLibraryRel: rel, SourceAbsPath: "/lib/" + rel,
+					SourceSize: tc.offered.SizeBytes, SourceMTimeNS: tc.offered.MTimeNS,
+				}); err != nil {
+					t.Fatal(err)
+				}
+				waitFor(t, func() bool { return p.Stats().Failed == sweep })
+			}
+			row, err := s.GetAnalysis(ctx, rel)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stays := row != nil; stays != tc.stays {
+				t.Errorf("after three refusals the analysis row is there: %v, want %v", stays, tc.stays)
+			}
+		})
+	}
+}
+
 // TestASuccessfulAnalysisClearsTheStrikes — the counter must measure
 // CONSECUTIVE failures, and the pool is the only place a success is observed.
 // Without this a file that fails twice a year suppresses itself eventually,

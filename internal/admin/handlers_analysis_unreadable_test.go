@@ -25,7 +25,8 @@ func seedRefusedTrack(t *testing.T, srv *Server, path string, strikes int) {
 	}
 	for i := 0; i < strikes; i++ {
 		if _, err := srv.deps.Manifest.RecordAnalysisFailure(ctx, path,
-			"sox: decoded 51.5s of 357.2s probed — source appears truncated"); err != nil {
+			"sox: decoded 51.5s of 357.2s probed — source appears truncated",
+			manifest.SourceVersion{SizeBytes: 4096}); err != nil {
 			t.Fatalf("RecordAnalysisFailure %q: %v", path, err)
 		}
 	}
