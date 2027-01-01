@@ -35,7 +35,8 @@ type cloudHarnessPage struct {
 }
 
 // cloudScenario runs the scenario that is named as the calling test, which makes at least
-// that many checks.
+// that many checks. The last of them is of every text that the page showed in it: none says
+// "plan", the word that the code has for a choice and what it comes to.
 func cloudScenario(t *testing.T, checks int) {
 	t.Helper()
 	barNode(t) // before the work below, which a host without node does not need
@@ -210,110 +211,119 @@ func jsonMembers(t reflect.Type, members, shapes map[string]any) {
 
 // TestTheHarnessReadsAPageAsAParserDoes: the harness reads HTML with a small parser of its
 // own, and it makes of this console's pages what golang.org/x/net/html does.
-func TestTheHarnessReadsAPageAsAParserDoes(t *testing.T) { cloudScenario(t, 9) }
+func TestTheHarnessReadsAPageAsAParserDoes(t *testing.T) { cloudScenario(t, 10) }
 
 // TestTheCloudPageDrawsEveryStateOfTheSignIn, and the two after it: each state as a page
 // that is just opened shows it, which is what one shows that has been open all the while,
 // with the bridge's own words, the buttons that do something in it, and the pace at which
 // the page asks again.
-func TestTheCloudPageDrawsEveryStateOfTheSignIn(t *testing.T) { cloudScenario(t, 82) }
+func TestTheCloudPageDrawsEveryStateOfTheSignIn(t *testing.T) { cloudScenario(t, 83) }
 
 // TestTheCloudPageDrawsEveryStateOfThePlan: what a plan takes in one line, by how much the
 // room is short or that the library does not say, what is compared and not sent, what stays
 // behind, and a start only where there is something to do.
-func TestTheCloudPageDrawsEveryStateOfThePlan(t *testing.T) { cloudScenario(t, 127) }
+func TestTheCloudPageDrawsEveryStateOfThePlan(t *testing.T) { cloudScenario(t, 128) }
 
 // TestTheCloudPageDrawsEveryStateOfTheCopy: how far it is, by bytes, without the files that
 // are only on their way; and at its end what became of each file.
-func TestTheCloudPageDrawsEveryStateOfTheCopy(t *testing.T) { cloudScenario(t, 110) }
+func TestTheCloudPageDrawsEveryStateOfTheCopy(t *testing.T) { cloudScenario(t, 111) }
+
+// TestHowMuchRoomIsMissing: as people read a size, and once: beside the figures before a copy,
+// and between the bridge's words in one that is paused for it. No sentence of the bridge's has
+// the number.
+func TestHowMuchRoomIsMissing(t *testing.T) { cloudScenario(t, 13) }
 
 // TestTheWholeWayOnTheCloudPage is the way from "Sign in" to the end of a copy, every line
 // of the page at each step, and one request for each press.
-func TestTheWholeWayOnTheCloudPage(t *testing.T) { cloudScenario(t, 25) }
+func TestTheWholeWayOnTheCloudPage(t *testing.T) { cloudScenario(t, 26) }
 
 // TestTheStartSendsThePlanThatIsDrawn: the press names the plan whose figures stand on the
 // screen, also where another sign-in's plan has the same figures by then.
-func TestTheStartSendsThePlanThatIsDrawn(t *testing.T) { cloudScenario(t, 12) }
+func TestTheStartSendsThePlanThatIsDrawn(t *testing.T) { cloudScenario(t, 13) }
 
 // TestEachPressNamesWhatIsDrawn: Pause, Resume and the two that cancel send the name of the
 // copy or the plan that stands on the screen, also where another window has begun the next one
 // since, of the same plan too, and the time in that name as the bridge wrote it.
-func TestEachPressNamesWhatIsDrawn(t *testing.T) { cloudScenario(t, 17) }
+func TestEachPressNamesWhatIsDrawn(t *testing.T) { cloudScenario(t, 18) }
 
 // TestAPlanThatChangedStartsNothing: between the drawing and the press a plan can end, lack
 // the room, or give way to another. The page says so in one line and draws what is there.
-func TestAPlanThatChangedStartsNothing(t *testing.T) { cloudScenario(t, 16) }
+func TestAPlanThatChangedStartsNothing(t *testing.T) { cloudScenario(t, 17) }
 
 // TestTwoFastPressesSendOneRequest: whatever two presses are made of.
-func TestTwoFastPressesSendOneRequest(t *testing.T) { cloudScenario(t, 65) }
+func TestTwoFastPressesSendOneRequest(t *testing.T) { cloudScenario(t, 66) }
 
 // TestAPressWithoutAnAnswerIsFollowedByARead, and never by a second press.
-func TestAPressWithoutAnAnswerIsFollowedByARead(t *testing.T) { cloudScenario(t, 26) }
+func TestAPressWithoutAnAnswerIsFollowedByARead(t *testing.T) { cloudScenario(t, 27) }
 
 // TestAPlanWhosePressGotNoAnswer shows once a look finds it, whatever state it is in by then.
 // The first look can be too early: the page goes on looking, for two minutes, and presses for
 // nothing again. What was there before, and a refusal, leave the choice open.
-func TestAPlanWhosePressGotNoAnswer(t *testing.T) { cloudScenario(t, 35) }
+func TestAPlanWhosePressGotNoAnswer(t *testing.T) { cloudScenario(t, 36) }
 
 // TestAListOfFilesNamesItsPlan: in its first request as in the next, and one of another plan
 // is thrown away and how things stand read again.
-func TestAListOfFilesNamesItsPlan(t *testing.T) { cloudScenario(t, 25) }
+func TestAListOfFilesNamesItsPlan(t *testing.T) { cloudScenario(t, 26) }
 
 // TestAnOlderAnswerNeverReplacesANewerOne: a slow look after a press, two looks, one of an
 // earlier choice, and the lists that one chooses from.
-func TestAnOlderAnswerNeverReplacesANewerOne(t *testing.T) { cloudScenario(t, 12) }
+func TestAnOlderAnswerNeverReplacesANewerOne(t *testing.T) { cloudScenario(t, 13) }
 
 // TestNamesOnTheCloudPageAreText: of files, folders, songs, a library, and the reasons that
 // another server gives.
-func TestNamesOnTheCloudPageAreText(t *testing.T) { cloudScenario(t, 28) }
+func TestNamesOnTheCloudPageAreText(t *testing.T) { cloudScenario(t, 29) }
 
 // TestWhatTheCloudPageDoesNotKnow: states, groups and outcomes of a later release, members
 // that an answer leaves out, figures at their ends, and a group of 200,000 files.
-func TestWhatTheCloudPageDoesNotKnow(t *testing.T) { cloudScenario(t, 51) }
+func TestWhatTheCloudPageDoesNotKnow(t *testing.T) { cloudScenario(t, 52) }
+
+// TestWhatIsCalledAPlanStaysSo: the page's own words never say "plan", and a file, a folder, an
+// album or a library can be called so, or the library have it in a reason.
+func TestWhatIsCalledAPlanStaysSo(t *testing.T) { cloudScenario(t, 9) }
 
 // TestChoosingOnTheCloudPage: ticks that outlive a search, and albums in parts.
-func TestChoosingOnTheCloudPage(t *testing.T) { cloudScenario(t, 21) }
+func TestChoosingOnTheCloudPage(t *testing.T) { cloudScenario(t, 22) }
 
 // TestTheLibraryFoldersOnTheCloudPage, of which one alone needs no list. Where none of them is
 // unticked the press is for everything and names none, since the bridge knows which there are
 // by then; where one is, it names the others.
-func TestTheLibraryFoldersOnTheCloudPage(t *testing.T) { cloudScenario(t, 13) }
+func TestTheLibraryFoldersOnTheCloudPage(t *testing.T) { cloudScenario(t, 14) }
 
 // TestTheListsToChooseFrom: what a row says, the next part, one that a scan has moved or that
 // could not be read, and a search in the middle of it.
-func TestTheListsToChooseFrom(t *testing.T) { cloudScenario(t, 26) }
+func TestTheListsToChooseFrom(t *testing.T) { cloudScenario(t, 27) }
 
 // TestAnAddressThatNamesAnAlbum, or a playlist: it is chosen at the start, wherever it
 // stands in the list, and one that is not there is said.
-func TestAnAddressThatNamesAnAlbum(t *testing.T) { cloudScenario(t, 23) }
+func TestAnAddressThatNamesAnAlbum(t *testing.T) { cloudScenario(t, 24) }
 
 // TestTheCloudPageAsksAgainByItself: at its two paces where something changes by itself, not
 // at rest and not while nobody sees the page.
-func TestTheCloudPageAsksAgainByItself(t *testing.T) { cloudScenario(t, 18) }
+func TestTheCloudPageAsksAgainByItself(t *testing.T) { cloudScenario(t, 19) }
 
 // TestLeavingTheCloudPageAndComingBack by the console's own links, which load no page anew:
 // one clock and one set of listeners, and nothing drawn into the other page.
-func TestLeavingTheCloudPageAndComingBack(t *testing.T) { cloudScenario(t, 23) }
+func TestLeavingTheCloudPageAndComingBack(t *testing.T) { cloudScenario(t, 24) }
 
 // TestACopyThatIsBeingPaused: a pause is done once the bridge says so, and can be taken back
 // until then; and what asks first, and in which words.
-func TestACopyThatIsBeingPaused(t *testing.T) { cloudScenario(t, 21) }
+func TestACopyThatIsBeingPaused(t *testing.T) { cloudScenario(t, 22) }
 
 // TestTheCloudPageWithoutItsBridge: one line says that it doesn't answer, what was drawn
 // stays and can't be pressed, and the page tries again.
-func TestTheCloudPageWithoutItsBridge(t *testing.T) { cloudScenario(t, 20) }
+func TestTheCloudPageWithoutItsBridge(t *testing.T) { cloudScenario(t, 21) }
 
 // TestTheCloudPageOnceTheSessionOrTheSwitchIsGone: nothing is shown and nothing asked any
 // more, and the page says why.
-func TestTheCloudPageOnceTheSessionOrTheSwitchIsGone(t *testing.T) { cloudScenario(t, 44) }
+func TestTheCloudPageOnceTheSessionOrTheSwitchIsGone(t *testing.T) { cloudScenario(t, 45) }
 
 // TestEveryRefusalOfAPressIsSaid in the bridge's words, beside the button, and followed by a
 // look at how things stand.
-func TestEveryRefusalOfAPressIsSaid(t *testing.T) { cloudScenario(t, 165) }
+func TestEveryRefusalOfAPressIsSaid(t *testing.T) { cloudScenario(t, 166) }
 
 // TestTheFocusOnTheCloudPage: a repaint takes it from nobody, and what goes away hands it to
 // the heading of what comes next.
-func TestTheFocusOnTheCloudPage(t *testing.T) { cloudScenario(t, 26) }
+func TestTheFocusOnTheCloudPage(t *testing.T) { cloudScenario(t, 27) }
 
 // TestWhatTheCloudPageReadsAloud: every change of a state once, and never a count.
-func TestWhatTheCloudPageReadsAloud(t *testing.T) { cloudScenario(t, 28) }
+func TestWhatTheCloudPageReadsAloud(t *testing.T) { cloudScenario(t, 29) }

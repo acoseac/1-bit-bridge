@@ -135,7 +135,7 @@ func TestTheConsoleShowsWhatACopyWouldTake(t *testing.T) {
 	}{
 		{need, map[string]any{"availableBytes": float64(need), "neededBytes": float64(need), "message": "It fits."}},
 		{need - 1, map[string]any{"availableBytes": float64(need - 1), "neededBytes": float64(need), "shortBytes": 1.0,
-			"message": "It does not fit. The bytes that your library lacks room for: 1."}},
+			"message": "There is not enough room in your library. Make room there, or choose less."}},
 		{-1, map[string]any{"neededBytes": float64(need), "message": "Your library does not say how much room it has."}},
 	} {
 		there.free.Store(room.free)
@@ -167,6 +167,9 @@ func TestTheConsoleShowsWhatACopyWouldTake(t *testing.T) {
 	}
 	if now := under(t, filepath.Join(there.root, "A")); !slices.Equal(now, theirs) {
 		t.Errorf("the library holds %v, and held %v", now, theirs)
+	}
+	if lines := log.Lines("cloud copy: the plan is ready"); len(lines) != 5 || !strings.Contains(lines[0], "toSend=2") {
+		t.Errorf("of five plans that became ready the log says %q", lines)
 	}
 	c.tellsNothing(log, h, there)
 }
@@ -484,7 +487,10 @@ func TestAChoiceThatNamesNothingIsRefused(t *testing.T) {
 	} {
 		for word, list := range bodies {
 			for _, body := range list {
-				c.says("plan", body, status, word)
+				// The word for a library folder on the wire is none that the page shows.
+				if got, _ := c.says("plan", body, status, word)["message"].(string); word == "not_found" && strings.Contains(got, "sources") {
+					t.Errorf("%s is refused with %q", body, got)
+				}
 			}
 		}
 	}

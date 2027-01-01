@@ -17,10 +17,10 @@ It leaves out the bridge's sign-in to 1-bit Cloud (`cloud-copy.json`) for the
 same reason: restored, one that you ended in the meantime would come back. On a
 new machine you sign in again, and a restore keeps the sign-in that stands
 there. Sign out on the old machine before you give it up, since only its file
-can end that permission; otherwise remove the bridge in your account. The plan
-of a copy there and what became of its files (`cloud-copy.db`) are left out too:
-they go with one sign-in and one state of the library, and the bridge makes a new
-plan when you ask.
+can end that permission; otherwise remove the bridge in your account. What you
+chose to copy there, what it came to and what became of the files
+(`cloud-copy.db`) are left out too: they go with one sign-in and one state of the
+library, and you can choose again at any time.
 
 What the bridge remembers of the files another bridge sent it is in the library
 database, so a snapshot holds it and a restore brings it back. It goes by each
@@ -359,9 +359,9 @@ signed out, ending every console session, and `player-dsd.json` without what
 the snapshot's box observed (as the snapshot holds it, where it does not
 decode). A file the snapshot does not hold leaves its target as it is, but
 for the floor (below); `upload-tokens.json`, `cloud-copy.json` and
-`cloud-copy.db` are in no snapshot, so they always stay as they are. A plan
-made before the restore then says that it no longer holds, and a copy of it
-that was under way stops. Restore also writes
+`cloud-copy.db` are in no snapshot, so they always stay as they are. What was
+chosen for a copy to 1-bit Cloud before the restore then no longer holds, as the
+console says, and a copy of it that was under way stops. Restore also writes
 or removes files no snapshot holds, among them: the install marker (next);
 `player-initialized`, beside a restored floor and to complete a discard seal
 the box left incomplete, whether or not the snapshot holds an identity; and

@@ -394,7 +394,7 @@ func TestWhatPausesACopyUntilSomebodyResumesIt(t *testing.T) {
 			if waited() > time.Minute { // the first look at what it has received
 				t.Errorf("the copy is paused after %v", waited())
 			}
-			if st.Kind != row.kind || st.Cause != row.cause && row.kind != "" || st.ShortBytes != row.short || row.short > 0 && !strings.Contains(st.Message, fmt.Sprint(row.short)) {
+			if st.Kind != row.kind || st.Cause != row.cause && row.kind != "" || st.ShortBytes != row.short {
 				t.Errorf("the copy is %s; want %s: %s and %d bytes short", brief(st), row.kind, row.cause, row.short)
 			}
 			if !strings.Contains(strings.ToLower(st.Next), "resume the copy") {
@@ -402,7 +402,7 @@ func TestWhatPausesACopyUntilSomebodyResumesIt(t *testing.T) {
 			}
 			h.Stop()
 			h.Again()
-			if again := h.Pauses(row.reason, ""); again.Message != st.Message || again.Next != st.Next || again.Kind != st.Kind || again.Cause != st.Cause {
+			if again := h.Pauses(row.reason, ""); again.Message != st.Message || again.Next != st.Next || again.Kind != st.Kind || again.Cause != st.Cause || again.ShortBytes != st.ShortBytes {
 				t.Errorf("after a restart the copy is %s, and was %s", brief(again), brief(st))
 			}
 			if row.undo != nil {

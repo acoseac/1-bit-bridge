@@ -130,7 +130,7 @@ func (s *Server) apiCloudCopyCancelPlan(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if body.Plan == "" {
-		writeError(w, http.StatusBadRequest, "bad_request", "name the plan to cancel, by the id that it has in GET /api/cloud-copy/plan")
+		writeError(w, http.StatusBadRequest, "bad_request", "name what to cancel, by the id that it has in GET /api/cloud-copy/plan")
 		return
 	}
 	if err := job.CancelPlan(body.Plan); err != nil {
@@ -149,19 +149,19 @@ func refuseCopy(w http.ResponseWriter, r *http.Request, job *cloudcopy.Job, err 
 		writeError(w, http.StatusServiceUnavailable, "cloud_copy_unavailable", st.Message+" "+st.Next)
 	case errors.Is(err, cloudcopy.ErrNotSignedIn):
 		writeError(w, http.StatusConflict, "cloud_copy_not_signed_in",
-			"a plan and a copy are for your library in 1-bit Cloud: sign in first")
+			"a copy goes to your library in 1-bit Cloud: sign in first")
 	case errors.Is(err, cloudcopy.ErrPlanning):
 		writeError(w, http.StatusConflict, "cloud_copy_planning",
-			"this bridge is making a plan: wait for it, or cancel it")
+			"this bridge is still looking through your music: wait for it, or cancel it")
 	case errors.Is(err, cloudcopy.ErrNoPlan):
 		writeError(w, http.StatusConflict, "cloud_copy_no_plan",
-			"there is no plan that holds, or it is another one by now: look at the plan again")
+			"something else has been chosen by now, or this does not hold any more: look at it again")
 	case errors.Is(err, cloudcopy.ErrNoRoom):
 		writeError(w, http.StatusConflict, "cloud_copy_no_room",
-			"the plan does not fit into your library: make room there, or choose less, and make a new plan")
+			"there is not enough room in your library: make room there and choose again, or choose less")
 	case errors.Is(err, cloudcopy.ErrNothingToCopy):
 		writeError(w, http.StatusConflict, "cloud_copy_nothing_to_copy",
-			"the plan has nothing that a copy could send or compare, or nothing more")
+			"there is nothing left to copy or to check")
 	case errors.Is(err, cloudcopy.ErrCopying):
 		writeError(w, http.StatusConflict, "cloud_copy_copying",
 			"a copy has not come to its end yet: wait for it, or cancel it")
@@ -171,7 +171,7 @@ func refuseCopy(w http.ResponseWriter, r *http.Request, job *cloudcopy.Job, err 
 		writeError(w, http.StatusConflict, "cloud_copy_no_copy",
 			"there is no copy, or it is another one by now: look at the copy again")
 	case errors.Is(err, cloudcopy.ErrNoGroup):
-		writeError(w, http.StatusBadRequest, "bad_request", "there is no such list of files, or no such place in it, or the plan was not named")
+		writeError(w, http.StatusBadRequest, "bad_request", "there is no such list of files, or no such place in it, or the request does not say whose list it wants")
 	default:
 		failCopy(w, r, err)
 	}
@@ -182,7 +182,7 @@ func failCopy(w http.ResponseWriter, r *http.Request, err error) {
 	if r.Context().Err() == nil { // a reader who left is no fault
 		logger.Error("cloud copy: this bridge's own library, plan or copy cannot be read", "cause", fsutil.ErrorWithoutPath(err))
 	}
-	writeError(w, http.StatusInternalServerError, "internal", "this bridge could not read its own library, or what it keeps of the plan and the copy: its log says why")
+	writeError(w, http.StatusInternalServerError, "internal", "this bridge could not read its own library, or its own files for the copy: its log says why")
 }
 
 // copyChoice looks up what ids name. One of them that this bridge does not have,
@@ -277,7 +277,11 @@ func (s *Server) copyChoice(w http.ResponseWriter, r *http.Request, kind string,
 			return c, false
 		}
 		if !found {
-			writeError(w, http.StatusNotFound, "not_found", "this bridge does not have all of these "+c.Kind+": choose again")
+			these := c.Kind
+			if these == cloudcopy.ChoiceSources {
+				these = "library folders"
+			}
+			writeError(w, http.StatusNotFound, "not_found", "this bridge does not have all of these "+these+": choose again")
 			return c, false
 		}
 	}

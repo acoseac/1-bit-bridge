@@ -54,6 +54,7 @@
     <section class="panel" id="cloud-copy" aria-labelledby="cloud-copy-title" hidden>
       <h2 id="cloud-copy-title" tabindex="-1">The copy</h2>
       <p id="cloud-copy-message"></p>
+      <p id="cloud-copy-short"></p>
       <progress id="cloud-bar" aria-label="How far the copy is" hidden></progress>
       <p class="cloud-sum" id="cloud-copy-sum"></p>
       <p class="hint" id="cloud-copy-received"></p>
@@ -99,15 +100,15 @@
           <button type="button" class="btn" id="cloud-list-more" hidden></button>
         </fieldset>
         <p>Nothing on this bridge is changed or deleted, and no file in your cloud library is replaced.</p>
-        <p class="hint" id="cloud-make-why">It shows what would be copied and whether it fits. No music is sent yet: your library is asked by the files' names and sizes which of them it has.</p>
+        <p class="hint" id="cloud-make-why">This shows what would be copied, and whether there is room. No music is sent yet. To find out what is there already, this bridge tells your library the files' names and sizes.</p>
         <div class="row-actions">
-          <button type="submit" class="btn primary" id="cloud-make" aria-describedby="cloud-make-why">Make a plan</button>
+          <button type="submit" class="btn primary" id="cloud-make" aria-describedby="cloud-make-why">See what would be copied</button>
         </div>
       </form>
     </section>
 
     <section class="panel" id="cloud-plan" aria-labelledby="cloud-plan-title" hidden>
-      <h2 id="cloud-plan-title" tabindex="-1">The plan</h2>
+      <h2 id="cloud-plan-title" tabindex="-1">What would be copied</h2>
       <p class="hint warn" id="cloud-plan-partial"></p>
       <p class="cloud-sum" id="cloud-plan-sum"></p>
       <p id="cloud-plan-compare"></p>

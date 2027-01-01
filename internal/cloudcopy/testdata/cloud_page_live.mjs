@@ -81,7 +81,7 @@ async function open() {
   return { screen, until, offered, press };
 }
 
-const MAKE = "Make a plan";
+const MAKE = "See what would be copied";
 
 // way is the whole way, from a sign-out to the end of a copy.
 async function way() {
@@ -119,7 +119,7 @@ async function folder() {
 // has it before the press and after, and after the next press on what the first shows then.
 async function windows() {
   const second = await open();
-  const ON = ["Cancel", "Make a new plan", "Copy something else"];
+  const ON = ["Cancel", "Choose again", "Copy something else"];
 
   // brings has the second cancel what stands, and bring one of its own into state.
   async function brings(state) {

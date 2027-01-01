@@ -355,7 +355,7 @@ function initCloud() {
     const short = room.shortBytes > 0;
     const partial = ready && plan.complete !== true;
 
-    let sum = ready ? "Nothing has to be sent." : "";
+    let sum = ready ? "Nothing new to copy." : "";
     if (send.count) {
       const them = send.count === 1 ? "it" : "them";
       let fits = room.message; // the library doesn't say how much room it has
@@ -364,7 +364,7 @@ function initCloud() {
       sum = [`${amount(send)}.`, fits].filter(Boolean).join(" ");
     }
     const compared = there.count && `${count(there.count, "file")} ${there.count === 1
-      ? "is there already. It is" : "are there already. They are"} compared, not sent.`;
+      ? "is there already. It is" : "are there already. They are"} checked against yours, not sent again.`;
     say("plan-partial", partial && plan.message);
     say("plan-sum", sum);
     say("plan-compare", compared);
@@ -392,7 +392,7 @@ function initCloud() {
     const start = el("start");
     const n = send.count || there.count;
     const id = (n && plan.id) || "";
-    say("start", id && `${send.count ? "Copy" : "Compare"} ${count(n, "file")}`);
+    say("start", id && `${send.count ? "Copy" : "Check"} ${count(n, "file")}`);
     say("start-why", id && short && room.message);
     if (start.dataset.plan !== id) {
       start.dataset.plan = id;
@@ -406,7 +406,7 @@ function initCloud() {
     if (short || green) held.add(start);
     else held.delete(start);
     el("plan-cancel").hidden = ready || ended;
-    say("other", ready ? "Choose something else" : ended && "Make a new plan");
+    say("other", ready ? "Choose something else" : ended && "Choose again");
     return [[plan.id, plan.state, plan.reason], [(!ready || partial) && plan.message, sum, compared, plan.next]];
   }
 
@@ -417,7 +417,9 @@ function initCloud() {
     const done = total(outcomes.filter((o) => o !== received));
     const all = total([...outcomes, left]);
 
+    const lacks = copy.shortBytes > 0 && `It needs ${formatBytes(copy.shortBytes)} more room.`;
     say("copy-message", copy.message);
+    say("copy-short", lacks);
     const moves = MOVES.includes(copy.state);
     const sum = moves && all.count ? `${count(done.count, "file")} done, ${(left.count || 0).toLocaleString()} left. ` +
       `${formatBytes(done.bytes)} of ${formatBytes(all.bytes)}.` : "";
@@ -449,7 +451,7 @@ function initCloud() {
     say("pause", GOES.includes(copy.state) ? "Pause" : ["pausing", "paused"].includes(copy.state) && "Resume");
     el("stop").hidden = over || copy.state === "cancelling";
     el("again").hidden = !over || Boolean(shown.choice || shown.plan);
-    return [[copy.planId, copy.startedAt, copy.state, copy.reason], [copy.message, copy.next]];
+    return [[copy.planId, copy.startedAt, copy.state, copy.reason], [copy.message, lacks, copy.next]];
   }
 
   // drawNames says what was chosen, by the names that the answer gives: the first few, and
@@ -540,7 +542,7 @@ function initCloud() {
       const names = new URLSearchParams(asked);
       if (after) names.set("after", after);
       const part = await API.get(`/api/cloud-copy/${route}/files?${names}`, s);
-      if (part.plan !== asked.plan) throw Object.assign(new Error(), { another: "That list is of another plan by now." });
+      if (part.plan !== asked.plan) throw Object.assign(new Error(), { another: "This list is out of date." });
       return { items: part.files, next: part.next, total: some.count, of: "file" };
     }, fileRow);
     let unread = true;

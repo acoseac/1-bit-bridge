@@ -330,18 +330,18 @@ func TestTheLogOfACopy(t *testing.T) {
 	h.Idles()
 	lines := own()
 	want := []string{
-		"INFO cloud copy: This bridge is copying what the plan says to your library in 1-bit Cloud. It changes and removes nothing at home. component=cloudcopy state=running reason=",
+		"INFO cloud copy: This bridge is copying what you chose to your library in 1-bit Cloud. Nothing at home is changed or removed. component=cloudcopy state=running reason=",
 		"INFO cloud copy: The copy is waiting. Your library in 1-bit Cloud cannot be reached. component=cloudcopy state=waiting reason=unreachable kind=not-reached cause=connection",
-		"INFO cloud copy: This bridge is copying what the plan says",
+		"INFO cloud copy: This bridge is copying what you chose",
 		"INFO cloud copy: The copy is waiting. Your library in 1-bit Cloud cannot take files at the moment. component=cloudcopy state=waiting reason=library-cannot-now kind=not-available cause=storage_unavailable",
 		"WARN cloud copy: The copy is paused. Your library in 1-bit Cloud has no room for the next files.",
-		"INFO cloud copy: This bridge is copying what the plan says",
+		"INFO cloud copy: This bridge is copying what you chose",
 		"INFO cloud copy: The copy is paused. component=cloudcopy state=paused reason=",
-		"INFO cloud copy: This bridge is copying what the plan says",
-		"INFO cloud copy: This bridge is copying what the plan says", // after its restart
-		"INFO cloud copy: The copy has come to its end. What became of each file is said below. component=cloudcopy state=finished reason=",
-		"INFO cloud copy: This bridge is copying what the plan says", // of the next plan
-		"WARN cloud copy: The copy has stopped before its end. ",
+		"INFO cloud copy: This bridge is copying what you chose",
+		"INFO cloud copy: This bridge is copying what you chose", // after its restart
+		"INFO cloud copy: The copy has finished. Below you see what was copied and what was not. component=cloudcopy state=finished reason=",
+		"INFO cloud copy: This bridge is copying what you chose", // of the next plan
+		"WARN cloud copy: The copy stopped before it was done. ",
 	}
 	if !slices.EqualFunc(lines, want, func(line, want string) bool { return strings.Contains(line, want) }) {
 		t.Errorf("the log has\n%s\nwant\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))

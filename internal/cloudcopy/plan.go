@@ -448,10 +448,10 @@ func (m *making) make(ctx context.Context) {
 		}
 	})
 	if err != nil {
-		logger.Warn("cloud copy: "+h.words().is, "reason", h.Reason, "cause", fsutil.ErrorWithoutPath(err))
+		logger.Warn("cloud copy: the plan has stopped: "+h.words().is, "reason", h.Reason, "cause", fsutil.ErrorWithoutPath(err))
 		return
 	}
-	logger.Info("cloud copy: "+h.words().is, "files", files, "toSend", h.Groups[GroupToSend].Count, "bytes", h.Groups[GroupToSend].Bytes)
+	logger.Info("cloud copy: the plan is ready", "files", files, "toSend", h.Groups[GroupToSend].Count, "bytes", h.Groups[GroupToSend].Bytes)
 }
 
 func (m *making) run(ctx context.Context) (err error) {

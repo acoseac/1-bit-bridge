@@ -136,8 +136,8 @@ func TestTheRoom(t *testing.T) {
 	}{
 		{15, 0, "It fits."},
 		{16, 0, "It fits."},
-		{14, 1, "lacks room for: 1."},
-		{0, 15, "lacks room for: 15."},
+		{14, 1, "not enough room"},
+		{0, 15, "not enough room"},
 		{-1, 0, "does not say"},
 	} {
 		c.free.Store(r.free)

@@ -46,7 +46,7 @@ func (s *Server) apiCloudCopyStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.Plan == "" {
-		writeError(w, http.StatusBadRequest, "bad_request", "name the plan to copy, by the id that it has in GET /api/cloud-copy/plan")
+		writeError(w, http.StatusBadRequest, "bad_request", "say what to copy, by the id that it has in GET /api/cloud-copy/plan")
 		return
 	}
 	answerCopy(w, r, job, http.StatusAccepted, job.StartCopy(r.Context(), s.copyHere(), body.Plan))
@@ -85,7 +85,7 @@ func (s *Server) pressCopy(w http.ResponseWriter, r *http.Request, status int, p
 		return
 	}
 	if of.Plan == "" || of.Began.IsZero() {
-		writeError(w, http.StatusBadRequest, "bad_request", "name the copy, with the planId that it has in GET /api/cloud-copy/copy as plan, and with its startedAt")
+		writeError(w, http.StatusBadRequest, "bad_request", "name the copy by the planId and the startedAt that GET /api/cloud-copy/copy gives")
 		return
 	}
 	answerCopy(w, r, job, status, press(job, of))
