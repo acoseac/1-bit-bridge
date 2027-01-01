@@ -584,7 +584,7 @@ func TestAPlanThatDoesNotHoldStopsTheCopy(t *testing.T) {
 				s.begins()
 			}
 			st := h.Comes(cloudcopy.CopyStopped, cloudcopy.CopyFinished)
-			if st.State == cloudcopy.CopyFinished { // the last file was open already: no other is read after that (peek)
+			if st.State == cloudcopy.CopyFinished { // the last file was open already: no other is read after that (turn)
 				s.ends(nil)
 				return
 			}

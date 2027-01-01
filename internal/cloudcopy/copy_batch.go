@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/fsutil"
@@ -517,11 +518,14 @@ func (o *opened) ReadAt(p []byte, at int64) (int, error) {
 
 func (o *opened) Stat() (fs.FileInfo, error) { return disk(o.r, o.root, o.file.Stat) }
 
-// Close waits for no call that may still be at the file: some systems do.
+// Close begins in every case, and once: where touch gives up before it has come to it, for
+// the reading's end or for a call that does not come back, it goes beside whatever the disk
+// is at, and nobody waits for it.
 func (o *opened) Close() error {
-	if o.r.ctx.Err() != nil {
-		go o.file.Close()
-		return nil
+	shut := sync.OnceValue(o.file.Close)
+	_, err := disk(o.r, o.root, func() (struct{}, error) { return struct{}{}, shut() })
+	if err != nil {
+		go shut()
 	}
-	return o.file.Close()
+	return err
 }

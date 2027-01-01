@@ -19,16 +19,25 @@ import (
 // files: nothing goes out of them from then on. And what ends a reading is what the copy
 // stops for, never an outcome of a file.
 
-// peek is a file that may be looked at, and not read.
-type peek struct {
+// watched is a file that has read come before each reading of it, and shut before it is closed,
+// on the goroutine that does that; nil for nothing.
+type watched struct {
 	cloudcopy.Handle
-	t    testing.TB
-	name string
+	read, shut func()
 }
 
-func (p peek) ReadAt(into []byte, at int64) (int, error) {
-	p.t.Errorf("%s is opened and read for a plan that does not hold any more", p.name)
-	return p.Handle.ReadAt(into, at)
+func (f watched) ReadAt(into []byte, at int64) (int, error) {
+	if f.read != nil {
+		f.read()
+	}
+	return f.Handle.ReadAt(into, at)
+}
+
+func (f watched) Close() error {
+	if f.shut != nil {
+		f.shut()
+	}
+	return f.Handle.Close()
 }
 
 // turn has the library folders of the bridge be those called names from now on, as its
@@ -39,7 +48,9 @@ func (s *scene) turn(names ...string) {
 	for _, name := range names {
 		roots = append(roots, s.home.At(name))
 	}
-	s.home.Opens(func(name string, open cloudcopy.Handle) cloudcopy.Handle { return peek{open, s.t, name} })
+	s.home.Opens(func(name string, open cloudcopy.Handle) cloudcopy.Handle {
+		return watched{Handle: open, read: func() { s.t.Errorf("%s is opened and read for a plan that does not hold any more", name) }}
+	})
 	s.home.Resolver.SetRoots(roots)
 }
 
@@ -97,17 +108,6 @@ func TestNoMusicGoesOutOfAFolderThatWasTakenOut(t *testing.T) {
 	}
 }
 
-// reading is a file that has read come before each reading of it.
-type reading struct {
-	cloudcopy.Handle
-	read func()
-}
-
-func (f reading) ReadAt(into []byte, at int64) (int, error) {
-	f.read()
-	return f.Handle.ReadAt(into, at)
-}
-
 // TestNoFileIsComparedOutOfAFolderThatWasTakenOut, while the one before it is read: that one is
 // read to its end, which the plan does not hold for any more either, and neither has an outcome.
 func TestNoFileIsComparedOutOfAFolderThatWasTakenOut(t *testing.T) {
@@ -124,7 +124,7 @@ func TestNoFileIsComparedOutOfAFolderThatWasTakenOut(t *testing.T) {
 	h.Holds(cloudcopy.Files{cloudcopy.GroupThere: {"Music/A/1.flac", "Music/A/2.flac"}})
 	passing(h)
 	h.Opens(func(name string, open cloudcopy.Handle) cloudcopy.Handle {
-		return reading{open, sync.OnceFunc(func() { s.turn("More") })}
+		return watched{Handle: open, read: sync.OnceFunc(func() { s.turn("More") })}
 	})
 	h.Begin()
 	if st := h.Stops("other-folders"); st.Left.Count != 2 {

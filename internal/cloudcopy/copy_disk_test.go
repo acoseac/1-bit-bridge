@@ -211,7 +211,7 @@ var swaps = map[string]struct {
 }
 
 // TestAFileThatChangesInACopyIsNotCalledCopied: it becomes another one before any call to
-// its disk but the very last, on each of the three ways to the word copied: sent and
+// its disk but the last look's own, on each of the three ways to the word copied: sent and
 // stored, there by a receipt and compared, received for a while and stored only then. One
 // that is another before the copy opens it, of the plan's size and time, is copied or
 // compared as it is then. One that is gone cannot be read, and this bridge says why.
@@ -251,7 +251,7 @@ func TestAFileThatChangesInACopyIsNotCalledCopied(t *testing.T) {
 		h.Touches(func(string) { all.Add(1) })
 		h.Begin()
 		h.Finishes(cloudcopy.Fates{cloudcopy.OutcomeCopied: {"Music/A/song.flac"}})
-		for _, i := range some((int(all.Load()) - 1) * len(hows)) {
+		for _, i := range some((int(all.Load()) - 2) * len(hows)) { // what the last look's file is then, and its close
 			how, n := hows[i%len(hows)], i/len(hows)
 			t.Run(fmt.Sprintf("%s, %s before call %d", way, how, n+1), func(t *testing.T) {
 				if runtime.GOOS == "windows" && swaps[how].moves {

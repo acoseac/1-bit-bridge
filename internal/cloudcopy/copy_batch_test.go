@@ -1,10 +1,14 @@
 package cloudcopy
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // TestWhatOneBatchTakes: the next files in their order, as many as go into it. A folder
@@ -46,6 +50,40 @@ func TestWhatOneBatchTakes(t *testing.T) {
 		if got := strings.Join(names, " "); got != c.want {
 			t.Errorf("%s: of %q a batch takes %q, want %q", c.name, c.files, got, c.want)
 		}
+	}
+}
+
+// shutting is a file that counts how often it is closed.
+type shutting struct {
+	Handle
+	times atomic.Int64
+}
+
+func (f *shutting) Close() error { f.times.Add(1); return nil }
+
+// TestAFileIsClosedBesideACallThatHangs: where another call to its library folder is out and does
+// not come back, the close is waited for as long as any call, and ends the reading. The file is
+// closed all the same, once, also when that call is back.
+func TestAFileIsClosedBesideACallThatHangs(t *testing.T) {
+	const root = "/the library folder"
+	p := &planner{busy: map[string]chan struct{}{root: make(chan struct{}, 1)}, seams: seams{touch: func(string) {}, look: 20 * time.Millisecond}}
+	c := &copying{task: p.task(Here{}, planHead{Roots: []planRoot{{"Music", root}}})}
+	c.busy[root] <- struct{}{}
+	r, f := c.reading(t.Context()), &shutting{}
+	if err := (&opened{f, r, 0}).Close(); !errors.Is(err, errNoAnswer) {
+		t.Errorf("the close is answered %v", err)
+	}
+	if why := because(context.Cause(r.ctx)); why.reason != reasonNoAnswer || why.folder != "Music" {
+		t.Errorf("the reading ends for %q about %q", why.reason, why.folder)
+	}
+	for by := time.Now().Add(giveUp); f.times.Load() == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(by) {
+			t.Fatal("the file is not closed")
+		}
+	}
+	<-c.busy[root]
+	if _, err := touch(t.Context(), &c.task, 0, func() (struct{}, error) { return struct{}{}, nil }); err != nil || f.times.Load() != 1 {
+		t.Errorf("once the disk is back (%v) the file was closed %d times", err, f.times.Load())
 	}
 }
 
