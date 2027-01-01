@@ -27,7 +27,8 @@ const decode = (text) => text.replace(/&(?:#(\d+)|#x([0-9a-f]+)|([a-z]+));/gi, (
 // parse reads HTML whose elements are closed as they were opened, which is how the
 // console's templates write it. The tests compare what it makes of a page with what
 // golang.org/x/net/html does.
-function parse(tab, text) {
+function parse(tab, source) {
+  const text = source.replace(/\r\n?/g, "\n"); // a checkout on Windows ends the lines of a page so
   const top = [];
   const open = [];
   const put = (node) => (open.length ? open.at(-1).put([node]) : top.push(node));

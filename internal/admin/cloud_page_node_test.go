@@ -63,18 +63,20 @@ func cloudHarnessInput(t *testing.T) string {
 		}
 		return got
 	}
+	read := func(text string) cloudHarnessPage {
+		doc, err := html.Parse(strings.NewReader(text))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cloudHarnessPage{HTML: text, Tree: domTree(t, doc)}
+	}
 	page := func(path string, folders ...string) cloudHarnessPage {
 		var roots []string
 		for _, name := range folders {
 			roots = append(roots, filepath.Join(t.TempDir(), name))
 		}
 		srv.deps.Resolver.SetRoots(roots) // none of them is on the disk, which no page asks
-		text := get(path, false).Text
-		doc, err := html.Parse(strings.NewReader(text))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return cloudHarnessPage{HTML: text, Tree: domTree(t, doc)}
+		return read(get(path, false).Text)
 	}
 	// A move inside the console leads to this page and back.
 	const other = "/upload"
@@ -85,6 +87,8 @@ func cloudHarnessInput(t *testing.T) string {
 		"one":   page("/cloud", "Music"),
 		"other": page(other, "Music"),
 	}
+	// With the line ends that a checkout on Windows gives the templates.
+	pages["crlf"] = read(strings.ReplaceAll(strings.ReplaceAll(pages["two"].HTML, "\r\n", "\n"), "\n", "\r\n"))
 	srv.deps.CloudCopy = nil // and where the switch is off
 	pages["off"] = page("/cloud", "Music")
 	srv.deps.CloudCopy = cloudcopy.WithoutLock()
@@ -205,7 +209,7 @@ func jsonMembers(t reflect.Type, members, shapes map[string]any) {
 
 // TestTheHarnessReadsAPageAsAParserDoes: the harness reads HTML with a small parser of its
 // own, and it makes of this console's pages what golang.org/x/net/html does.
-func TestTheHarnessReadsAPageAsAParserDoes(t *testing.T) { cloudScenario(t, 7) }
+func TestTheHarnessReadsAPageAsAParserDoes(t *testing.T) { cloudScenario(t, 8) }
 
 // TestTheCloudPageDrawsEveryStateOfTheSignIn, and the two after it: each state as a page
 // that is just opened shows it, which is what one shows that has been open all the while,

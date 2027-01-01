@@ -71,13 +71,15 @@ far as this console needs one: a document, events, the focus, a clock that the t
 The console's pages and scripts run in it whole, as the console serves them. What its parser makes of the pages is compared
 with `golang.org/x/net/html`, and each scripted answer is held against the Go types that the routes encode, so no script
 answers with a member that the bridge does not have, or without one that it always sends.
-`internal/admin/testdata/cloud_harness.mjs` has 24 scenarios with 1,008 checks.
+`internal/admin/testdata/cloud_harness.mjs` has 24 scenarios with 1,009 checks.
 
 `TestThePageOnARunningBridge` has the page's own code press the buttons of a running console, with the real job behind it
 and the real receiver over TLS: a sign-out, a sign-in, a plan, and the copy of it to its end.
 
 No browser ran here. What the page looks like, in the dark, on a narrow screen and under a finger, was checked at the
-source alone.
+source alone. Nothing ran on Windows or macOS either. A copy of the tree with the line ends of a checkout on Windows was
+tried here, and found one fault of the harness: its parser kept a carriage return that a browser's drops. One page of the
+comparison has such line ends now, on every host.
 
 Each break below was made alone, on a copy built in through `go test -overlay`, and its test failed:
 
