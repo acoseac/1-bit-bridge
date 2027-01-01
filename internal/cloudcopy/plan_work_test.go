@@ -304,7 +304,7 @@ func TestAPlanOutlivesARestart(t *testing.T) {
 		if st.Choice == nil || st.MadeAt == nil || st.ID != made.ID {
 			t.Errorf("a plan that holds no more does not say which it was: %+v", st)
 		}
-		if _, err := h.Job.PlanFiles(context.Background(), h.Here(), cloudcopy.GroupToSend, ""); !errors.Is(err, cloudcopy.ErrNoPlan) {
+		if _, err := h.Job.PlanFiles(context.Background(), h.Here(), made.ID, cloudcopy.GroupToSend, ""); !errors.Is(err, cloudcopy.ErrNoPlan) {
 			t.Errorf("its files are answered %v", err)
 		}
 	}

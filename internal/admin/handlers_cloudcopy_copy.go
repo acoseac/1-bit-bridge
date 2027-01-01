@@ -19,14 +19,18 @@ func (s *Server) apiCloudCopyCopy(w http.ResponseWriter, r *http.Request) {
 }
 
 // apiCloudCopyCopyFiles handles GET /api/cloud-copy/copy/files: a part of the files
-// that the same became of, after the next of the part before.
+// that the same became of, in the copy of the plan that the request names, after the
+// next of the part before.
 func (s *Server) apiCloudCopyCopyFiles(w http.ResponseWriter, r *http.Request) {
 	job := s.cloudCopy(w, r)
 	if job == nil {
 		return
 	}
 	q := safeQuery(r)
-	page, err := job.CopyFiles(r.Context(), cloudcopy.Outcome(q.Get("outcome")), q.Get("after"))
+	if !listsAPlan(w, q) {
+		return
+	}
+	page, err := job.CopyFiles(r.Context(), q.Get("plan"), cloudcopy.Outcome(q.Get("outcome")), q.Get("after"))
 	if err != nil {
 		refuseCopy(w, r, job, err)
 		return

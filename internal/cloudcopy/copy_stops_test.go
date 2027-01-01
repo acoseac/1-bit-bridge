@@ -629,7 +629,7 @@ func TestALibraryThatRefusesTheTokenEndsTheCopy(t *testing.T) {
 			if was := s.was(); was[len(was)-1] != what || slices.Contains(was[:len(was)-1], what) && what != "chunk" {
 				t.Errorf("the library was asked %q", was)
 			}
-			if _, err := h.Job.CopyFiles(t.Context(), cloudcopy.OutcomeCopied, ""); !errors.Is(err, cloudcopy.ErrNoCopy) {
+			if _, err := h.Job.CopyFiles(t.Context(), st.PlanID, cloudcopy.OutcomeCopied, ""); !errors.Is(err, cloudcopy.ErrNoCopy) {
 				t.Errorf("its files are answered %v", err)
 			}
 			if err := h.Job.ResumeCopy(t.Context(), h.Here()); !errors.Is(err, cloudcopy.ErrNotPaused) {
@@ -736,7 +736,7 @@ func TestWhatAPressOnACopyIsRefusedFor(t *testing.T) {
 	if st := off.CopyStatus(); st.State != cloudcopy.StateUnavailable || st.Reason == "" || st.Message == "" {
 		t.Errorf("without the lock the copy is %s", brief(st))
 	}
-	if _, err := off.CopyFiles(t.Context(), cloudcopy.OutcomeCopied, ""); !errors.Is(err, cloudcopy.ErrUnavailable) {
+	if _, err := off.CopyFiles(t.Context(), id, cloudcopy.OutcomeCopied, ""); !errors.Is(err, cloudcopy.ErrUnavailable) {
 		t.Errorf("without the lock its files are answered %v", err)
 	}
 	off.Ready(h.Here())

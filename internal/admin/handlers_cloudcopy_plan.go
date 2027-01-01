@@ -4,6 +4,7 @@ import (
 	"errors"
 	"maps"
 	"net/http"
+	"net/url"
 	"path"
 	"path/filepath"
 	"slices"
@@ -67,19 +68,33 @@ func (s *Server) apiCloudCopyPlan(w http.ResponseWriter, r *http.Request) {
 }
 
 // apiCloudCopyPlanFiles handles GET /api/cloud-copy/plan/files: a part of one
-// group of the plan that is ready, after the next of the part before.
+// group of the plan that the request names, after the next of the part before.
 func (s *Server) apiCloudCopyPlanFiles(w http.ResponseWriter, r *http.Request) {
 	job := s.cloudCopy(w, r)
 	if job == nil {
 		return
 	}
 	q := safeQuery(r)
-	page, err := job.PlanFiles(r.Context(), s.copyHere(), q.Get("group"), q.Get("after"))
+	if !listsAPlan(w, q) {
+		return
+	}
+	page, err := job.PlanFiles(r.Context(), s.copyHere(), q.Get("plan"), q.Get("group"), q.Get("after"))
 	if err != nil {
 		refuseCopy(w, r, job, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, page)
+}
+
+// listsAPlan refuses a request for a list of files that does not say which plan it
+// is about: the page that asks shows the figures of one, and would take the files
+// of the next for it.
+func listsAPlan(w http.ResponseWriter, q url.Values) bool {
+	if q.Get("plan") != "" {
+		return true
+	}
+	writeError(w, http.StatusBadRequest, "bad_request", "name the plan whose files to list, by the id that it has in GET /api/cloud-copy/plan")
+	return false
 }
 
 // apiCloudCopyMakePlan handles POST /api/cloud-copy/plan. The plan is made

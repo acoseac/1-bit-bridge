@@ -492,12 +492,12 @@ func TestTheHomeNetworkSocketSaysNothingOfTheCloudSignIn(t *testing.T) {
 		code int
 		says string
 	}{
-		"/api/stats":                                {http.StatusOK, "libraryName"},
-		"/api/cloud-copy/status":                    {http.StatusForbidden, "cloud_copy_not_here"},
-		"/api/cloud-copy/plan":                      {http.StatusForbidden, "cloud_copy_not_here"},
-		"/api/cloud-copy/plan/files?group=to-send":  {http.StatusForbidden, "cloud_copy_not_here"},
-		"/api/cloud-copy/copy":                      {http.StatusForbidden, "cloud_copy_not_here"},
-		"/api/cloud-copy/copy/files?outcome=copied": {http.StatusForbidden, "cloud_copy_not_here"},
+		"/api/stats":             {http.StatusOK, "libraryName"},
+		"/api/cloud-copy/status": {http.StatusForbidden, "cloud_copy_not_here"},
+		"/api/cloud-copy/plan":   {http.StatusForbidden, "cloud_copy_not_here"},
+		"/api/cloud-copy/plan/files?plan=any&group=to-send":  {http.StatusForbidden, "cloud_copy_not_here"},
+		"/api/cloud-copy/copy":                               {http.StatusForbidden, "cloud_copy_not_here"},
+		"/api/cloud-copy/copy/files?plan=any&outcome=copied": {http.StatusForbidden, "cloud_copy_not_here"},
 	} {
 		resp, err := neighbour.Get("http://" + serveLANAddr + ":" + lanPortOf(t, adminLn) + path)
 		if err != nil {

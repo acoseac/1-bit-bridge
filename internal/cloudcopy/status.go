@@ -95,6 +95,9 @@ type Status struct {
 	// NotSaved: a write of this state has failed, or, for a sign-out, the disk
 	// does not have it yet.
 	NotSaved bool `json:"notSaved,omitempty"`
+	// MayForget: SignOut takes a forget now. StateEnding alone does not say so,
+	// since it stands on until the disk has the end that the service confirmed.
+	MayForget bool `json:"mayForget,omitempty"`
 }
 
 // Status answers at once: it asks neither the service nor the disk.
@@ -113,7 +116,7 @@ func (j *Job) status() Status {
 	rec, st := j.rec, Status{State: StateEnding, Reason: j.trouble, NotSaved: j.disk != ""}
 	switch {
 	case rec.step == stepNone || rec.step == stepEnding:
-		st.NotSaved = !j.saved
+		st.NotSaved, st.MayForget = !j.saved, rec.step == stepEnding
 		if rec.step == stepNone && j.saved {
 			st.State = StateSignedOut
 		}

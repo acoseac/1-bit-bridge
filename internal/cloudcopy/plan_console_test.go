@@ -95,7 +95,7 @@ func TestTheConsoleShowsWhatACopyWouldTake(t *testing.T) {
 	}
 
 	c.asks(http.MethodGet, "plan", "", http.StatusOK, cloudcopy.PlanNone)
-	c.asks(http.MethodGet, "plan/files?group=to-send", "", http.StatusConflict, "cloud_copy_no_plan")
+	c.asks(http.MethodGet, "plan/files?plan=any&group=to-send", "", http.StatusConflict, "cloud_copy_no_plan")
 	c.says("plan/cancel", "", http.StatusOK, cloudcopy.PlanNone)
 	if was := there.was(); len(was) != 0 {
 		t.Errorf("looks at the plan ask the library %v", was)
@@ -162,9 +162,11 @@ func TestTheConsoleShowsWhatACopyWouldTake(t *testing.T) {
 	c.tellsNothing(log, h, there)
 }
 
-// TestThePagesOfAGroup are of one plan: the place behind one is none in the next
-// plan, and none at all in words of somebody's own. That holds for the first plan
-// of a new sign-in too, whose database numbers its plans and files from the start.
+// TestThePagesOfAGroup are of the one plan that the request names, the first page as
+// well as the next ones, and each says whose files it holds. Neither that plan's name nor
+// the place behind a page is one in the next plan, and a place is none at all in words of
+// somebody's own. That holds for the first plan of a new sign-in too, whose database
+// numbers its plans and files from the start.
 func TestThePagesOfAGroup(t *testing.T) {
 	there := newCloud(t)
 	h := there.home()
@@ -173,24 +175,38 @@ func TestThePagesOfAGroup(t *testing.T) {
 	}
 	c := consoleOf(t, h)
 	c.plans(cloudcopy.ChoiceSources, "Music")
-	h.Ready()
-	page, err := h.Page(cloudcopy.GroupToSend, "")
+	first, _ := h.Ready()
+	page, err := h.Page(first.ID, cloudcopy.GroupToSend, "")
 	if err != nil || len(page.Files) != 200 || page.Next == "" {
 		t.Fatalf("the first page has %d files, next %q (%v)", len(page.Files), page.Next, err)
 	}
-	for _, query := range []string{"", "?group=", "?group=nothing", "?group=to-send&after=x", "?group=to-send&after=" + page.Next + "x",
-		"?group=empty&after=" + page.Next} {
+	mine := "?plan=" + first.ID
+	for _, query := range []string{"", "?group=to-send", "?plan=&group=to-send", "?group=to-send&after=" + page.Next,
+		mine, mine + "&group=", mine + "&group=nothing", mine + "&group=to-send&after=x", mine + "&group=to-send&after=" + page.Next + "x",
+		mine + "&group=empty&after=" + page.Next} {
 		c.asks(http.MethodGet, "plan/files"+query, "", http.StatusBadRequest, "bad_request")
 	}
+	// none requires that of the plans before this one nothing is left to read.
+	none := func(now cloudcopy.PlanStatus) {
+		t.Helper()
+		if now.ID == first.ID || now.Groups[0].Count != first.Groups[0].Count {
+			t.Fatalf("the next plan is %q with %+v, and the first was %q with %+v", now.ID, now.Groups[0], first.ID, first.Groups[0])
+		}
+		for _, query := range []string{mine + "&group=to-send", mine + "&group=to-send&after=" + page.Next,
+			"?plan=" + now.ID + "&group=to-send&after=" + page.Next} {
+			c.asks(http.MethodGet, "plan/files"+query, "", http.StatusConflict, "cloud_copy_no_plan")
+		}
+	}
 	c.plans(cloudcopy.ChoiceSources, "Music")
-	h.Ready()
-	c.asks(http.MethodGet, "plan/files?group=to-send&after="+page.Next, "", http.StatusConflict, "cloud_copy_no_plan")
+	next, _ := h.Ready()
+	none(next)
 
 	signOut(t, h)
+	c.asks(http.MethodGet, "plan/files"+mine+"&group=to-send", "", http.StatusConflict, "cloud_copy_no_plan")
 	h.Enter(there.token)
 	c.plans(cloudcopy.ChoiceSources, "Music")
-	h.Ready()
-	c.asks(http.MethodGet, "plan/files?group=to-send&after="+page.Next, "", http.StatusConflict, "cloud_copy_no_plan")
+	next, _ = h.Ready()
+	none(next)
 }
 
 // TestEachPlanHasANameOfItsOwn, which the console tells: two of the same choice,
@@ -479,7 +495,7 @@ func TestLibraryFoldersChangedOnTheSettingsPage(t *testing.T) {
 	c := consoleOf(t, h)
 	all := cloudcopy.Files{cloudcopy.GroupToSend: {"Attic/1.flac", "Cellar/2.flac"}}
 	c.plans(cloudcopy.ChoiceSources, "Attic", "Cellar")
-	h.Holds(all)
+	was := h.Holds(all)
 	barn, err := json.Marshal(map[string]string{"path": h.At("Barn")})
 	if err != nil {
 		t.Fatal(err)
@@ -495,7 +511,7 @@ func TestLibraryFoldersChangedOnTheSettingsPage(t *testing.T) {
 	if st := h.Stopped("other-folders", ""); st.Before == nil || st.Before.State != cloudcopy.PlanStopped || st.Before.Reason != "other-folders" {
 		t.Errorf("the plan before says %+v", st.Before)
 	}
-	c.asks(http.MethodGet, "plan/files?group=to-send", "", http.StatusConflict, "cloud_copy_no_plan")
+	c.asks(http.MethodGet, "plan/files?plan="+was.ID+"&group=to-send", "", http.StatusConflict, "cloud_copy_no_plan")
 
 	if code, _, body := c.send(http.MethodDelete, "/api/roots", "application/json", string(barn)); code != http.StatusNoContent {
 		t.Fatalf("the library folder is not removed: %d %s", code, body)
@@ -528,14 +544,14 @@ func TestTheConsoleAfterARestart(t *testing.T) {
 	h.Start()
 	h.Rests()
 	c = consoleOf(t, h)
-	h.Holds(all)
+	was := h.Holds(all)
 
 	h.Restored()
 	c = consoleOf(t, h)
 	h.Stopped("restored", "")
-	c.asks(http.MethodGet, "plan/files?group=to-send", "", http.StatusConflict, "cloud_copy_no_plan")
+	c.asks(http.MethodGet, "plan/files?plan="+was.ID+"&group=to-send", "", http.StatusConflict, "cloud_copy_no_plan")
 	c.plans(cloudcopy.ChoiceSources, "Music")
-	h.Holds(all)
+	was = h.Holds(all)
 
 	h.Script.Answer("revoke")
 	if code, _, body := c.send(http.MethodPost, "/api/cloud-copy/sign-out", "", ""); code != http.StatusOK && code != http.StatusAccepted {
@@ -546,5 +562,5 @@ func TestTheConsoleAfterARestart(t *testing.T) {
 	}
 	c.says("plan", `{"sources": ["Music"]}`, http.StatusConflict, "cloud_copy_not_signed_in")
 	c.says("plan/cancel", "", http.StatusOK, cloudcopy.PlanNone)
-	c.asks(http.MethodGet, "plan/files?group=to-send", "", http.StatusConflict, "cloud_copy_no_plan")
+	c.asks(http.MethodGet, "plan/files?plan="+was.ID+"&group=to-send", "", http.StatusConflict, "cloud_copy_no_plan")
 }

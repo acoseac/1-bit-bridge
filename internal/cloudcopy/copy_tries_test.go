@@ -399,12 +399,12 @@ func TestALargeCopy(t *testing.T) {
 	if files == 200_000 && most-before > bound {
 		t.Errorf("%d bytes more are in the memory during the copy, want no more than %d", most-before, bound)
 	}
-	page, err := h.CopyPage(cloudcopy.OutcomeSameSize, "")
+	page, err := h.CopyPage(st.PlanID, cloudcopy.OutcomeSameSize, "")
 	for range 3 {
 		if err != nil || len(page.Files) != 200 || page.Next == "" {
 			t.Fatalf("a page has %d files, next %q (%v)", len(page.Files), page.Next, err)
 		}
-		page, err = h.CopyPage(cloudcopy.OutcomeSameSize, page.Next)
+		page, err = h.CopyPage(st.PlanID, cloudcopy.OutcomeSameSize, page.Next)
 	}
 	t.Logf("%d files, of which %d were left and %d received, in %v: %d writes, the longest %v; %d KiB in the memory at the most, past what was there",
 		files, left, received, took, len(writes), slices.Max(writes), (most-before)>>10)

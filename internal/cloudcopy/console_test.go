@@ -41,11 +41,11 @@ var routes = []struct{ method, route, body string }{
 	{http.MethodPost, "sign-in", ""},
 	{http.MethodPost, "sign-out", ""},
 	{http.MethodGet, "plan", ""},
-	{http.MethodGet, "plan/files?group=to-send", ""},
+	{http.MethodGet, "plan/files?plan=any&group=to-send", ""},
 	{http.MethodPost, "plan", `{"sources": ["Music"]}`},
 	{http.MethodPost, "plan/cancel", ""},
 	{http.MethodGet, "copy", ""},
-	{http.MethodGet, "copy/files?outcome=copied", ""},
+	{http.MethodGet, "copy/files?plan=any&outcome=copied", ""},
 	{http.MethodPost, "copy", `{"plan": "any"}`},
 	{http.MethodPost, "copy/pause", ""},
 	{http.MethodPost, "copy/resume", ""},
@@ -271,20 +271,22 @@ func TestTheConsoleForgetsASignOutNobodyConfirms(t *testing.T) {
 	r.ToActive()
 	c := newConsole(t, r.Job, nil)
 	c.says("sign-out", `{"forget": true}`, http.StatusConflict, "cloud_copy_not_ending")
-	c.says("status", "", http.StatusOK, cloudcopy.StateSignedIn)
+	if got := c.says("status", "", http.StatusOK, cloudcopy.StateSignedIn); got["mayForget"] != nil {
+		t.Errorf("a sign-in that nobody ends offers to be forgotten: %v", got)
+	}
 
 	r.Script.On(cloudcopy.PathRevoke, cloudcopy.Lost)
 	c.says("sign-out", `{"forget": false}`, http.StatusAccepted, cloudcopy.StateEnding)
 	r.Waits(5 * time.Second)
 	got := c.says("status", "", http.StatusOK, cloudcopy.StateEnding)
 	if got["reason"] != "unreachable" || !strings.Contains(got["message"].(string), "may still exist in your account") ||
-		!strings.Contains(got["next"].(string), "tries again by itself") {
+		!strings.Contains(got["next"].(string), "tries again by itself") || got["mayForget"] != true {
 		t.Errorf("a sign-out the service has not confirmed: %v", got)
 	}
 	c.says("sign-in", "", http.StatusConflict, "cloud_copy_taken")
 
 	got = c.says("sign-out", `{"forget": true}`, http.StatusOK, cloudcopy.StateSignedOut)
-	if got["reason"] != "forgotten" || !strings.Contains(got["next"].(string), "Remove this bridge in your 1-bit Cloud account") {
+	if got["reason"] != "forgotten" || !strings.Contains(got["next"].(string), "Remove this bridge in your 1-bit Cloud account") || got["mayForget"] != nil {
 		t.Errorf("a sign-out that was forgotten: %v", got)
 	}
 	r.Rests()

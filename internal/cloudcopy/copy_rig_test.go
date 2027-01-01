@@ -471,13 +471,14 @@ func (h *Home) Copy() (st CopyStatus) {
 	return h.Job.CopyStatus()
 }
 
-// CopyPage is a part of the files with one outcome, as Copy is the state.
-func (h *Home) CopyPage(outcome Outcome, after string) (p CopyPage, err error) {
+// CopyPage is a part of the files with one outcome in the copy of the plan called plan,
+// as Copy is the state.
+func (h *Home) CopyPage(plan string, outcome Outcome, after string) (p CopyPage, err error) {
 	if h.Over != nil {
-		h.Over("copy/files?outcome="+url.QueryEscape(string(outcome))+"&after="+url.QueryEscape(after), &p)
+		h.Over("copy/files?plan="+url.QueryEscape(plan)+"&outcome="+url.QueryEscape(string(outcome))+"&after="+url.QueryEscape(after), &p)
 		return p, nil
 	}
-	return h.Job.CopyFiles(context.Background(), outcome, after)
+	return h.Job.CopyFiles(context.Background(), plan, outcome, after)
 }
 
 // Comes waits until the copy is in one of states, and answers what it says then. As long
@@ -539,8 +540,8 @@ func (h *Home) Fates(st CopyStatus) (Fates, map[string]CopyFile) {
 	for _, o := range st.Outcomes {
 		var sum tally
 		for after, last := "", ""; ; {
-			page, err := h.CopyPage(o.Outcome, after)
-			if err != nil || page.Outcome != o.Outcome || len(page.Files) > pageOf || page.Next != "" && len(page.Files) != pageOf {
+			page, err := h.CopyPage(st.PlanID, o.Outcome, after)
+			if err != nil || page.Plan != st.PlanID || page.Outcome != o.Outcome || len(page.Files) > pageOf || page.Next != "" && len(page.Files) != pageOf {
 				h.t.Fatalf("a page of %s: %v, %d files, next %q", o.Outcome, err, len(page.Files), page.Next)
 			}
 			said = append(said, page)
@@ -602,7 +603,7 @@ func (h *Home) dated(st CopyStatus) {
 // than whether there are some.
 func (h *Home) Files(outcome Outcome) (names []string) {
 	h.t.Helper()
-	page, err := h.CopyPage(outcome, "")
+	page, err := h.CopyPage(h.Copy().PlanID, outcome, "")
 	if err != nil {
 		h.t.Fatal(err)
 	}

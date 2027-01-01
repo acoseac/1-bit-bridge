@@ -49,7 +49,7 @@ func TestTheConsoleCopiesAPlan(t *testing.T) {
 	mine, had := under(t, h.Music), there.files()
 
 	c.asks(http.MethodGet, "copy", "", http.StatusOK, cloudcopy.CopyNone)
-	c.asks(http.MethodGet, "copy/files?outcome=copied", "", http.StatusConflict, "cloud_copy_no_copy")
+	c.asks(http.MethodGet, "copy/files?plan=any&outcome=copied", "", http.StatusConflict, "cloud_copy_no_copy")
 	c.says("copy/pause", "", http.StatusOK, cloudcopy.CopyNone)
 	c.says("copy/cancel", "{}", http.StatusOK, cloudcopy.CopyNone)
 	c.says("copy/resume", "", http.StatusConflict, "cloud_copy_not_paused")
@@ -58,8 +58,8 @@ func TestTheConsoleCopiesAPlan(t *testing.T) {
 	c.plans(cloudcopy.ChoiceSources, "Music")
 	cloudcopy.Within(t, held.Here, "the question for the room")
 	c.says("copy", `{"plan": "any"}`, http.StatusConflict, "cloud_copy_planning")
-	c.asks(http.MethodGet, "plan/files?group=to-send", "", http.StatusConflict, "cloud_copy_no_plan")
-	c.asks(http.MethodGet, "copy/files?outcome=copied", "", http.StatusConflict, "cloud_copy_no_copy")
+	c.asks(http.MethodGet, "plan/files?plan=any&group=to-send", "", http.StatusConflict, "cloud_copy_no_plan")
+	c.asks(http.MethodGet, "copy/files?plan=any&outcome=copied", "", http.StatusConflict, "cloud_copy_no_copy")
 	close(held.Go)
 	h.Ready()
 	start := c.planned(h)
@@ -92,10 +92,14 @@ func TestTheConsoleCopiesAPlan(t *testing.T) {
 	c.says("copy/cancel", "", http.StatusOK, cloudcopy.CopyFinished)
 	c.says("copy/resume", "", http.StatusConflict, "cloud_copy_not_paused")
 	c.says("copy", start, http.StatusConflict, "cloud_copy_nothing_to_copy")
-	for _, query := range []string{"", "?outcome=", "?outcome=to-send", "?outcome=copied&after=x"} {
-		c.asks(http.MethodGet, "copy/files"+query, "", http.StatusBadRequest, "bad_request")
+	mineToRead := "copy/files?plan=" + plan["id"].(string)
+	for _, query := range []string{"copy/files", "copy/files?outcome=copied", "copy/files?plan=&outcome=copied",
+		mineToRead, mineToRead + "&outcome=", mineToRead + "&outcome=to-send", mineToRead + "&outcome=copied&after=x"} {
+		c.asks(http.MethodGet, query, "", http.StatusBadRequest, "bad_request")
 	}
-	c.asks(http.MethodGet, "copy/files?outcome=copied&after=another-1", "", http.StatusConflict, "cloud_copy_no_copy")
+	for _, query := range []string{"copy/files?plan=any&outcome=copied", mineToRead + "&outcome=copied&after=another-1"} {
+		c.asks(http.MethodGet, query, "", http.StatusConflict, "cloud_copy_no_copy")
+	}
 
 	maps.Copy(had, map[string]string{"A/1.flac": "the song Music/A/1.flac", "B/5.flac": "the song Music/B/5.flac"})
 	if now := there.files(); !maps.Equal(now, had) {

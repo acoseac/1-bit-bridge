@@ -212,15 +212,17 @@ type CopyFile struct {
 
 // CopyPage is a part of the files with one outcome.
 type CopyPage struct {
+	Plan    string     `json:"plan"` // the id of the plan whose copy this is of
 	Outcome Outcome    `json:"outcome"`
 	Files   []CopyFile `json:"files"`
 	Next    string     `json:"next,omitempty"` // the after of the next part; none after the last
 }
 
-// CopyFiles is the next files of the copy with this outcome, by name, after the Next of
-// the part before, "" for the first.
-func (j *Job) CopyFiles(ctx context.Context, outcome Outcome, after string) (CopyPage, error) {
-	page := CopyPage{Outcome: outcome, Files: []CopyFile{}}
+// CopyFiles is the next files with this outcome of the copy of the plan called plan, by
+// name, after the Next of the part before, "" for the first. That copy has to be the last
+// one.
+func (j *Job) CopyFiles(ctx context.Context, plan string, outcome Outcome, after string) (CopyPage, error) {
+	page := CopyPage{Plan: plan, Outcome: outcome, Files: []CopyFile{}}
 	if j.broken != "" {
 		return page, ErrUnavailable
 	}
@@ -228,8 +230,8 @@ func (j *Job) CopyFiles(ctx context.Context, outcome Outcome, after string) (Cop
 	for _, o := range copyOutcomes {
 		known = known || o.name == outcome
 	}
-	plan, id, ok := placed(after)
-	if !known || !ok {
+	of, id, ok := placed(after)
+	if !known || !ok || plan == "" {
 		return page, ErrNoGroup
 	}
 	now := func() (*planHead, *planStore) {
@@ -241,7 +243,7 @@ func (j *Job) CopyFiles(ctx context.Context, outcome Outcome, after string) (Cop
 		return j.plans.copy.plan, j.plans.db
 	}
 	h, db := now()
-	if h == nil || after != "" && plan != h.ID {
+	if h == nil || plan != h.ID || after != "" && of != h.ID {
 		return page, ErrNoCopy
 	}
 	files, found, err := db.becameAfter(ctx, h.id, outcome, id, pageOf+1)

@@ -321,6 +321,7 @@ type PlanFile struct {
 
 // PlanPage is a part of a group.
 type PlanPage struct {
+	Plan  string     `json:"plan"` // the id of the plan whose files these are
 	Group string     `json:"group"`
 	Files []PlanFile `json:"files"`
 	Next  string     `json:"next,omitempty"` // the after of the next part; none after the last
@@ -341,10 +342,11 @@ func placed(after string) (plan string, row int64, ok bool) {
 	return plan, row, err == nil && plan != "" && after == placeBehind(plan, row)
 }
 
-// PlanFiles is the next files of a group of the plan that is ready, by name,
-// after the Next of the part before, "" for the first.
-func (j *Job) PlanFiles(ctx context.Context, here Here, group, after string) (PlanPage, error) {
-	page := PlanPage{Group: group, Files: []PlanFile{}}
+// PlanFiles is the next files of a group of the plan called plan, by name, after
+// the Next of the part before, "" for the first. That plan has to be the one that
+// is ready: a list of another is none for whoever looks at this one's figures.
+func (j *Job) PlanFiles(ctx context.Context, here Here, plan, group, after string) (PlanPage, error) {
+	page := PlanPage{Plan: plan, Group: group, Files: []PlanFile{}}
 	if j.broken != "" {
 		return page, ErrUnavailable
 	}
@@ -352,8 +354,8 @@ func (j *Job) PlanFiles(ctx context.Context, here Here, group, after string) (Pl
 	for _, g := range planGroups {
 		known = known || g.name == group
 	}
-	plan, id, ok := placed(after)
-	if !known || !ok {
+	of, id, ok := placed(after)
+	if !known || !ok || plan == "" {
 		return page, ErrNoGroup
 	}
 	epoch, err := here.Store.BackupEpoch(ctx)
@@ -364,7 +366,7 @@ func (j *Job) PlanFiles(ctx context.Context, here Here, group, after string) (Pl
 	lib, _ := j.library()
 	h, db := j.plans.ready, j.plans.db
 	j.mu.Unlock()
-	if h == nil || db == nil || h.stale(lib, here.Resolver.Roots(), epoch) != "" || after != "" && plan != h.ID {
+	if h == nil || db == nil || h.stale(lib, here.Resolver.Roots(), epoch) != "" || plan != h.ID || after != "" && of != h.ID {
 		return page, ErrNoPlan
 	}
 	files, found, err := db.after(ctx, h.id, group, id, pageOf+1)
