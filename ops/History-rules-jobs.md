@@ -482,8 +482,10 @@
   the 10% slack (`shortfall > expected*0.10 + allowance`), and only when
   ffprobe's codec name is `aac`. ALAC shares the m4a container and the
   ffmpeg path and its gap is 0, so the allowance is the codec name. A probe
-  that names nothing grants 0. The sox path grants 0, because its duration
-  already matches the samples it writes. A shortfall equal to the slack is
+  that names nothing grants 0. A length sox names grants 0, because it
+  already matches the samples sox writes; where sox names none, the length
+  ffprobe names in its place brings its codec's allowance with it (the next
+  bullet). A shortfall equal to the slack is
   still accepted. A header that claims 5 s over 3 s of audio fails, and so
   does a 60% byte cut at 0.5 s, 1 s and 5 s. A synthetic 0.1 s AAC whose
   decode is 40 ms short of a 0.1 s probe sits inside 80 ms; that shape is
@@ -499,6 +501,53 @@
   (`ffprobeAudio`). No `ExtractorVersion` bump.
   (`TestShortClips`, `TestDecodedShortOfDuration`,
   `TestPrimingAllowanceIsAACOnly`.)
+
+- **…and where sox names no length, ffprobe's length of the audio stream is
+  taken, for an MP4-family file alone and only where it is certainly the
+  length of what sox decodes; everywhere else the length stays unknown and
+  the file is accepted** (2027-01-01, backlog B1990). Classic sox refuses an
+  `.m4a`, so the ffmpeg path decodes it and holds it to ffprobe's length.
+  SoX_ng, which Ubuntu 26.04's `sox` package holds, opens one itself by
+  running ffmpeg, names the channels, and says `0.000000` for the length.
+  That reads as unknown, so the check was skipped, and an `.m4a` cut to 60%
+  of its bytes was stored with the waveform and the loudness of its first
+  part. `probeChannels` runs `ffprobeAudio` once there, and takes the length
+  and its codec's allowance from it. sox stays the decoder and its channel
+  count stands, so no stored waveform is made again. Where sox names a
+  length, no other program runs and the allowance is 0.
+
+  A length too long refuses a whole song. So `ffprobeAudioInfo.audioLength`
+  is 0 unless all four of these hold, and without any one of them a whole
+  file is refused:
+  - The format is of the MP4 family: `format_name`, split at its commas, holds
+    `mp4` or `mov`. Its index states the length, where ffprobe reckons a raw
+    AAC or MP3 stream's from the bitrate: 441.6 s for 60 s of AAC that begin
+    quiet.
+  - The length is the audio stream's own, never the file's, which is 10 s for
+    an `.mp4` of 5 s of audio beside 10 s of video.
+  - The file has one audio stream. Of several, a sox that runs ffmpeg decodes
+    the one ffmpeg prefers, which need not be the first: of two marked as the
+    default, 10 s of stereo and 5 s of 5.1, it is the second.
+  - The stream begins near zero, since its duration can count from there: a
+    recording that joined a live stream at its 12th second names 20.0 s and
+    holds 8.0. Near is what the check would forgive, so the check itself is
+    asked (`decodedShortOfDuration`, of what follows the start). Zero is not
+    the test: iTunes' priming makes its files begin 0.048 s in. A start that
+    has no name is zero, because a file cut right behind its index has no
+    audio left to read one from, and that file is to be refused.
+
+  A track with a hole in it is refused once the hole is more than a tenth of
+  its length, as on the ffmpeg path: a recording that lost one segment of five
+  names 20.0 s and holds 16.0. Three things stay as they were. A fragmented
+  file with no index of its segments, cut short, names only what is left of it
+  and is accepted. The ffmpeg path goes by the file's length, not the audio
+  stream's. And a length sox names is taken as it is, which is wrong for a VBR
+  MP3 without a Xing header that begins at one bitrate: one that opens with
+  0.7 s of silence names 171.7 s for 60, and is refused.
+  (`TestALengthSoxDoesNotNameIsFFprobesOnlyWhereItIsCertain`,
+  `TestALengthSoxNamesStartsNoFFprobe`, `TestTheITunesFixturesLengthIsRead`,
+  `TestALengthThatIsNotTheAudiosRefusesNoWholeFile`, and the clips of
+  `TestShortClips` with their index in front.)
 
 - **…and a source that will NEVER decode stops being offered, on the decoder's
   own verdict.** A failed analysis writes no `track_analysis` row and every

@@ -47,8 +47,9 @@ type playerFavoritesResponse struct {
 	UnresolvedTracks int    `json:"unresolvedTracks,omitempty"`
 	SnapshotAt       string `json:"snapshotAt"`
 
-	// Provenance: which device last pushed the document and when the
-	// bridge received it. Came off the operator page when favorites
+	// Provenance: which device last pushed the document, or that this
+	// console wrote it (lastWriter), and when the bridge received it.
+	// Came off the operator page when favorites
 	// consolidated here — it is the one thing that view said which this
 	// one could not, and "hearts from a device that stopped syncing
 	// three months ago" is only visible if the date is.
@@ -67,26 +68,28 @@ func (s *Server) apiPlayerFavorites(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	meta, favTracks, favAlbums, err := s.deps.Manifest.ListFavoritesForAdmin(r.Context())
+	doc, err := s.deps.Manifest.ReadFavorites(r.Context())
 	if err != nil {
 		logger.Error("player favorites", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal", errMsgInternal)
 		return
 	}
 	resp := playerFavoritesResponse{
-		Stored:     meta != nil,
+		Stored:     doc.Stored,
 		Albums:     []playerAlbumDTO{},
 		Tracks:     []playerTrackDTO{},
 		SnapshotAt: snapshotStamp(cat.BuiltAt),
 	}
-	if meta == nil {
+	if !doc.Stored {
 		writeJSON(w, http.StatusOK, resp)
 		return
 	}
-	resp.DeviceTokenPrefix = redactDeviceToken(meta.DeviceToken)
-	resp.DeviceName = s.deviceNamesByToken(r)[meta.DeviceToken]
-	resp.UpdatedAt = nsToRFC3339(meta.UpdatedAt)
+	resp.DeviceName, resp.DeviceTokenPrefix = lastWriter(s.deviceNamesByToken(r), doc.DeviceToken)
+	resp.UpdatedAt = nsToRFC3339(doc.UpdatedAt)
 
+	// Not every live entry: one whose removal mark stands beside it, in
+	// whatever spelling, is no favorite to a phone, and none here.
+	favTracks, favAlbums := doc.Hearts()
 	for _, fa := range favAlbums {
 		album, found := cat.AlbumByID(favoriteAlbumID(fa.AlbumArtist, fa.Album, fa.Year))
 		if !found {
@@ -102,7 +105,7 @@ func (s *Server) apiPlayerFavorites(w http.ResponseWriter, r *http.Request) {
 	// hydrateTracks and land in the same count.
 	paths := make([]string, 0, len(favTracks))
 	for _, ft := range favTracks {
-		if !ft.Foreign && ft.Path != "" {
+		if ft.OriginFingerprint == "" && ft.Path != "" {
 			paths = append(paths, ft.Path)
 		}
 	}

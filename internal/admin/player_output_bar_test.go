@@ -232,9 +232,9 @@ func TestADSDRowSaysWhereItPlays(t *testing.T) { barScenario(t, 10) }
 // TestTheAlbumsCountLineSaysHowManyPlayWhere pins the album's count line
 // (B1021): in this browser it says how many rows cannot play here and how
 // many of those the bridge's player plays, pointing to Output, whose pick
-// says whether it can be chosen now (free and held alike), and offers
-// Download in words the page shows only where it shows the link; with the
-// bridge's player chosen it is as it was.
+// says whether it can be chosen now (free and held alike), and says that
+// their menus hold their Download, at every width, since a phone has the menus
+// too (B2040); with the bridge's player chosen it is as it was.
 func TestTheAlbumsCountLineSaysHowManyPlayWhere(t *testing.T) { barScenario(t, 12) }
 
 // TestAnAlbumNoRowOfWhichPlaysHereOffersNoPlayShuffleOrAdd pins B1021's item
@@ -695,9 +695,10 @@ func TestAPickRepaintsThePageInPlace(t *testing.T) { barScenario(t, 6) }
 // album head: a class of its own beside the shared .detail, its stat line,
 // editions and controls each a box of its own, its editions one enclosure of
 // separate buttons with the group's word outside it, Play first and primary;
-// a pick builds the edition's row anew with the album's one Delete moved
-// into it, its Play, Shuffle and Add to queue disabled together, each naming
-// the count line beside them; and an album of one edition draws no picker.
+// a pick builds the edition's row anew with the album's one heart, its Add to
+// playlist… (B2040) and its one Delete moved into it, its Play, Shuffle and Add
+// to queue disabled together, each naming the count line beside them; and an
+// album of one edition draws no picker.
 func TestTheAlbumsHeadIsItsOwnAndAPickMovesItsDeleteIntoItsRow(t *testing.T) { barScenario(t, 7) }
 
 // TestAReloadShowsTheDefaultEdition pins the slot's page life: a pick stands
@@ -728,9 +729,10 @@ func TestAnOutputChangeAwayFromTheAlbumShowsTheDefault(t *testing.T) { barScenar
 // TestAnEditionsRowsAreHeldToTheBridgesBounds pins the bridge's bounds on an
 // edition's rows: a title sends nothing where its list is past them, named by
 // the words, and sends its list in order from itself where a source filter
-// narrows it to fit; a row's Add sends its path, and is disabled where that
-// path is past them; Play and Add to queue name the count line beside those
-// words where both apply; and a playlist's rows send as they did.
+// narrows it to fit; a row's menu (B2040) adds its path, and where that path
+// is past them its item is disabled, the words beside it; Play and Add to
+// queue name the count line beside those words where both apply; and a
+// playlist's rows send as they did.
 func TestAnEditionsRowsAreHeldToTheBridgesBounds(t *testing.T) { barScenario(t, 6) }
 
 // TestAnAlbumsDeleteMovesEveryEditionsFiles pins the album page's one Delete:
@@ -789,10 +791,10 @@ func TestEachAlbumsDeleteKeepsItsOwnRequest(t *testing.T) { barScenario(t, 7) }
 func TestAnAlbumTheCatalogCountsMoreOfGoesAsTheRowsItShows(t *testing.T) { barScenario(t, 3) }
 
 // TestAnAlbumSentByItsIdHoldsItsRowsToTheBridgesBounds pins the bounds on the
-// rows of an album sent by its id: its Play goes by the id, its titles send
-// nothing where their list is past the bridge's player's bounds and its rows'
-// Adds nothing where their path is, each named by words that send the reader
-// to Play, and the other rows' Adds send their paths.
+// rows of an album sent by its id: its Play goes by the id; its titles send
+// nothing where their list is past the bridge's player's bounds, named by
+// words that send the reader to Play; and a row's menu (B2040) adds its path,
+// or, where that is past them, nothing, saying why.
 func TestAnAlbumSentByItsIdHoldsItsRowsToTheBridgesBounds(t *testing.T) { barScenario(t, 6) }
 
 // TestTheRailTakesEveryPointerDownForItsClick pins the rail's record of where

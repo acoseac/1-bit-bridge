@@ -261,6 +261,14 @@ func readStatusNow(t *testing.T, root string) backup.Status {
 	return st
 }
 
+// dueIn reports whether status publishes a next pass within an hour of want
+// from now.
+func dueIn(status *sweepStatus[struct{}], want time.Duration) bool {
+	_, _, _, next, _ := status.snapshot()
+	until := time.Until(next)
+	return until > want-time.Hour && until <= want+time.Hour
+}
+
 // TestSingleServeCLIBackupHoldUnchanged establishes the baseline single-serve
 // CLI behaviour: ordinary startup/shutdown works, and a single non-menu CLI
 // serve encountering a local given-up verification keeps the standard B653
@@ -1125,11 +1133,19 @@ func startEarlierHold(t *testing.T, priorOrigin uint64) (fx *menuBackupFixture, 
 //     a later re-enable arms the schedule without manufacturing another boot pass;
 //   - release racing a disable never runs renewed boot work;
 //   - ordinary no-hold menu restart verifies immediately without waiting.
+//
+// The loop reads the interval before it publishes when the next pass is due, so
+// a case that looks at that time waits for it, never for a read alone; and an
+// interval counts a read once it has loaded the cadence, so that one stored
+// after a counted read is the next read's.
 func TestMenuRestartBackupScheduleAndRearmWhileParked(t *testing.T) {
 	t.Run("scheduled tick fires while parked and recovery runs after release", func(t *testing.T) {
 		const origin uint64 = 7001
 		fx, snapDir, release, workerEnded, checkCount := startEarlierHold(t, origin)
 		src := backup.Sources{DataDir: fx.dataDir, ManifestDB: manifest.DefaultDBPath(fx.dataDir)}
+		var cadence atomic.Int64
+		cadence.Store(int64(40 * time.Millisecond))
+		interval := func() time.Duration { return time.Duration(cadence.Load()) }
 		var stdout, stderr safeBuffer
 		status := &sweepStatus[struct{}]{}
 		ctx, cancel := context.WithCancel(context.Background())
@@ -1137,7 +1153,7 @@ func TestMenuRestartBackupScheduleAndRearmWhileParked(t *testing.T) {
 		drainLoopOnCleanup(t, cancel, done, "scheduled-while-parked ticker")
 		go func() {
 			defer close(done)
-			runBackupTickerWithOrigin(ctx, src, func() int { return 7 }, staticInterval(40*time.Millisecond), nil, &stdout, &stderr, status, map[uint64]bool{origin: true})
+			runBackupTickerWithOrigin(ctx, src, func() int { return 7 }, interval, nil, &stdout, &stderr, status, map[uint64]bool{origin: true})
 		}()
 
 		waitForOutput(t, &stderr, "backup (startup): waiting to reconsider the startup backup", "wait line", &stdout)
@@ -1146,6 +1162,10 @@ func TestMenuRestartBackupScheduleAndRearmWhileParked(t *testing.T) {
 			t.Fatal("Jobs status NextDueAt is zero while scheduled loop is active")
 		}
 
+		// No tick is to meet the release: one that came once the hold has ended
+		// would take a snapshot, and leave the boot's recovery nothing to do.
+		cadence.Store(int64(24 * time.Hour))
+		waitFor(t, func() bool { return dueIn(status, 24*time.Hour) }, "a NextDueAt ~24h away before the release")
 		release()
 		waitChan(t, workerEnded, "worker end", 15*time.Second)
 		waitForOutput(t, &stdout, "backup (startup): verified "+snapDir, "recovered boot verify", &stderr)
@@ -1164,12 +1184,21 @@ func TestMenuRestartBackupScheduleAndRearmWhileParked(t *testing.T) {
 		var cadence, reads atomic.Int64
 		cadence.Store(int64(24 * time.Hour))
 		interval := func() time.Duration {
-			reads.Add(1)
-			return time.Duration(cadence.Load())
+			d := time.Duration(cadence.Load())
+			if reads.Add(1) == 1 {
+				// The boot pass's read. The loop publishes a time for it too,
+				// 48 h away here: one 24 h away is then its first arm's.
+				return 48 * time.Hour
+			}
+			return d
 		}
 		rearm := make(chan struct{}, 1)
 		var stdout, stderr safeBuffer
 		status := &sweepStatus[struct{}]{}
+		nextDue := func() time.Time {
+			_, _, _, next, _ := status.snapshot()
+			return next
+		}
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan struct{})
 		drainLoopOnCleanup(t, cancel, done, "rearm-while-parked ticker")
@@ -1179,22 +1208,20 @@ func TestMenuRestartBackupScheduleAndRearmWhileParked(t *testing.T) {
 		}()
 
 		waitForOutput(t, &stderr, "backup (startup): waiting to reconsider the startup backup", "wait line", &stdout)
-		waitFor(t, func() bool { return reads.Load() >= 2 }, "initial loop arm")
+		waitFor(t, func() bool { return dueIn(status, 24*time.Hour) }, "a NextDueAt ~24h away as the loop first arms")
 
-		// Unrelated rearm (same positive interval, e.g. scan cadence change).
-		beforeUnrelated := reads.Load()
+		// Unrelated rearm (same positive interval, e.g. scan cadence change): a
+		// later time. It is sent once the clock has passed the first: Windows'
+		// can stand still for 16 ms, and the two times would then be equal.
+		first := nextDue()
+		waitFor(t, func() bool { return time.Now().Add(24 * time.Hour).After(first) }, "the clock to pass the first arm")
 		rearm <- struct{}{}
-		waitFor(t, func() bool { return reads.Load() > beforeUnrelated }, "unrelated rearm processed")
+		waitFor(t, func() bool { return nextDue().After(first) }, "a later NextDueAt after the unrelated rearm")
 
 		// Positive interval change (24h -> 12h).
-		beforeChange := reads.Load()
 		cadence.Store(int64(12 * time.Hour))
 		rearm <- struct{}{}
-		waitFor(t, func() bool { return reads.Load() > beforeChange }, "positive interval change processed")
-		_, _, _, next, _ := status.snapshot()
-		if until := time.Until(next); until <= 11*time.Hour || until > 13*time.Hour {
-			t.Fatalf("NextDueAt after 24h->12h rearm is %s away, want ~12h", until)
-		}
+		waitFor(t, func() bool { return dueIn(status, 12*time.Hour) }, "a NextDueAt ~12h away after the 24h->12h rearm")
 
 		// Recovery must still run after release!
 		release()
@@ -1215,8 +1242,9 @@ func TestMenuRestartBackupScheduleAndRearmWhileParked(t *testing.T) {
 		var cadence, reads atomic.Int64
 		cadence.Store(int64(24 * time.Hour))
 		interval := func() time.Duration {
+			d := time.Duration(cadence.Load())
 			reads.Add(1)
-			return time.Duration(cadence.Load())
+			return d
 		}
 		rearm := make(chan struct{}, 1)
 		var stdout, stderr safeBuffer
@@ -1276,8 +1304,9 @@ func TestMenuRestartBackupScheduleAndRearmWhileParked(t *testing.T) {
 		var cadence, reads atomic.Int64
 		cadence.Store(int64(24 * time.Hour))
 		interval := func() time.Duration {
+			d := time.Duration(cadence.Load())
 			reads.Add(1)
-			return time.Duration(cadence.Load())
+			return d
 		}
 		rearm := make(chan struct{}, 1)
 		var stdout, stderr safeBuffer

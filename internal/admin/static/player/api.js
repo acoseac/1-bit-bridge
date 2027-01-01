@@ -148,6 +148,14 @@ export const api = {
   // and tracks as a queue.
   favorites: () => getJSON("/api/player/favorites", { key: "favorites" }),
 
+  // What the songs' menu reads and saves (B2040, songmenu.js). The names have
+  // no request key: the menu stands over a redraw of its page, whose route
+  // ends every read that has one.
+  playlistNames: () => getJSON("/api/player/playlist-names"),
+  createPlaylist: (name, tracks) => save("/api/player/playlists", { name, tracks }),
+  addToPlaylist: (id, tracks) => save(`/api/player/playlists/${encodeURIComponent(id)}/tracks`, { tracks }),
+  setFavorite: (what, favorite) => save("/api/player/favorites", { ...what, favorite }),
+
   // Delete reuses the operator trash endpoints unchanged. The settings read
   // is what tells the toolbar whether to offer the control at all.
   settings: () => getJSON("/api/settings", { key: "settings" }),
@@ -232,6 +240,24 @@ async function postJSON(url, body) {
     throw new Error(detail || `Request failed (${res.status})`);
   }
   return res.status === 204 ? null : res.json();
+}
+
+/**
+ * A save whose outcome the page puts in words (B2040): what the bridge
+ * answered, or an error. One the bridge refused carries its word for it
+ * (`code`) and all it said (`said`). One without a code is a save nobody can
+ * vouch for, since no answer came, or none that is the bridge's: it can have
+ * been made.
+ */
+async function save(url, body) {
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const said = await res.json();
+  if (res.ok) return said;
+  throw Object.assign(new Error(said?.message || ""), { code: said?.error, said });
 }
 
 /** DELETE with no body, same error shape as postJSON. */

@@ -21,10 +21,12 @@
 //     there — it is the WRONG helper for this mirror, which is why it is
 //     not reused. Pinned by TestTrackNumberFallbackUsesTheSwiftRule.
 //   - strings.ToLower applies Unicode SIMPLE case mappings where Swift's
-//     lowercased() applies full ones. The known deltas (Turkish İ, Greek
-//     final sigma) either keep the partition identical or make the bridge
-//     group two spellings of the same word that the client separates —
-//     accepted, and vanishingly rare in real tags.
+//     lowercased() applies full ones. The one known delta, the Turkish İ,
+//     either keeps the partition identical or makes the bridge group two
+//     spellings of the same word that the client separates — accepted, and
+//     vanishingly rare in real tags. A Greek capital sigma is no delta:
+//     both write σ for it, at a word's end too, never the final form ς
+//     (measured).
 package dupes
 
 import (

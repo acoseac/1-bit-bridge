@@ -930,16 +930,18 @@ class El {
   addEventListener(t, fn) { (this.listeners[t] ||= []).push(fn); }
   removeEventListener(t, fn) { this.listeners[t] = (this.listeners[t] || []).filter((x) => x !== fn); }
   // fire runs the element's listeners, and a click, a keydown and a focusin
-  // bubble to the document's, as a browser's do; a pointerdown, a keydown and
-  // a focusout bubble through the element's ancestors first (CON025: the queue
-  // panel hears the Escape of the entry that holds the focus). The document's
-  // capture listeners hear those four first, before the element's own.
+  // bubble to the document's, as a browser's do; a click, a pointerdown, a
+  // keydown and a focusout bubble through the element's ancestors first
+  // (CON025: the queue panel hears the Escape of the entry that holds the
+  // focus; B2040: a track list hears its rows' clicks). The document's
+  // capture listeners hear a click, a keydown, a pointerdown and a focusin
+  // first, before the element's own.
   fire(t, e = {}) {
     const ev = { type: t, target: this, ...e };
     const toDocument = t === "click" || t === "keydown" || t === "pointerdown" || t === "focusin";
     if (toDocument) for (const fn of [...(globalThis.document?.capturing?.[t] || [])]) fn(ev);
     for (const fn of [...(this.listeners[t] || [])]) fn(ev);
-    if (t === "pointerdown" || t === "keydown" || t === "focusout") for (let n = this.parentNode; n; n = n.parentNode) for (const fn of [...(n.listeners?.[t] || [])]) fn(ev);
+    if (t === "click" || t === "pointerdown" || t === "keydown" || t === "focusout") for (let n = this.parentNode; n; n = n.parentNode) for (const fn of [...(n.listeners?.[t] || [])]) fn(ev);
     if (toDocument) for (const fn of [...(globalThis.document?.listeners?.[t] || [])]) fn(ev);
   }
   click() { if (!this.disabled) this.fire("click"); }
@@ -953,7 +955,8 @@ class El {
     const takes = ["BUTTON", "INPUT", "SELECT", "TEXTAREA"].includes(this.tagName) ? !this.disabled
       : this.tagName === "A" ? this.hasAttribute("href") : this.hasAttribute("tabindex");
     const d = globalThis.document;
-    if (!d || !takes || this.getClientRects().length === 0 || d.activeElement === this) return;
+    // Under an open <dialog> the rest of the page is inert (B2040).
+    if (!d || !takes || (d.modal && !d.modal.contains(this)) || this.getClientRects().length === 0 || d.activeElement === this) return;
     d.activeElement = this;
     this.fire("focusin");
   }
@@ -988,7 +991,44 @@ class El {
     walk(this);
     return out;
   }
-  closest() { return null; }
+  // A class alone (".track-more") is answered; anything else finds nothing here.
+  closest(sel) {
+    if (!/^\.[\w-]+$/.test(sel)) return null;
+    for (let x = this; x; x = x.parentNode) if (x.classList.contains(sel.slice(1))) return x;
+    return null;
+  }
+}
+// A <dialog> as far as the songs' menu asks one (B2040): no box until
+// showModal opens it; the focus of the element that had it kept, and given
+// back as it closes where that still takes it; `close` told a task later; and
+// Escape a `cancel`, which closes it unless that is prevented.
+class DialogEl extends El {
+  constructor() { super("dialog"); this.before = null; }
+  get open() { return this.hasAttribute("open"); }
+  get folded() { return !this.open; }
+  showModal() {
+    if (this.open) return;
+    if (!this.isConnected) throw domError("InvalidStateError");
+    this.before = document.activeElement;
+    this.setAttribute("open", "");
+    document.modal = this;
+    document.activeElement = this;
+    this.fire("focusin");
+  }
+  close() {
+    if (!this.open) return;
+    this.removeAttribute("open");
+    document.modal = null;
+    if (this.contains(document.activeElement)) document.activeElement = document.body;
+    this.before?.focus();
+    this.before = null;
+    realTimeout(() => this.fire("close"), 0);
+  }
+  escape() {
+    let prevented = false;
+    this.fire("cancel", { preventDefault() { prevented = true; } });
+    if (!prevented) this.close();
+  }
 }
 function textNode(s) { const t = new El("#text"); t.own = String(s); return t; }
 
@@ -1115,7 +1155,7 @@ function page() {
     visibilityState: "visible",
     activeElement: body,
     listeners: {},
-    createElement: (tag) => { if (tag === "audio") { const a = new AudioEl(); audios.push(a); return a; } return new El(tag); },
+    createElement: (tag) => { if (tag === "audio") { const a = new AudioEl(); audios.push(a); return a; } return tag === "dialog" ? new DialogEl() : new El(tag); },
     createElementNS: (ns, tag) => new El(tag),
     createTextNode: textNode,
     // The first element under the body with that id, as a browser's.
@@ -5258,7 +5298,7 @@ S.TestADSDRowSaysWhereItPlays = async () => {
 
 S.TestTheAlbumsCountLineSaysHowManyPlayWhere = async () => {
   const mixed = [flac(1, { bridge: { way: "pcm" } }), viaBridge(2, "native"), viaBridge(3, "dop", { rateHz: 5644800 }), viaBridge(4, "none", { rateHz: 22579200 })];
-  const words = "3 of 4 can't play in a browser. The bridge's player plays 2 of them: choose it under Output, which says whether it can be chosen now. Download those instead.";
+  const words = "3 of 4 can't play in a browser. The bridge's player plays 2 of them: choose it under Output, which says whether it can be chosen now. Download them from their menus instead.";
   const r = await barPage({ latest: pub() });
   r.find("Output: this browser")?.click();
   await settle();
@@ -5271,8 +5311,10 @@ S.TestTheAlbumsCountLineSaysHowManyPlayWhere = async () => {
     const rows = await libraryRows(mixed, { id: st ? "n-held" : "n-free" });
     const { line } = albumParts(rows.view);
     check(`${name}: how many, and where they play`, line?.textContent === words, line?.textContent);
-    const dl = line ? findAll(line, (n) => n.classList.contains("track-dl-note"))[0] : null;
-    check(`${name}: Download offered in the words the page shows only where it shows the link`, dl?.textContent === " Download those instead.", dl?.textContent);
+    // The line's own words, in no box of their own a phone could hide: the menu
+    // that holds a row's Download is there at every width (B2040).
+    check(`${name}: Download offered in the line's own words, a menu on every row`,
+      !!line && line.children.every((n) => n.tagName === "#TEXT") && mores(rows.view).length === mixed.length, [line?.children.map((n) => n.className), mores(rows.view).length]);
     const p = pick();
     check(`${name}: Output says whether it can be chosen now`,
       st ? p?.disabled === true && p.textContent.includes("The DSD check is playing on the DAC") : p?.disabled === false, [p?.disabled, p?.textContent]);
@@ -5280,8 +5322,8 @@ S.TestTheAlbumsCountLineSaysHowManyPlayWhere = async () => {
   {
     const rows = await libraryRows([flac(1), dsd(2), dsd(3)], { id: "n-bare" });
     const { line } = albumParts(rows.view);
-    check("rows the bridge's player has not described: no word of it, Download where its link shows",
-      line?.textContent === "2 of 3 can't play in a browser. Download those instead.", line?.textContent);
+    check("rows the bridge's player has not described: no word of it, Download from their menus",
+      line?.textContent === "2 of 3 can't play in a browser. Download them from their menus instead.", line?.textContent);
   }
   store.set(OUTPUT_KEY, "bridge");
   await pageRig();
@@ -7329,6 +7371,23 @@ const statOf = (view) => {
   return { line: p?.own || "", chip: (p && findAll(p, (n) => n.classList.contains("chip-quality"))[0]?.textContent) || "" };
 };
 
+// mores is the "⋯" of each row a page lists, and addFrom opens row i's menu
+// (B2040) and presses its Add to the bridge's queue, answering how that item
+// stood: disabled or not, and the words beside it that say why.
+const mores = (view) => findAll(view, (n) => n.classList.contains("track-more"));
+async function addFrom(view, i) {
+  mores(view)[i]?.click();
+  const menu = findAll(document.body, (n) => n.tagName === "DIALOG" && n.open)[0] || null;
+  const add = menu && findAll(menu, (n) => n.tagName === "BUTTON" && n.textContent === "Add to the bridge's queue")[0];
+  const stood = { disabled: add?.disabled, why: document.getElementById(add?.getAttribute("aria-describedby"))?.textContent || "" };
+  add?.click();
+  await settle();
+  menu?.close();
+  await settle();
+  return stood;
+}
+const PATH_TOO_LONG = "Its path is longer than the 4,096 bytes the bridge's player takes";
+
 // deletes is every Delete button an album page holds, and deleteOf its first.
 const deletes = (view) => findAll(view, (n) => n.tagName === "BUTTON" && n.classList.contains("danger"));
 const deleteOf = (view) => deletes(view)[0] || null;
@@ -7363,7 +7422,7 @@ S.TestAnAlbumOfOneEditionDrawsAsItDid = async () => {
     ["one folder tagged disc 1", solo, { trackCount: 3, discCount: 1, duration: 600, sizeBytes: 30000000, rateHz: 44100, bits: 16, quality: "cdQuality" },
       ["Disc 1", "T1", "T2", "T3"], "", "2004 · 3 tracks · 10 min · 29 MB", "CD · 44.1/16"],
     ["a FLAC row beside two DSD rows", [flac(1), dsd(2), dsd(3)], { trackCount: 3, duration: 600 },
-      ["T1", "D2", "D3"], "2 of 3 can't play in a browser. Download those instead.", "2004 · 3 tracks · 10 min", ""],
+      ["T1", "D2", "D3"], "2 of 3 can't play in a browser. Download them from their menus instead.", "2004 · 3 tracks · 10 min", ""],
     ["sibling folders tagged discs 1 and 2, the same titles in each", sets, { trackCount: 6, discCount: 2, duration: 1200 },
       ["Disc 1", "S1", "S2", "S3", "Disc 2", "S1", "S2", "S3"], "", "2004 · 2 discs · 6 tracks · 20 min", ""],
     ["untagged folders, no song of which repeats", pair, { trackCount: 4, duration: 800 },
@@ -7646,7 +7705,7 @@ S.TestAnEditionThatPlaysNothingHereSaysWhy = async () => {
     editions(view).pressed?.textContent === "DSD64 · 13" && p.play?.disabled && p.shuffle?.disabled && p.add?.disabled,
     [editions(view).pressed?.textContent, p.play?.disabled, p.shuffle?.disabled, p.add?.disabled]);
   check("each named by the count line, which says 13 of 13 and offers the bridge's player",
-    p.line?.textContent === "13 of 13 can't play in a browser. The bridge's player plays them: choose it under Output, which says whether it can be chosen now. Download those instead." &&
+    p.line?.textContent === "13 of 13 can't play in a browser. The bridge's player plays them: choose it under Output, which says whether it can be chosen now. Download them from their menus instead." &&
     [p.play, p.shuffle, p.add].every((x) => x?.getAttribute("aria-describedby") === p.line.getAttribute("id")), [p.line?.textContent, p.play?.getAttribute("aria-describedby")]);
   p.play?.click();
   p.shuffle?.click();
@@ -7692,7 +7751,7 @@ S.TestAnEditionKeepsThePagesFailedSources = async () => {
   const p = albumParts(view);
   check("its decode confirmed failed: one redraw, the same edition, its row unplayable, the count line saying so, its controls disabled",
     redraws === 1 && pressed() === "FLAC 44.1/16 · 1" && rowChips(view)[0] === "Not playable in a browser" &&
-    p.line?.textContent === "1 of 1 can't play in a browser. Download it instead." && p.play?.disabled && p.shuffle?.disabled && p.add?.disabled,
+    p.line?.textContent === "1 of 1 can't play in a browser. Download it from its menu instead." && p.play?.disabled && p.shuffle?.disabled && p.add?.disabled,
     [redraws, pressed(), rowChips(view), p.line?.textContent, p.play?.disabled]);
   const failures = F.failures();
   editions(view).options[0]?.click();
@@ -7745,7 +7804,7 @@ S.TestAPickRepaintsThePageInPlace = async () => {
     statOf(view).chip === "FLAC 44.1/16" && !p.play?.disabled && !p.line, [listing(view), statOf(view), p.play?.disabled]);
   e.options[0]?.click();
   p = albumParts(view);
-  check("and so does the count line, for an edition this browser plays none of", p.line?.textContent === "13 of 13 can't play in a browser. Download those instead." && p.play?.disabled === true,
+  check("and so does the count line, for an edition this browser plays none of", p.line?.textContent === "13 of 13 can't play in a browser. Download them from their menus instead." && p.play?.disabled === true,
     [p.line?.textContent, p.play?.disabled]);
   // The route has moved on: a pick on the page it left paints nothing.
   g = 2;
@@ -7790,15 +7849,16 @@ S.TestTheAlbumsHeadIsItsOwnAndAPickMovesItsDeleteIntoItsRow = async () => {
   const labels = (n) => (n ? n.children.map((b) => b.textContent) : []);
   const first = row();
   const del = deleteOf(view);
-  check("Play first, the primary, then Shuffle, Add to queue and the album's Delete, in one row",
-    JSON.stringify(labels(first)) === JSON.stringify(["Play", "Shuffle", "Add to queue", "Delete…"]) && first?.children[0].classList.contains("btn-primary") && !!del && first.contains(del),
+  const mine = first?.children.slice(3) || [];
+  check("Play first, the primary, then Shuffle, Add to queue, the album's heart, its Add to playlist… and its Delete, in one row",
+    JSON.stringify(labels(first)) === JSON.stringify(["Play", "Shuffle", "Add to queue", "♡", "Add to playlist…", "Delete…"]) && first?.children[0].classList.contains("btn-primary") && !!del && first.contains(del),
     labels(first));
   e.options[0]?.click();
   const next = row();
   const p = albumParts(view);
-  check("a pick builds the edition's row anew and moves the album's one Delete into it",
-    !!next && next !== first && JSON.stringify(labels(next)) === JSON.stringify(["Play", "Shuffle", "Add to queue", "Delete…"]) && deletes(view).length === 1 &&
-    deleteOf(view) === del && next.contains(del), [labels(next), deletes(view).length]);
+  check("a pick builds the edition's row anew and moves the album's one heart, Add to playlist… and Delete into it",
+    !!next && next !== first && JSON.stringify(labels(next)) === JSON.stringify(["Play", "Shuffle", "Add to queue", "♡", "Add to playlist…", "Delete…"]) && deletes(view).length === 1 &&
+    deleteOf(view) === del && mine.length === 3 && next.children.slice(3).every((b, i) => b === mine[i]), [labels(next), deletes(view).length]);
   check("the edition's Play, Shuffle and Add to queue and their reason change together, each naming the count line, the line and the row in their box",
     [p.play, p.shuffle, p.add].every((b) => b?.disabled === true && b.getAttribute("aria-describedby") === "album-why") && p.line?.getAttribute("id") === "album-why" &&
     box("album-parts")[0]?.children[0] === p.line && box("album-parts")[0]?.children[1] === next, [p.play?.disabled, p.line?.textContent, box("album-parts")[0]?.children.length]);
@@ -7943,7 +8003,6 @@ S.TestAnEditionsRowsAreHeldToTheBridgesBounds = async () => {
   b.s.on("POST", ROUTES.append, async (e) => answer(recOf(e, { kind: "append", sent: 1, of: 1 }), playing({ revision: 5 })));
   const pcm = (path, title, o = {}) => flac(1, { path, title, bridge: { way: "pcm" }, ...o });
   const titles = (view) => findAll(view, (n) => n.classList.contains("track-title"));
-  const adds = (view) => findAll(view, (n) => n.classList.contains("track-add"));
   const replaced = () => b.s.posts(ROUTES.replace);
   const appended = () => b.s.posts(ROUTES.append);
   // An edition of 20,001 rows, its first three on an upstream, beside an
@@ -7957,9 +8016,8 @@ S.TestAnEditionsRowsAreHeldToTheBridgesBounds = async () => {
     editions(view).pressed?.textContent === "FLAC 44.1/16 · 20001" && replaced().length === 0 &&
     titles(view)[5]?.getAttribute("aria-disabled") === "true" && titles(view)[5]?.getAttribute("aria-describedby") === "album-scope",
     [editions(view).pressed?.textContent, replaced().length, titles(view)[5]?.getAttribute("aria-describedby")]);
-  adds(view)[5]?.click();
-  await settle();
-  check("a row's Add sends that row's path alone", JSON.stringify(appended().at(-1)?.body?.tracks) === JSON.stringify([long[5].path]), appended().at(-1)?.body);
+  await addFrom(view, 5);
+  check("a row's menu adds that row's path alone", JSON.stringify(appended().at(-1)?.body?.tracks) === JSON.stringify([long[5].path]), appended().at(-1)?.body);
   // Narrowed by its source filter to the three on the upstream, the list fits.
   findAll(view, (n) => n.classList.contains("source-filter-btn"))[1]?.click();
   titles(view)[1]?.click();
@@ -7972,14 +8030,11 @@ S.TestAnEditionsRowsAreHeldToTheBridgesBounds = async () => {
   const wide = `Wide/Long/${"é".repeat(Math.floor(fill / 2))}${fill % 2 ? "x" : ""}.flac`;
   ({ view } = await editionPage([pcm("Wide/Short/01.flac", "Wide"), pcm(wide, "Wide"), pcm("Wide/Long/02.flac", "Two")], { id: "rows-wide" }));
   editions(view).options.find((o) => o.textContent.endsWith(" · 2"))?.click();
-  const [wideAdd, twoAdd] = adds(view);
   const sent = appended().length;
-  wideAdd?.click();
-  twoAdd?.click();
-  await settle();
-  check("a path of 4,097 bytes: its row's Add disabled and named by the words, the other row's Add sending its path",
-    wideAdd?.disabled === true && wideAdd.getAttribute("aria-describedby") === "album-scope" && twoAdd?.disabled === false &&
-    appended().length === sent + 1 && JSON.stringify(appended().at(-1)?.body?.tracks) === JSON.stringify(["Wide/Long/02.flac"]), [wideAdd?.disabled, appended().length - sent]);
+  const [wideAdd, twoAdd] = [await addFrom(view, 0), await addFrom(view, 1)];
+  check("a path of 4,097 bytes: its row's menu can't add it and says why in words, the other row's adding its path",
+    wideAdd.disabled === true && wideAdd.why === PATH_TOO_LONG && twoAdd.disabled === false && twoAdd.why === "" &&
+    appended().length === sent + 1 && JSON.stringify(appended().at(-1)?.body?.tracks) === JSON.stringify(["Wide/Long/02.flac"]), [wideAdd, twoAdd, appended().length - sent]);
   // Past the bounds, and played by the bridge's player not at all.
   const none = { bridge: { way: "none", reason: "dsd_rate_not_played" } };
   ({ view } = await editionPage([pcm("Both/Short/1.flac", "B1"), ...Array.from({ length: 20001 }, (_, i) => flac(1, { path: `Both/Long/${i + 1}.flac`, title: `B${i + 1}`, ...none }))],
@@ -8434,7 +8489,6 @@ S.TestAnAlbumSentByItsIdHoldsItsRowsToTheBridgesBounds = async () => {
   b.s.on("POST", ROUTES.append, async (e) => answer(recOf(e, { kind: "append", sent: 1, of: 1 }), playing({ revision: 5 })));
   const pcm = (path, title, o = {}) => flac(1, { path, title, bridge: { way: "pcm" }, ...o });
   const titles = (view) => findAll(view, (n) => n.classList.contains("track-title"));
-  const adds = (view) => findAll(view, (n) => n.classList.contains("track-add"));
   const scope = (view) => findAll(view, (x) => x.getAttribute?.("id") === "album-scope")[0]?.textContent || "";
   const words = "A row's title here sends more than the bridge's player takes in one request (20,000 tracks of 4,096 bytes a path, " +
     "8 MiB in all): play the album with Play, or add the tracks you want from their rows.";
@@ -8453,22 +8507,18 @@ S.TestAnAlbumSentByItsIdHoldsItsRowsToTheBridgesBounds = async () => {
     titles(view)[7]?.getAttribute("aria-describedby") === "album-scope", [b.s.posts(ROUTES.replace).length - asked, titles(view)[7]?.getAttribute("aria-describedby")]);
   check("the words say what a row cannot send and that Play takes the album, Play and Add to queue live",
     scope(view) === words && albumParts(view).play?.disabled === false && albumParts(view).add?.disabled === false, [scope(view), albumParts(view).play?.disabled]);
-  adds(view)[7]?.click();
-  await settle();
-  check("a row's Add sends its own path", JSON.stringify(b.s.posts(ROUTES.append).at(-1)?.body?.tracks) === JSON.stringify([many[7].path]), b.s.posts(ROUTES.append).at(-1)?.body);
+  await addFrom(view, 7);
+  check("a row's menu adds its own path", JSON.stringify(b.s.posts(ROUTES.append).at(-1)?.body?.tracks) === JSON.stringify([many[7].path]), b.s.posts(ROUTES.append).at(-1)?.body);
   // One edition holding a path of 4,097 bytes, two a letter past its folder's.
   const fill = 4097 - "One/Wide/".length - ".flac".length;
   const wide = `One/Wide/${"é".repeat(Math.floor(fill / 2))}${fill % 2 ? "x" : ""}.flac`;
   ({ view } = await editionPage([pcm(wide, "W1"), pcm("One/Wide/02.flac", "W2")], { id: "id-wide", album: { year: 2004, trackCount: 2 } }));
-  const [wa, wb] = adds(view);
   const before = b.s.posts(ROUTES.append).length;
-  wa?.click();
-  wb?.click();
-  await settle();
-  check("one holding a path of 4,097 bytes: that row's Add disabled and named by the words, the other row's Add sending its path",
-    wa?.disabled === true && wa.getAttribute("aria-describedby") === "album-scope" && wb?.disabled === false &&
+  const [wa, wb] = [await addFrom(view, 0), await addFrom(view, 1)];
+  check("one holding a path of 4,097 bytes: that row's menu can't add it and says why in words, the other row's adding its path",
+    wa.disabled === true && wa.why === PATH_TOO_LONG && wb.disabled === false && wb.why === "" &&
     b.s.posts(ROUTES.append).length === before + 1 && JSON.stringify(b.s.posts(ROUTES.append).at(-1)?.body?.tracks) === JSON.stringify(["One/Wide/02.flac"]),
-    [wa?.disabled, b.s.posts(ROUTES.append).length - before]);
+    [wa, wb, b.s.posts(ROUTES.append).length - before]);
   albumParts(view).play?.click();
   await settle();
   rep = b.s.posts(ROUTES.replace).at(-1)?.body;

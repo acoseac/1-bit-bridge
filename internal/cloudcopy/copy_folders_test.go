@@ -275,7 +275,7 @@ func TestADiskThatHangsInTheLastLook(t *testing.T) {
 	for _, ended := range []bool{true, false} {
 		t.Run(fmt.Sprintf("its session has ended: %v", ended), func(t *testing.T) {
 			s := pair2(t)
-			h, last := s.home, 1
+			h, last := s.home, int64(1)
 			if !ended { // the first commit brings in one file, and two more bring in nothing
 				last = 3
 				looks := func(paths []string) error {
@@ -296,23 +296,24 @@ func TestADiskThatHangsInTheLastLook(t *testing.T) {
 					<-out
 				}
 			})
-			commits := 0
+			var commits atomic.Int64 // of this run: a copy that is resumed counts from the start
 			h.On(func(step string) {
 				switch {
 				case step == cloudcopy.StepAsked && s.last() == "commit":
-					commits++
-					armed.Store(commits == last)
+					armed.Store(commits.Add(1) == last)
 				case step == cloudcopy.StepWrite && hangs.Load():
 					release()
 				}
 			})
 			h.Look(20 * time.Millisecond)
 			h.Begin()
+			gets(t, h, hangs.Load, func() { commits.Store(0) })
 			st := h.Pauses("disk-not-answering", "Music")
 			if fates, _ := h.Fates(st); len(fates) != 0 || st.Left.Count != 2 || !hangs.Load() {
 				t.Errorf("the copy came to %v, with %d files left; the disk hung: %v", fates, st.Left.Count, hangs.Load())
 			}
 			h.On(nil)
+			release() // the pause may have been written down before the call hung
 			h.Look(time.Minute)
 			s.looks.Store(nil)
 			press(t, func() error { return h.Job.ResumeCopy(t.Context(), h.Here()) })

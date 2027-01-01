@@ -24,7 +24,8 @@
  * z-index ledger, restated once so it stays one list:
  *   popovers 1–5 · the bar on /now 20, under the shell's top bar (30), so
  *   its drawer opens over the page · now-playing bar 40 · sheets 60 ·
- *   modals 100 · toast 9999
+ *   modals 100 · toast 9999, the line that says what an action did
+ * The songs' menu has no place in it: a <dialog> the browser draws over all.
  */
 
 :root {
@@ -550,6 +551,15 @@ body.has-player-bar { --az-foot: var(--player-bottom-inset); }
  * slack puts the meta exactly where space-between already had it. */
 .row-title { font-size: 0.92rem; flex: 1 1 auto; min-width: 0; }
 .row-meta { font-size: 0.8rem; color: var(--fg-muted); white-space: nowrap; }
+/* A song the search found (B2040): the link to its album, and its menu's button
+ * beside it, whose margins take the 10px at the row's end. The link gives way
+ * and wraps, so that the button is always there and no row runs the page
+ * sideways. */
+.row-song { display: flex; padding-right: 10px; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.rows:not(table) > .row-song:last-child { border-bottom: 0; }
+.row-song > .row { flex: 1 1 auto; min-width: 0; flex-wrap: wrap; align-content: center; row-gap: 2px; border-bottom: 0; }
+.row-song .row-meta { white-space: normal; }
+@media (max-width: 640px), (any-pointer: coarse) { .row-song { min-height: 52px; } }
 
 /* ---- Detail ---- */
 
@@ -582,7 +592,7 @@ body.has-player-bar { --az-foot: var(--player-bottom-inset); }
 .tabpanels { padding-top: var(--space-2); }
 .tracks > .track:last-child { border-bottom: 0; }
 /* num · title · [unplayable reason] · format · variants · size · duration
- * · download. Every column past the title is auto-width and right-packed,
+ * · menu. Every column past the title is auto-width and right-packed,
  * so a track with no variants leaves no gap — the marks are absent, not
  * blank.
  *
@@ -591,7 +601,7 @@ body.has-player-bar { --az-foot: var(--player-bottom-inset); }
  * unplayable-reason chip only when the track cannot play in a browser.
  * With a hardcoded seven-column template that eighth child overflowed
  * into an implicit second ROW at column 1 — every DSD track rendered its
- * Download link on a line of its own, doubling the row to 72px and
+ * last cell on a line of its own, doubling the row to 72px and
  * left-aligning it under the track number. A whole DSD album was twice
  * the height it should be (field-reported on bridge.ars.md, "Bitches
  * Brew", 6/6 rows). Letting the columns be implicit means the row stops
@@ -642,7 +652,7 @@ body.has-player-bar { --az-foot: var(--player-bottom-inset); }
   .tracks {
     display: grid;
     /* num · title · reason · source · format · variants · size · duration
-     * · download. The count must equal trackRow's cell count — that is the
+     * · menu. The count must equal trackRow's cell count — that is the
      * whole mechanism, and TestTrackSubgridColumnsMatchTheRow holds it. */
     grid-template-columns: 2.2rem 1fr repeat(7, auto);
   }
@@ -669,11 +679,15 @@ body.has-player-bar { --az-foot: var(--player-bottom-inset); }
   text-transform: uppercase; letter-spacing: .06em; color: var(--fg-muted);
 }
 .track-num { color: var(--fg-muted); font-variant-numeric: tabular-nums; position: relative; }
+/* The title's cell: the button that plays the song, the cell's width still a
+ * press of it, and a favorite's heart at its end (B2040). */
+.track-name { display: flex; align-items: baseline; }
 .track-title {
-  background: none; border: 0; padding: 0; font: inherit; color: inherit;
+  flex: 1 1 auto; background: none; border: 0; padding: 0; font: inherit; color: inherit;
   text-align: left; cursor: pointer;
 }
 .track-title:hover { color: var(--accent); }
+.track-heart { flex: none; margin-left: var(--space-2); color: var(--accent); font-size: 0.8rem; }
 
 /* ---- The row that is playing -------------------------------------------
  *
@@ -734,8 +748,19 @@ body.has-player-bar { --az-foot: var(--player-bottom-inset); }
   text-decoration: line-through;
 }
 .track-variant-skip { color: var(--fg-muted); font-size: 0.8rem; cursor: help; }
-.track-dl { font-size: 0.78rem; color: var(--fg-muted); text-decoration: none; }
-.track-dl:hover { color: var(--accent); text-decoration: underline; }
+/* The button of a song's menu (B2040). On a phone, and wherever a finger can
+ * be, it is a finger's 44px and 8px from the next row's, taking 4px of the
+ * row's padding above and below it and the 10px at the row's end, its row's
+ * cells at the middle of its height. */
+.track-more {
+  align-self: center; padding: 0 var(--space-2); border: 0; border-radius: 8px; background: none;
+  color: var(--fg-muted); font: inherit; font-size: 1.1rem; line-height: 1.2; cursor: pointer;
+}
+@media (hover: hover) { .track-more:hover { color: var(--accent); } }
+@media (max-width: 640px), (any-pointer: coarse) {
+  .track { align-items: center; }
+  .track-more { min-width: 44px; min-height: 44px; margin: -4px -10px -4px 0; }
+}
 
 /* The About card sits in the detail head, under the action row. It is a
  * real surface rather than loose text so a long bio reads as a bounded
@@ -1384,9 +1409,6 @@ body.has-player-bar { --az-foot: var(--player-bottom-inset); }
    * growing the dock: the artist is static and one tap away on the album
    * page, and the notice is neither. */
   .np-meta:has(.np-notice:not(:empty)) .np-sub { display: none; }
-  .track { grid-template-columns: 2rem 1fr auto; }
-  /* The count line's Download words go where the link does (B1021). */
-  .track-meta, .track-dl, .track-dl-cell, .track-dl-note { display: none; }
   /* The bridge's mode (B634): at 375px its transport (Previous, Play, Next,
    * Stop: 182px) and its Queue, Output and Mute (112px) left the words'
    * track 23px, so the title, the sub-line and every line the bridge says
@@ -1494,31 +1516,81 @@ body.has-player-bar { --az-foot: var(--player-bottom-inset); }
 /* Why the entries wait while the queue is read again, above them (B1021). */
 .np-queue-behind { margin-bottom: var(--space-2); }
 
-/* A row's own Add, with the bridge's player chosen, beside its Download in
- * that one cell, so the row keeps the columns TestTrackSubgridColumnsMatchTheRow
- * counts. */
-.track-dl-cell { display: inline-flex; gap: var(--space-2); align-items: baseline; }
-.track-add {
-  padding: 0; border: 0; background: transparent; font: inherit; font-size: 0.78rem;
-  color: var(--fg-muted); cursor: pointer;
-}
-.track-add:hover { color: var(--accent); text-decoration: underline; }
-.track-add:disabled { opacity: .4; cursor: default; text-decoration: none; }
-
 /* Search field. Sits above the toolbar so it is present in every
  * section, not only on the search view — the whole point of a library
  * search is that you reach for it from wherever you are. */
 .player-search { margin-bottom: var(--space-4); }
-.player-search input, .list-filter {
+.player-search input, .list-filter, .song-menu-field {
   width: 100%; max-width: 460px; padding: 10px 16px;
   border: 1px solid var(--border); border-radius: var(--radius-pill);
   background: var(--bg-panel); color: var(--fg); font: inherit; font-size: 0.9rem;
 }
-.player-search input:focus-visible, .list-filter:focus-visible { outline: none; box-shadow: var(--glow); border-color: var(--accent); }
-/* A list's filter takes a finger's field, and text iOS does not zoom into as
- * it focuses (B1021): after the rule above, whose 0.9rem (14.4px) won when
- * this came first at the same specificity. */
-@media (any-pointer: coarse) { .list-filter { min-height: 44px; font-size: 16px; } }
+.player-search input:focus-visible, .list-filter:focus-visible, .song-menu-field:focus-visible { outline: none; box-shadow: var(--glow); border-color: var(--accent); }
+/* A list's filter, and the songs' menu's fields, take a finger's field, and
+ * text iOS does not zoom into as it focuses (B1021): after the rule above,
+ * whose 0.9rem (14.4px) won when this came first at the same specificity. */
+@media (any-pointer: coarse) { .list-filter, .song-menu-field { min-height: 44px; font-size: 16px; } }
+
+/* ---- The songs' menu, and the line that says what it did (B2040) --------
+ *
+ * One <dialog> for the page (songmenu.js), which the browser draws over all:
+ * at its button on a wide screen, where and as high as songmenu.js says, inside
+ * the window, and along the bottom edge on a phone. The dialog is a place alone
+ * and the box in it all that is drawn, so a press on the dialog itself is one
+ * beside the menu. */
+.song-menu {
+  inset: var(--menu-y, 0) auto auto var(--menu-x, 0); margin: 0; overflow: visible;
+  width: min(320px, calc(100vw - 16px)); max-height: none; border: 0; background: none; box-shadow: none;
+}
+.song-menu::backdrop { background: none; backdrop-filter: none; }
+.song-menu-box {
+  max-height: var(--menu-h, 100vh); overflow-y: auto; overscroll-behavior: contain;
+  padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--bg-panel); box-shadow: var(--elev-2), var(--elev-3); overflow-wrap: anywhere;
+}
+.song-menu-title { margin: 0 10px; font-size: var(--text-md); }
+.song-menu-by, .song-menu-note { margin: 2px 10px; color: var(--fg-muted); font-size: var(--text-sm); }
+.song-menu-item {
+  display: block; width: 100%; margin-top: 4px; padding: 8px 10px; border: 0; border-radius: 10px; background: none;
+  color: inherit; font: inherit; text-align: left; text-decoration: none; cursor: pointer;
+}
+@media (hover: hover) { .song-menu-item:not(:disabled):hover { background: color-mix(in srgb, var(--fg) 6%, transparent); } }
+.song-menu-item:disabled { opacity: .5; cursor: default; }
+.song-menu-names { margin-top: var(--space-2); padding-top: var(--space-2); border-top: 1px solid var(--border); }
+.song-menu-count { color: var(--fg-muted); font-size: var(--text-sm); }
+/* The name's field gives way, never the word beside it. */
+.song-menu-form { display: flex; gap: var(--space-2); margin: var(--space-2) 0; }
+.song-menu-form .song-menu-field { min-width: 0; }
+.song-menu-form .btn { flex: none; white-space: nowrap; }
+/* An album's heart, inked once the album is a favorite. */
+.btn-heart[aria-pressed="true"] { color: var(--accent); }
+
+/* Above the bar as it renders, or, on Now Playing, which is the bar, under the
+ * page's head; six seconds, or an error until it is dismissed. The words are a
+ * live region, so their box is only made invisible while it is empty, never
+ * taken out; and nothing slides. */
+.player-say {
+  position: fixed; bottom: calc(var(--np-bar-h, var(--bar-h)) + 12px); left: var(--npbar-left, 0px); right: 0; z-index: 9999;
+  display: flex; align-items: center; gap: var(--space-3); width: fit-content; max-width: min(560px, calc(100vw - 24px));
+  margin-inline: auto; padding: 10px 16px; border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--bg-panel); box-shadow: var(--elev-2), var(--elev-3);
+}
+.player-say:has(.player-say-words:empty) { opacity: 0; pointer-events: none; }
+.player-say-words { min-width: 0; overflow-wrap: anywhere; }
+body:has(#player-view[data-view="now"]) .player-say { top: calc(var(--now-top) + var(--space-2)); bottom: auto; }
+
+@media (any-pointer: coarse) {
+  .song-menu-item { min-height: 44px; margin-top: var(--space-2); }
+  .song-menu .btn, .player-say .btn { min-width: 44px; min-height: 44px; }
+}
+@media (max-width: 640px) {
+  .song-menu { inset: auto 0 0; width: 100%; max-width: none; }
+  .song-menu::backdrop { background: rgb(0 0 0 / 0.4); }
+  .song-menu-box {
+    max-height: 85vh; max-height: 85dvh; border-width: 1px 0 0; border-radius: var(--radius) var(--radius) 0 0;
+    padding-bottom: calc(var(--space-3) + env(safe-area-inset-bottom, 0px));
+  }
+}
 
 
 /* ---- Shell integration ------------------------------------------------
@@ -1669,8 +1741,9 @@ body.has-player-bar { --az-foot: var(--player-bottom-inset); }
 }
 
 /* Below the phone breakpoint the track row drops to two lines: the
- * title keeps the width it needs, and everything factual wraps under
- * it. Seven auto columns at 375px crushed the title to one word. */
+ * title keeps the width it needs beside the duration and the menu's button,
+ * and everything else factual wraps under it. Seven auto columns at 375px
+ * crushed the title to one word. */
 @media (max-width: 640px) {
   /* Back to a row-per-grid below the phone breakpoint: this layout stacks
    * the factual cells under the title, so there are no columns left to
@@ -1682,17 +1755,27 @@ body.has-player-bar { --az-foot: var(--player-bottom-inset); }
   .track-src:empty { display: none; }
   .track {
     grid-column: auto;
-    grid-template-columns: 2.2rem 1fr auto;
+    /* The title gives way, so no row runs a 320px page sideways (B2040). */
+    grid-template-columns: 2.2rem minmax(0, 1fr) auto auto;
     /* Back to row flow: this layout WANTS the wrap, and drives it with
      * the `grid-column: 2 / -1` spans below. Leaving the desktop rule's
      * column flow in place would place those items along a single row
-     * instead. */
-    grid-auto-flow: row;
+     * instead. Dense, so that the file's size, which comes after the variant
+     * marks in the row, goes back up beside its format (B2040). */
+    grid-auto-flow: row dense;
     row-gap: 2px;
   }
-  .track-meta, .track-variants, .track-size {
-    grid-column: 2 / -1;
-  }
+  /* The first line, each cell named to its place (B2040): left to the flow,
+   * what stands after the facts in the row fell under them, onto a line of
+   * its own. */
+  .track-num { grid-area: 1 / 1; }
+  .track-name { grid-area: 1 / 2; }
+  .track-dur { grid-area: 1 / 3; }
+  .track-more { grid-area: 1 / 4; }
+  .track-title { overflow-wrap: anywhere; }
+  .track-variants, .track-src { grid-column: 2 / -1; }
+  .track-meta { grid-column: 2; }
+  .track-size { grid-column: 3 / -1; }
   .track-meta, .track-size { display: inline; }
   /* A row's reason takes a line of its own under the title, its chip
    * wrapping (B1021): nowrap beside the title, a DSD row's chip squeezed the

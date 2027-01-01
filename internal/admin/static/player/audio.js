@@ -743,6 +743,7 @@ function playQueueNow(tracks, start, { albumArt, shuffle, permit }) {
  * of the rows added that can play is selected, stopped, under albumArt, for
  * the bar to show and Play to play (B1853). Nothing starts, and it is no
  * action of the reader's: a switch of output outstanding goes on as it was.
+ * It answers how many went in, which its caller says (B2040).
  */
 export function enqueue(tracks, { albumArt = null } = {}) {
   init();
@@ -758,6 +759,7 @@ export function enqueue(tracks, { albumArt = null } = {}) {
   maybePrime();
   persist();
   emit();
+  return add.length;
 }
 
 export function removeAt(i) {

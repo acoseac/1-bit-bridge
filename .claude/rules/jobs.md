@@ -98,6 +98,7 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
 - **`redactSoxErr` must know EVERY absolute-path family a job can name, and the journal gets the redacted message too.** → History-rules-jobs.md
 - **Analysis commits only on a length-complete decode** → History-rules-jobs.md
 - **AAC encoder delay is an absolute allowance on that ratio, and the failure names both durations to the millisecond** (2026-10-13, backlog B192) → History-rules-jobs.md
+- **…and where sox names no length (SoX_ng names none for an `.m4a`), ffprobe's length of the audio stream is taken, for an MP4-family file alone and only where it is certainly the length of what sox decodes; everywhere else the length stays unknown and the file is accepted** (2027-01-01, backlog B1990). **Don't take the file's own length there, a length ffprobe guesses, or that of one audio track of several or of one that begins late: a length too long refuses a whole song.** → History-rules-jobs.md
 - **…and a source that will NEVER decode stops being offered, on the decoder's own verdict.** → History-rules-jobs.md
 - **The strike is stamped FROM the manifest row; the walk's LIVE stat overrules it.** → History-rules-jobs.md
 - **The WARN is kept and deduplicated to one line per (path, size, mtime)** → History-rules-jobs.md

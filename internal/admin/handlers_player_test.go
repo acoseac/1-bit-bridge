@@ -7,12 +7,14 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/config"
+	"github.com/acoseac/1-bit-bridge/internal/logging/loggingtest"
 	"github.com/acoseac/1-bit-bridge/internal/manifest"
 	"github.com/acoseac/1-bit-bridge/internal/transcode"
 )
@@ -596,6 +598,98 @@ func TestPlayerSearchTrackHitsCarryTheirAlbum(t *testing.T) {
 	first, _ := tracks[0].(map[string]any)
 	if first["albumId"] == nil || first["albumId"] == "" {
 		t.Errorf("track hit carries no albumId, so it cannot link anywhere playable: %v", first)
+	}
+}
+
+// TestASongTheSearchFoundIsARowLikeAnyOther: a song hit carries every field the
+// Favorites page's row of it does, under the same names, beside those it always
+// had, which keep their values and the search's order. A song the library serves
+// no row of, as the copy left out as a duplicate, has what it had and no more.
+func TestASongTheSearchFoundIsARowLikeAnyOther(t *testing.T) {
+	srv, _, _ := newControlTestServer(t) // the bridge's player runs, so a row says how it plays there
+	ctx, st := t.Context(), srv.deps.Manifest
+	seedCollectionLibrary(t, st)
+	seedTracks(t, st, fixtureTrack("F/Foxtrot/01.flac", "", "Foxtrot", 96000, 24))
+	const left = "C/Charlie/01.flac"
+	if _, err := libraryDB(t, srv).ExecContext(ctx, `UPDATE tracks SET dupe_suppressed = 1 WHERE path = ?`, left); err != nil {
+		t.Fatal(err)
+	}
+	hits, err := st.SearchTracks(ctx, "Artist", 12)
+	if err != nil || len(hits) != 7 {
+		t.Fatalf("premise: the search finds the library's seven songs, not %d (%v)", len(hits), err)
+	}
+	hearts := make([]manifest.FavoriteTrackRow, len(hits))
+	for i, h := range hits {
+		hearts[i] = manifest.FavoriteTrackRow{Path: h.Path, FavoritedAt: int64(i + 1)}
+	}
+	seedFavorites(t, st, hearts, nil)
+	_, favorites := playerGet(t, srv, "/api/player/favorites")
+	rows := map[string]map[string]any{}
+	for _, row := range favorites["tracks"].([]any) {
+		row := row.(map[string]any)
+		rows[row["path"].(string)] = row
+	}
+	if len(rows) != 6 || rows[left] != nil || rows["A/Alpha/01.flac"]["bridge"] == nil {
+		t.Fatalf("premise: the Favorites page lists the six songs served, each with the bridge's way: %v", rows)
+	}
+
+	w, body := playerGet(t, srv, "/api/player/search?q=Artist")
+	found, _ := body["tracks"].([]any)
+	if w.Code != http.StatusOK || body["tracksAvailable"] != true || len(found) != len(hits) {
+		t.Fatalf("= %d %s, want the %d songs", w.Code, w.Body, len(hits))
+	}
+	for i, h := range hits {
+		got := found[i].(map[string]any)
+		want := map[string]any{}
+		maps.Copy(want, rows[h.Path])
+		maps.Copy(want, map[string]any{"path": h.Path, "title": h.Title, "artist": h.Artist, "album": h.Album, "favorite": true})
+		if id, there := catalogFor(t, srv).AlbumIDForPath(h.Path); there != (h.Path != left) {
+			t.Fatalf("premise: %s stands in an album: %v", h.Path, there)
+		} else if there {
+			want["albumId"] = id
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("hit %d, %s:\n got %v\nwant %v", i, h.Path, got, want)
+		}
+	}
+}
+
+// TestASearchWhoseRowsCannotBeReadKeepsItsHits: every song the search found is
+// there, in its order, with what the index says of it, as before they were rows,
+// and the log says why there is no more.
+func TestASearchWhoseRowsCannotBeReadKeepsItsHits(t *testing.T) {
+	srv, _, _ := newTestServer(t)
+	seedCollectionLibrary(t, srv.deps.Manifest)
+	search := func() (hits []map[string]any) {
+		t.Helper()
+		w, body := playerGet(t, srv, "/api/player/search?q=Artist")
+		if w.Code != http.StatusOK || body["tracksAvailable"] != true {
+			t.Fatalf("= %d %s", w.Code, w.Body)
+		}
+		for _, hit := range body["tracks"].([]any) {
+			hits = append(hits, hit.(map[string]any))
+		}
+		return hits
+	}
+	want := search()
+	for _, hit := range want {
+		if hit["play"] == nil || hit["albumId"] == nil {
+			t.Fatalf("premise: each hit is a row, of an album: %v", hit)
+		}
+		maps.DeleteFunc(hit, func(field string, _ any) bool {
+			return !slices.Contains([]string{"path", "title", "artist", "album", "albumId"}, field)
+		})
+	}
+	// The rows join this table, and neither the index nor the catalog, made by now, reads it.
+	if _, err := libraryDB(t, srv).ExecContext(t.Context(), `ALTER TABLE upnp_track_routing RENAME TO gone`); err != nil {
+		t.Fatal(err)
+	}
+	logs := loggingtest.Record(t)
+	if got := search(); len(got) == 0 || !reflect.DeepEqual(got, want) {
+		t.Errorf("with no rows to read:\n got %v\nwant %v", got, want)
+	}
+	if len(logs.Carrying("player search: the songs' rows")) == 0 {
+		t.Error("the log doesn't say that the rows cannot be read")
 	}
 }
 

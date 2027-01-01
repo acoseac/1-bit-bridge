@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -93,7 +94,10 @@ func TestServeCallsAReceivedFileStoredOnTheProofsWordAlone(t *testing.T) {
 				listed.Format(time.RFC3339Nano), song, len(body), stored.Format(time.RFC3339Nano))
 			err := os.WriteFile(proof+".new", []byte(doc), 0o644)
 			if err == nil {
-				err = os.Rename(proof+".new", proof)
+				// Windows replaces no file that the bridge has open: the next turn does it.
+				if err = os.Rename(proof+".new", proof); runtime.GOOS == "windows" {
+					err = nil
+				}
 			}
 			if err != nil {
 				stopped <- err

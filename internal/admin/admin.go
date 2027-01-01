@@ -1963,6 +1963,9 @@ type Server struct {
 	// folders keeps the folder browser's answers; see folder_answers.go
 	folders folderAnswers
 
+	// heartsRead keeps what is a favorite; see player_hearts.go
+	heartsRead atomic.Pointer[heartMarks]
+
 	// thumbSF single-flights artwork thumbnail derivation, keyed on the
 	// destination path. A grid paint is a dozen DIFFERENT covers so
 	// these rarely coalesce; what it prevents is a reload landing
@@ -2253,6 +2256,15 @@ func (s *Server) Handler() http.Handler {
 	// tracks through the album path so they are actually playable.
 	mux.HandleFunc("GET /api/player/playlists", s.apiPlayerPlaylists)
 	mux.HandleFunc("GET /api/player/playlists/{id}", s.apiPlayerPlaylistDetail)
+	// What the player's pages save (handlers_player_songs.go): a request
+	// says what to add or to change and the store works on what it holds,
+	// so no page ever sends a list back. A demo bridge takes none of the
+	// three. The names have a route of their own, not one below playlists/,
+	// where {id} may be any word.
+	mux.HandleFunc("GET /api/player/playlist-names", s.apiPlayerPlaylistNames)
+	mux.HandleFunc("POST /api/player/playlists", s.notInDemo(s.apiPlayerPlaylistCreate))
+	mux.HandleFunc("POST /api/player/playlists/{id}/tracks", s.notInDemo(s.apiPlayerPlaylistAdd))
+	mux.HandleFunc("POST /api/player/favorites", s.notInDemo(s.apiPlayerFavoriteSet))
 	mux.HandleFunc("GET /api/player/mixes", s.apiPlayerMixes)
 	mux.HandleFunc("GET /api/player/mixes/{slug}", s.apiPlayerMixDetail)
 	// Favorites for the player. Separate from the operator-facing

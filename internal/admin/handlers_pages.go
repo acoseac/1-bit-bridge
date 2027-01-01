@@ -763,6 +763,10 @@ type playerPageData struct {
 	Query        string `json:"query"`
 	AtlasEnabled bool   `json:"atlasEnabled"`
 	LibraryName  string `json:"libraryName"`
+	// Demo is a demo bridge, which takes no playlist and no favorite
+	// (notInDemo), so its pages offer neither. Fixed as the bridge starts,
+	// which is what lets it stand in the seed.
+	Demo bool `json:"demo,omitempty"`
 }
 
 // pagePlayer renders the player shell for every player route.
@@ -775,6 +779,7 @@ func (s *Server) pagePlayer(w http.ResponseWriter, r *http.Request) {
 		Query:        r.URL.Query().Get("q"),
 		AtlasEnabled: cfg.Atlas.Enabled,
 		LibraryName:  cfg.LibraryName,
+		Demo:         cfg.Demo.Enabled,
 	})
 }
 

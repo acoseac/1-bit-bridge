@@ -50,8 +50,8 @@ func (s *Server) WithPlaylistStore(ps PlaylistStore) *Server {
 // cross-bridge playlist with foreign references + title/artist fallback
 // strings can reach a few MB; 16 MiB leaves comfortable headroom. This is
 // a public-API write path, NOT an admin form, so the 1 MiB admin cap is
-// far too tight here.
-const playlistMaxBodyBytes = 16 << 20
+// far too tight here. The store holds the console's own adds to it as well.
+const playlistMaxBodyBytes = manifest.MaxPlaylistBodyBytes
 
 // Per-field bounds, enforced after the body-size cap. A well-formed payload
 // can still be abusive (a 1-char-name playlist with 10M items), so bound the
@@ -59,8 +59,8 @@ const playlistMaxBodyBytes = 16 << 20
 // UUIDs (36 chars); 128 leaves headroom for any future id scheme while
 // keeping a multi-KB id out of the TEXT PRIMARY KEY.
 const (
-	maxPlaylistNameLen = 1024
-	maxPlaylistItems   = 50000
+	maxPlaylistNameLen = manifest.MaxPlaylistNameLen
+	maxPlaylistItems   = manifest.MaxPlaylistItems
 	maxPlaylistIDLen   = 128
 )
 
