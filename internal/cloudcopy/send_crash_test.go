@@ -476,7 +476,7 @@ func brokenOff(t *testing.T, names ...string) (*attic, *line, *home) {
 	}
 	last := len(names) - 1
 	l.on("chunk", slices.Repeat([]trick{pass}, 2*last)...)
-	l.on("chunk", meanwhile(func() { h.write(names[last], music("another", aChunk+1)) }))
+	l.on("chunk", meanwhile(func() { should(t, rewrite(h.path(names[last]), time.Second)) }))
 	h.at = nth("saved", 4, func() { panic(died{}) })
 	if _, err := h.send(t.Context(), h.batch(names...)); err != errDied {
 		t.Fatal(err)
