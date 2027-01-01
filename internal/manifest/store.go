@@ -11319,7 +11319,7 @@ func deleteAnalysisTx(ctx context.Context, tx dbTx, sourcePath string, now int64
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
-		return false, err // don't silently treat a driver fault as "nothing deleted" (CodeRabbit #395)
+		return false, err // don't silently treat a driver fault as "nothing deleted"
 	}
 	if n == 0 {
 		return false, nil // nothing deleted → no bump.
