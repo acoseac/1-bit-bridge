@@ -772,6 +772,89 @@ S.TestAPressWithoutAnAnswerIsFollowedByARead = async () => {
   same("with one press in all", world.sent().length, 1);
 };
 
+S.TestAPlanWhosePressGotNoAnswer = async () => {
+  const LINE = "That press got no answer. See how things stand here before you press again.";
+  const [PLAN, CHOICE] = [["account", "plan"], ["account", "choice"]];
+  const named = album(1);
+  // begin is a page whose address names an album, with the choice open beside what is there.
+  const begin = async (there = ready("a")) => {
+    const world = new World({ sign: inside(), plan: there });
+    world.albums = [named];
+    const tab = await world.open(`/cloud?album=${named.id}`);
+    await world.pass(SECOND);
+    return [world, tab];
+  };
+  const stands = (tab) => [parts(tab), text(tab, "fault"), tab.location.search];
+  const asks = async (world, ms) => {
+    const from = world.log.length;
+    await world.pass(ms);
+    return world.asked("GET status", from);
+  };
+  const begun = [["plan", { albums: [named.id] }]]; // one press, and no other
+
+  // The bridge has taken it, and the read that follows finds what came of it.
+  for (const [what, there] of [["being made", making("b")], ["ready", ready("b")], ["stopped", plan("stopped", "b", { reason: "source-away" })],
+    ["in a state that the page does not know", plan("simmering", "b")]]) {
+    for (const [beside, before] of [["another", ready("a")], ["none", NONE.plan]]) {
+      const [world, tab] = await begin(before);
+      world.on["POST plan"] = () => { world.plan = there; return LOST; };
+      await press(world, tab, "Make a plan");
+      same(`${what}, where there was ${beside}: the plan shows, and the address has done its part`, stands(tab), [PLAN, LINE, ""]);
+      same(`${what}, where there was ${beside}: after one press`, world.sent(), begun);
+    }
+  }
+
+  // The read comes before the bridge is through with the press, and finds what was there.
+  for (const [beside, before] of [["another", ready("a")], ["none", NONE.plan]]) {
+    const [world, tab] = await begin(before);
+    world.on["POST plan"] = () => LOST;
+    await press(world, tab, "Make a plan");
+    const still = [CHOICE, LINE, `?album=${named.id}`];
+    same(`where there was ${beside}: what was there keeps the choice open`, [stands(tab), at(tab, "chosen-title").textContent], [still, "1 chosen"]);
+    same(`where there was ${beside}: the page goes on looking at its pace`, [await asks(world, 30 * SECOND), stands(tab)], [15, still]);
+    world.plan = ready("b");
+    await world.pass(2 * SECOND);
+    same(`where there was ${beside}: and shows the plan once it is there`, [stands(tab), world.sent()], [[PLAN, "", ""], begun]);
+    same(`where there was ${beside}: then it rests`, await asks(world, MINUTE), 0);
+    await press(world, tab, "Choose something else");
+    await anew(world, tab);
+    same(`where there was ${beside}: that plan ends no later choice`, parts(tab), CHOICE);
+  }
+
+  // It looks for two minutes and no longer. Somebody who comes back after that finds the plan.
+  {
+    const [world, tab] = await begin();
+    world.on["POST plan"] = () => LOST;
+    await press(world, tab, "Make a plan");
+    same("two minutes without a plan", [await asks(world, 2 * MINUTE), await asks(world, 5 * MINUTE)], [60, 0]);
+    same("and the choice is still open", [parts(tab), world.sent()], [CHOICE, begun]);
+    world.plan = ready("b");
+    await anew(world, tab);
+    same("whoever comes back finds the plan", [stands(tab), world.sent()], [[PLAN, "", ""], begun]);
+  }
+
+  // Once the bridge has answered a press there is nothing to look for, whatever comes.
+  for (const [what, first] of [["a refusal", []], ["a refusal after a press that got no answer", [LOST]]]) {
+    const [world, tab] = await begin();
+    const answers = [...first, refuse(409, "cloud_copy_copying")];
+    world.on["POST plan"] = () => answers.shift();
+    for (let n = answers.length; n > 0; n--) await press(world, tab, "Make a plan");
+    const line = "Not done. The bridge says: the bridge on cloud_copy_copying.";
+    same(`${what} keeps the choice open, and the page at rest`, [stands(tab), await asks(world, MINUTE)], [[CHOICE, line, `?album=${named.id}`], 0]);
+    world.plan = ready("b");
+    await anew(world, tab);
+    same(`${what}: also beside another plan`, parts(tab), CHOICE);
+  }
+  {
+    const [world, tab] = await begin();
+    world.on["POST plan"] = () => LOST;
+    await press(world, tab, "Make a plan");
+    Object.assign(world, { sign: sign("signed-out"), ...NONE });
+    await world.pass(2 * SECOND);
+    same("nor is there without a sign-in", [parts(tab), await asks(world, MINUTE)], [["account"], 0]);
+  }
+};
+
 // ---- lists of files ----
 
 S.TestAListOfFilesNamesItsPlan = async () => {

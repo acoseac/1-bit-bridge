@@ -21,6 +21,7 @@ function initCloud() {
   const PRESS = 60_000; // and for the answer to a press
   const RIPE = 600; // a plan that has just come up can't be started for so long
   const STILL = 180_000; // nothing moved for so long: the page says since when
+  const SEEK = 120_000; // a plan whose press got no answer is looked for so long
   const FEW = 5; // so many of the chosen names are shown at once
 
   const PARTS = ["account", "copy", "choice", "plan"];
@@ -41,6 +42,7 @@ function initCloud() {
   let why = ""; // and what the last of them failed for
   let shut = ""; // why no part can be shown any more: OUT, or the bridge's words
   let fault = null; // what came of a press that was refused or got no answer
+  let awaited = null; // a press for a plan got no answer: which plan was there before, and until when to look
 
   // What is drawn.
   let shown = {}; // the parts
@@ -133,6 +135,7 @@ function initCloud() {
     if (["asking", "waiting", "fetching", "ending"].includes(sign.state)) return FAST;
     if (["signed-out", "unavailable"].includes(sign.state)) return 0;
     if (plan.state === "making" || ["running", "pausing", "cancelling"].includes(copy.state)) return FAST;
+    if (awaited && Date.now() < awaited.until) return FAST;
     const rests = sign.state === "signed-in" && ["none", ...OVER].includes(copy.state) &&
       ["none", "ready", "cancelled", "stopped"].includes(plan.state);
     return rests ? 0 : SLOW;
@@ -176,8 +179,17 @@ function initCloud() {
     stale = false;
     misses = 0;
     shut = "";
+    if (awaited && now.plan.id && now.plan.id !== awaited.before) arrived();
     draw();
     again(pace());
+  }
+
+  // arrived ends the choice once the plan that a press was for is there. The address has done
+  // its part with it: a reload shows the plan.
+  function arrived() {
+    awaited = null;
+    choosing = false;
+    history.replaceState(history.state, "", location.pathname);
   }
 
   // press sends one request for one press, and nothing else can be pressed until its answer
@@ -188,6 +200,7 @@ function initCloud() {
     newest++;
     clearTimeout(timer);
     pressing = true;
+    awaited = null;
     clearFault();
     hold();
     let answer;
@@ -200,14 +213,16 @@ function initCloud() {
     pressing = false;
     if (signal.aborted) return false;
     if (!err) {
-      if (part === "plan") choosing = false;
+      if (path === "plan") arrived();
       settle({ [part]: answer });
       return true;
     }
-    // Refused, or nobody knows: how things stand is read, and nothing is pressed again.
+    // Refused, or nobody knows: how things stand is read, and nothing is pressed again. The
+    // bridge can still be at a press for a plan, so that one is looked for a while longer.
     stale = true;
     let text = "That press got no answer. See how things stand here before you press again.";
     if (typeof err.code === "string") text = `Not done. ${said(err)}`;
+    else if (path === "plan") awaited = { before: now.plan.id, until: Date.now() + SEEK };
     if (err.code === "not_found") text += " Load this page again to see what is here now.";
     fault = { text, at: button.closest("section") };
     look();
@@ -652,7 +667,7 @@ function initCloud() {
     list(true);
   });
   on(el("form"), "change", clearFault);
-  on(el("form"), "submit", async (e) => {
+  on(el("form"), "submit", (e) => {
     e.preventDefault();
     const names = kind === "sources" ? folders.filter((f) => f.checked).map((f) => f.value) : [...chosen[kind].keys()];
     if (!names.length) {
@@ -660,9 +675,7 @@ function initCloud() {
       draw();
       return;
     }
-    const taken = await press(el("make"), "plan", "plan", { [kind]: names });
-    // The address has done its part: a reload shows the plan.
-    if (taken) history.replaceState(history.state, "", location.pathname);
+    press(el("make"), "plan", "plan", { [kind]: names });
   });
 
   // ---- the buttons ----

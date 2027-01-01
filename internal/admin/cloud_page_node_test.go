@@ -249,6 +249,11 @@ func TestTwoFastPressesSendOneRequest(t *testing.T) { cloudScenario(t, 65) }
 // TestAPressWithoutAnAnswerIsFollowedByARead, and never by a second press.
 func TestAPressWithoutAnAnswerIsFollowedByARead(t *testing.T) { cloudScenario(t, 26) }
 
+// TestAPlanWhosePressGotNoAnswer shows once a look finds it, whatever state it is in by then.
+// The first look can be too early: the page goes on looking, for two minutes, and presses for
+// nothing again. What was there before, and a refusal, leave the choice open.
+func TestAPlanWhosePressGotNoAnswer(t *testing.T) { cloudScenario(t, 35) }
+
 // TestAListOfFilesNamesItsPlan: in its first request as in the next, and one of another plan
 // is thrown away and how things stand read again.
 func TestAListOfFilesNamesItsPlan(t *testing.T) { cloudScenario(t, 25) }
