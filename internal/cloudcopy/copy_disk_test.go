@@ -182,7 +182,9 @@ const folderless = "its folder gone"
 
 // swaps are the ways in which the file song.flac, of 40 bytes in the folder Music/A, is
 // another one from one moment to the next. Its size never shows that. From the first look
-// at it on, some are seen only by which file it is, or by the system's change time.
+// at it on, some are seen only by which file it is, or by the system's change time. A link
+// that names its target from where it lies is followed by an opening inside the library
+// folder, and one that names it by its whole path is not.
 var swaps = map[string]struct {
 	moves bool // a file that is read loses its name, or its folder does
 	do    func(h *cloudcopy.Home) error
@@ -203,9 +205,15 @@ var swaps = map[string]struct {
 		return os.Rename(h.At("Music/twins/song.flac"), h.At("Music/A/song.flac"))
 	}},
 	"a link to another file of its size and time": {true, func(h *cloudcopy.Home) error {
+		return errors.Join(os.Remove(h.At("Music/A/song.flac")), os.Symlink(filepath.Join("..", "twins", "song.flac"), h.At("Music/A/song.flac")))
+	}},
+	"a link to that one by its whole path": {true, func(h *cloudcopy.Home) error {
 		return errors.Join(os.Remove(h.At("Music/A/song.flac")), os.Symlink(h.At("Music/twins/song.flac"), h.At("Music/A/song.flac")))
 	}},
 	"its folder a link to another": {true, func(h *cloudcopy.Home) error {
+		return errors.Join(os.Rename(h.At("Music/A"), h.At("elsewhere")), os.Symlink("twins", h.At("Music/A")))
+	}},
+	"its folder a link to that one by its whole path": {true, func(h *cloudcopy.Home) error {
 		return errors.Join(os.Rename(h.At("Music/A"), h.At("elsewhere")), os.Symlink(h.At("Music/twins"), h.At("Music/A")))
 	}},
 }
@@ -214,7 +222,8 @@ var swaps = map[string]struct {
 // its disk but the last look's own, on each of the three ways to the word copied: sent and
 // stored, there by a receipt and compared, received for a while and stored only then. One
 // that is another before the copy opens it, of the plan's size and time, is copied or
-// compared as it is then. One that is gone cannot be read, and this bridge says why.
+// compared as it is then. One that is gone cannot be read, and this bridge says why. Of a
+// file that a link leads to no byte goes out, whenever the link came.
 func TestAFileThatChangesInACopyIsNotCalledCopied(t *testing.T) {
 	const opened = 4 // the look at the library folder, the look at the file, its opening and what this shows
 	song, hows := music("song", 40), slices.Sorted(maps.Keys(swaps))
@@ -280,6 +289,11 @@ func TestAFileThatChangesInACopyIsNotCalledCopied(t *testing.T) {
 					_, files := h.Finishes(cloudcopy.Fates{want: {"Music/A/song.flac"}})
 					if says := files["Music/A/song.flac"].Reason; (says != "") != (how == folderless) {
 						t.Errorf("this bridge says of it %q", says)
+					}
+					for name, chunks := range c.chunks() {
+						if strings.Contains(how, "link") && slices.ContainsFunc(chunks, func(chunk string) bool { return chunk != song }) {
+							t.Errorf("for %s %q went out, and the file of the plan is %q", name, chunks, song)
+						}
 					}
 					closed(t, h.Music)
 					return

@@ -58,7 +58,7 @@ type question struct {
 	what  string // asking
 	files []asked
 	file  string
-	bytes int64
+	chunk string
 }
 
 // asking is what r asks a library for: capacity, check, and of a session create,
@@ -165,7 +165,7 @@ func (c *cloud) wired(library http.Handler) http.HandlerFunc {
 			}
 			q.files = body.Files
 		case "chunk":
-			q.file, q.bytes = path.Base(r.URL.Path), int64(len(data))
+			q.file, q.chunk = path.Base(r.URL.Path), string(data)
 		}
 		c.mu.Lock()
 		token, wire := c.token, c.wire
@@ -206,15 +206,25 @@ func (c *cloud) learn(answer []byte) {
 	}
 }
 
-// sent is how many bytes of each file have come over the wire since the last look.
-func (c *cloud) sent() map[string]int64 {
+// chunks are those of each file that have come over the wire since the last look, in their
+// order.
+func (c *cloud) chunks() map[string][]string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	out := map[string]int64{}
+	out := map[string][]string{}
 	for _, q := range c.asked {
-		if q.what == "chunk" {
-			out[c.names[q.file]] += q.bytes
+		if name := c.names[q.file]; q.what == "chunk" {
+			out[name] = append(out[name], q.chunk)
 		}
+	}
+	return out
+}
+
+// sent is how many bytes of each file have come over the wire since the last look.
+func (c *cloud) sent() map[string]int64 {
+	out := map[string]int64{}
+	for name, chunks := range c.chunks() {
+		out[name] = int64(len(strings.Join(chunks, "")))
 	}
 	return out
 }

@@ -118,6 +118,9 @@ func OpenIndex(t testing.TB, dir string) *manifest.Store {
 	return store
 }
 
+// PlanVersion is the version of the database that this release reads.
+const PlanVersion = planVersion
+
 // Setup is a Home before its sign-in.
 type Setup struct {
 	Token   string                // what lets it add music to its library
