@@ -135,7 +135,7 @@ type ffprobeAudioInfo struct {
 // ffprobeAudio reads the first audio stream's codec_name and channels, the
 // container's format=duration and the audio's own length in ONE ffprobe run.
 // It replaced three separate runs, three process spawns per file on the
-// ffmpeg path (Gemini on #1205). Each field keeps its old failure contract: a
+// ffmpeg path (#1205). Each field keeps its old failure contract: a
 // channel count outside 1..maxAnalysisChannels, or any probe failure, leaves
 // channels (1, false), so the caller decodes mono and skips loudness rather
 // than trusting a guess; an empty codec means primingAllowanceFor grants
