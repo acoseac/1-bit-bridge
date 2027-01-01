@@ -10,6 +10,7 @@ import (
 	"math"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -22,11 +23,12 @@ import (
 const maxAnalysisChannels = 8
 
 // decoderTool selects which external program decodes the source to raw PCM.
-// sox is the primary decoder on every host; ffmpeg is the fallback for
-// containers sox can't read (notably AAC/m4a — Debian/Ubuntu sox ships no AAC
-// handler, so a Linux bridge fails every .m4a with "no handler for file
-// extension `m4a'"). Both produce byte-identical little-endian float32 48 kHz
-// interleaved PCM, so the streaming reader is decoder-agnostic.
+// sox is the primary decoder on every host; ffmpeg is the fallback for what
+// the host's sox can't read. Classic sox has no AAC handler and refuses every
+// .m4a ("no handler for file extension `m4a'"); SoX_ng, which is what Ubuntu
+// 26.04's sox package holds, opens one itself, by running ffmpeg. Both
+// produce byte-identical little-endian float32 48 kHz interleaved PCM, so the
+// streaming reader is decoder-agnostic.
 type decoderTool int
 
 const (
@@ -52,9 +54,9 @@ var (
 )
 
 // ffmpegToolsAvailable reports whether BOTH ffmpeg (decode) and ffprobe
-// (channel probe) are on PATH — the fallback needs both. Cheap (two PATH
-// stats) and only called when sox has already failed to probe a file, so the
-// common all-sox path pays nothing.
+// (channels, codec and length) are on PATH — the fallback needs both. Cheap
+// (two PATH stats) and only called when sox could not probe a file or named
+// no length for it, so the common all-sox path pays nothing.
 func ffmpegToolsAvailable() bool {
 	if _, err := ffmpegLookPath(); err != nil {
 		return false
@@ -110,28 +112,40 @@ func ffmpegDecodeArgs(srcAbs string, channels int) []string {
 }
 
 // ffprobeAudioInfo is what one ffprobe run reports about a source: the first
-// audio stream's codec and channel count, and the container duration.
+// audio stream's codec and channel count, the container duration, and the
+// length of the audio itself where that is certain.
 type ffprobeAudioInfo struct {
 	codec      string
 	channels   int
 	channelsOK bool
 	duration   float64
+	// audioLength is the first audio stream's own duration, and 0 wherever a
+	// whole file could decode to materially less, because a length too long
+	// refuses a whole song. It is named only for:
+	//   - the MP4 family, whose index states it. ffprobe guesses a raw AAC
+	//     or MP3 stream's from the bitrate, 441.6 s for one of 60 s;
+	//   - a file with one audio stream. Of several, a sox that runs ffmpeg
+	//     decodes the one ffmpeg prefers, which need not be the first;
+	//   - a stream that begins near zero, since the duration can count from
+	//     there: a recording that joined a live stream at 12 s names 20 s and
+	//     holds 8.
+	audioLength float64
 }
 
-// ffprobeAudio reads the first audio stream's codec_name and channels and
-// the container's format=duration in ONE ffprobe run. It replaced three
-// separate runs, three process spawns per file on the ffmpeg path (Gemini
-// on #1205). Each field keeps its old failure contract: a channel count
-// outside 1..maxAnalysisChannels, or any probe failure, leaves channels
-// (1, false), so the caller decodes mono and skips loudness rather than
-// trusting a guess; an empty codec means primingAllowanceFor grants
-// nothing; and a duration of 0 means "unknown, skip the truncation check",
-// so a probe miss can never block a complete file.
+// ffprobeAudio reads the first audio stream's codec_name and channels, the
+// container's format=duration and the audio's own length in ONE ffprobe run.
+// It replaced three separate runs, three process spawns per file on the
+// ffmpeg path (#1205). Each field keeps its old failure contract: a
+// channel count outside 1..maxAnalysisChannels, or any probe failure, leaves
+// channels (1, false), so the caller decodes mono and skips loudness rather
+// than trusting a guess; an empty codec means primingAllowanceFor grants
+// nothing; and a duration or an audioLength of 0 means "unknown, skip the
+// truncation check", so a probe miss can never block a complete file.
 func ffprobeAudio(ctx context.Context, srcAbs string) ffprobeAudioInfo {
 	info := ffprobeAudioInfo{channels: 1}
 	out, err := exec.CommandContext(ctx, resolveBin(ffprobeLookPath, "ffprobe"),
-		"-v", "error", "-select_streams", "a:0",
-		"-show_entries", "stream=codec_name,channels:format=duration",
+		"-v", "error", "-select_streams", "a",
+		"-show_entries", "stream=codec_name,channels,start_time,duration:format=format_name,duration",
 		"-of", "json", srcAbs).Output()
 	if err != nil {
 		return info
@@ -140,8 +154,11 @@ func ffprobeAudio(ctx context.Context, srcAbs string) ffprobeAudioInfo {
 		Streams []struct {
 			CodecName string `json:"codec_name"`
 			Channels  int    `json:"channels"`
+			StartTime string `json:"start_time"`
+			Duration  string `json:"duration"`
 		} `json:"streams"`
 		Format struct {
+			Name     string `json:"format_name"`
 			Duration string `json:"duration"`
 		} `json:"format"`
 	}
@@ -152,9 +169,22 @@ func ffprobeAudio(ctx context.Context, srcAbs string) ffprobeAudioInfo {
 	if len(doc.Streams) == 0 {
 		return info
 	}
-	info.codec = strings.TrimSpace(doc.Streams[0].CodecName)
-	if n := doc.Streams[0].Channels; n >= 1 && n <= maxAnalysisChannels {
+	first := doc.Streams[0]
+	info.codec = strings.TrimSpace(first.CodecName)
+	if n := first.Channels; n >= 1 && n <= maxAnalysisChannels {
 		info.channels, info.channelsOK = n, true
+	}
+	format := strings.Split(doc.Format.Name, ",")
+	if len(doc.Streams) > 1 || (!slices.Contains(format, "mp4") && !slices.Contains(format, "mov")) {
+		return info
+	}
+	// Near zero: where the check would forgive a decode of only what follows
+	// the start, as it does the 0.0479 s of priming iTunes' files begin with.
+	// A start ffprobe does not name is 0: a cut left it no audio to read.
+	length := parseDuration([]byte(first.Duration))
+	heard := length - parseDuration([]byte(first.StartTime))
+	if !decodedShortOfDuration(length, int64(heard*float64(AnalysisSampleRate)), primingAllowanceFor(info.codec)) {
+		info.audioLength = length
 	}
 	return info
 }
@@ -173,13 +203,14 @@ func parseDuration(out []byte) float64 {
 }
 
 // soxDuration reads the source duration (seconds) via `sox --i -D` for the sox
-// decode path. Returns 0 on ANY failure (so the caller skips the truncation
-// check rather than rejecting). sox's duration is reliable for the formats it
-// handles: FLAC/WAV/AIFF carry it in the header, and sox reports an accurate
-// duration for VBR MP3 too — both Xing-tagged AND header-less files match their
-// decoded length (verified against sox 14.x: an 8.0s VBR MP3 with and without
-// the Info tag both probe to within <0.1% of the decoded length), so it does
-// not false-reject complete VBR MP3s.
+// decode path. 0 is no answer, never a length: the probe failed, or sox named
+// 0.000000, as it does for a FLAC whose header states no length and as SoX_ng
+// does for whatever it opens by running ffmpeg, every .m4a included.
+// probeChannels then asks ffprobe. A duration sox does name matches the
+// decoded length where the header carries it: FLAC/WAV/AIFF, and a VBR MP3
+// with a Xing header. Of a VBR MP3 without one sox counts the frames, unless
+// the file begins at one bitrate: one that opened with 0.7 s of silence was
+// reckoned from that, 171.7 s for 60 (SoX_ng 14.7.0.9), and is refused whole.
 //
 // Resolves sox to its absolute path via resolveBin (the soxLookPath seam) so
 // the exec target is fixed rather than PATH-relative — matching how this file
@@ -289,30 +320,42 @@ func decodeArgs(srcAbs string, channels int) []string {
 
 // probeChannels reads the source channel count AND picks the decoder for the
 // streaming decode that follows. sox is tried first (the primary decoder on
-// every host); when sox can't report the layout — which on a Linux bridge
-// includes every AAC/m4a file (no sox AAC handler) — and the ffmpeg toolchain
-// is present, it re-probes via ffprobe and selects ffmpeg for the decode.
+// every host); when sox can't report the layout — as classic sox, which has
+// no AAC handler, can't for an .m4a — and the ffmpeg toolchain is present, it
+// re-probes via ffprobe and selects ffmpeg for the decode.
 //
 // Returns (channels, ok, tool, expectedSec, primingAllowance). ok==false
 // means the channel count is unknown, so the caller decodes mono and skips
 // loudness rather than trusting a guessed layout (a wrong guess would
 // silently store a biased ReplayGain). The decision is made here, off the
 // cheap probe, so the expensive streaming decode never has to fail and
-// retry. expectedSec is sox `--i -D` on the sox path. On the ffmpeg path
-// it is a DSF or uncompressed DFF header when that header names a
-// duration, and ffprobe `format=duration` otherwise. A DSF header that
-// fails Check does not name one. 0 means unknown and the truncation
-// check is skipped. primingAllowance is aacPrimingAllowance when
-// the ffmpeg path's codec is AAC, and 0 on the sox path: sox's own duration
-// already matches the samples it decodes, MP3 encoder delay included.
+// retry.
+//
+// expectedSec is how long the decode should be, and the program that names it
+// need not be the one that decodes. On the sox path it is sox `--i -D`, or,
+// where sox names no length, ffprobe's for the audio where that is certain
+// (audioLength). On the ffmpeg path it is a DSF or uncompressed DFF header
+// when that header names a duration, and ffprobe `format=duration` otherwise.
+// A DSF header that fails Check does not name one. 0 means unknown and the
+// truncation check is skipped. primingAllowance belongs to a length ffprobe
+// named: aacPrimingAllowance when its codec is AAC. It is 0 with a length
+// sox named, which already matches the samples sox decodes, MP3 encoder delay
+// included, and on the sox path with no length.
 func probeChannels(ctx context.Context, srcAbs string) (int, bool, decoderTool, float64, float64) {
 	if out, err := exec.CommandContext(ctx, resolveBin(soxLookPath, "sox"), "--i", "-c", srcAbs).Output(); err == nil {
 		if n, perr := strconv.Atoi(strings.TrimSpace(string(out))); perr == nil && n >= 1 && n <= maxAnalysisChannels {
-			// Probe the sox duration off the same cheap pre-decode step so
+			// Probe the duration off the same cheap pre-decode step so
 			// decodeFrames can reject a truncated source (e.g. a FLAC that sox
 			// opens via its intact STREAMINFO header, decodes ~half, and exits 0
-			// on LOST_SYNC). 0 on probe miss → no check (commit as before).
-			return n, true, decoderSox, soxDuration(ctx, srcAbs), 0
+			// on LOST_SYNC). Unknown → no check (commit as before). sox stays
+			// the decoder, and its channel count stands, whoever names it.
+			expected, allowance := soxDuration(ctx, srcAbs), 0.0
+			if expected == 0 && ffmpegToolsAvailable() {
+				if p := ffprobeAudio(ctx, srcAbs); p.audioLength > 0 {
+					expected, allowance = p.audioLength, primingAllowanceFor(p.codec)
+				}
+			}
+			return n, true, decoderSox, expected, allowance
 		}
 		// sox answered but with an unparseable / out-of-range count — fall
 		// through to the ffmpeg path (it may still decode cleanly).
@@ -358,8 +401,9 @@ func probeChannels(ctx context.Context, srcAbs string) (int, bool, decoderTool, 
 // otherwise return (partialFrames, nil). When expectedSec > 0, a decode
 // whose shortfall exceeds the ratio slack plus primingAllowance is rejected
 // as truncated (decodedShortOfDuration) so nothing is committed and the
-// candidate re-flows until fully uploaded. Both decoders pass the duration
-// their probe reported. primingAllowance is 0 except for AAC.
+// candidate re-flows until fully uploaded. sox is held to it the same way,
+// whichever program named the duration (probeChannels). primingAllowance is 0
+// except for an AAC length ffprobe named.
 func decodeFrames(ctx context.Context, srcAbs string, channels int, tool decoderTool, expectedSec, primingAllowance float64, onFrame func(frame []float64)) (totalFrames int64, err error) {
 	if channels < 1 {
 		channels = 1
