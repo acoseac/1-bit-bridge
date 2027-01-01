@@ -58,9 +58,9 @@ func (s *scene) wholly(st cloudcopy.CopyStatus) {
 // after a restart, and once it is resumed the copy comes to the same end, with no byte
 // sent twice.
 func TestAPauseAtAnyMoment(t *testing.T) {
-	for _, n := range some(steps(t)) {
-		t.Run(fmt.Sprintf("at step %d", n+1), func(t *testing.T) {
-			t.Parallel()
+	pauses := reaches(t, "a pause")
+	for _, n := range someOf(steps(t)) {
+		pauses.run(t, fmt.Sprintf("at step %d", n+1), func(t *testing.T) {
 			s := scenes(t)
 			h, asked := s.home, 0
 			paused := h.PressAt(n+1, func() {
@@ -73,6 +73,7 @@ func TestAPauseAtAnyMoment(t *testing.T) {
 			})
 			s.begins()
 			cloudcopy.Within(t, paused, "the answer to the pause")
+			pauses.came(h)
 			h.On(nil)
 			h.Pauses("", "")
 			if n%2 == 0 {
@@ -99,9 +100,9 @@ func TestAPauseAtAnyMoment(t *testing.T) {
 // it names none; none is left there, and no restart goes on with the copy. What was copied
 // stays. The same plan can be begun again for the files that are left.
 func TestACancelAtAnyMoment(t *testing.T) {
-	for _, n := range some(steps(t)) {
-		t.Run(fmt.Sprintf("at step %d", n+1), func(t *testing.T) {
-			t.Parallel()
+	cancels := reaches(t, "a cancel")
+	for _, n := range someOf(steps(t)) {
+		cancels.run(t, fmt.Sprintf("at step %d", n+1), func(t *testing.T) {
 			s := scenes(t)
 			h, named := s.home, 0
 			cancelled := h.PressAt(n+1, func() {
@@ -126,6 +127,7 @@ func TestACancelAtAnyMoment(t *testing.T) {
 			})
 			s.begins()
 			cloudcopy.Within(t, cancelled, "the answer to the cancel")
+			cancels.came(h)
 			st := h.Copy()
 			if st.State != cloudcopy.CopyCancelled || st.Reason != "" || st.EndedAt == nil {
 				t.Fatalf("once the cancel is answered the copy is %+v", st)
@@ -270,9 +272,9 @@ func TestTheBridgeCanDieInACancel(t *testing.T) {
 // it goes to the library under the sign-in that comes straight after, or that one's token
 // to a session of the old one, and a new plan copies what is left.
 func TestASignOutAtAnyMoment(t *testing.T) {
-	for _, n := range some(steps(t)) {
-		t.Run(fmt.Sprintf("at step %d", n+1), func(t *testing.T) {
-			t.Parallel()
+	signOuts := reaches(t, "a sign-out")
+	for _, n := range someOf(steps(t)) {
+		signOuts.run(t, fmt.Sprintf("at step %d", n+1), func(t *testing.T) {
 			s := scenes(t)
 			h, asked := s.home, 0
 			h.Script.Answer("revoke")
@@ -287,6 +289,7 @@ func TestASignOutAtAnyMoment(t *testing.T) {
 			})
 			s.begins()
 			cloudcopy.Within(t, out, "the answer to the sign-out")
+			signOuts.came(h)
 			h.On(nil)
 			h.Rests()
 			if st := h.Copy(); st.State != cloudcopy.CopyNone || st.Outcomes != nil {

@@ -27,6 +27,9 @@ const (
 	StepAsked   = "asked"
 )
 
+// Steps are all the kinds of them.
+var Steps = []string{StepWrite, StepWritten, StepAsk, StepAsked}
+
 // copies is what a Home's planner has otherwise than production's: it finds the
 // library as Reach says, and tells of its steps.
 func (h *Home) copies(s *seams) {
@@ -131,10 +134,12 @@ func (h *Home) DiesAt(n int) (died <-chan struct{}) {
 // until then, on the goroutine that copies.
 func (h *Home) DiesOnce(here func(step string) bool) (died <-chan struct{}) {
 	gone := make(chan struct{})
+	h.came.Store(nil)
 	h.On(func(step string) {
 		if !here(step) {
 			return
 		}
+		h.came.Store(&step)
 		h.Job.mu.Lock()
 		h.Job.plans.tell()
 		h.Job.mu.Unlock()
@@ -149,10 +154,12 @@ func (h *Home) DiesOnce(here func(step string) bool) (died <-chan struct{}) {
 // closed once do has returned.
 func (h *Home) PressAt(n int, do func(), in func() bool) (done <-chan struct{}) {
 	over := make(chan struct{})
-	h.On(func(string) {
+	h.came.Store(nil)
+	h.On(func(step string) {
 		if n--; n != 0 {
 			return
 		}
+		h.came.Store(&step)
 		go func() { defer close(over); do() }()
 		for by := time.Now().Add(giveUp); !in(); time.Sleep(time.Millisecond) {
 			if time.Now().After(by) {
@@ -164,14 +171,29 @@ func (h *Home) PressAt(n int, do func(), in func() bool) (done <-chan struct{}) 
 	return over
 }
 
+// Came is the kind of step at which the copy came to what the last of DiesAt, DiesOnce and
+// PressAt had in store for it, "" where it has not.
+func (h *Home) Came() string {
+	if step := h.came.Load(); step != nil {
+		return *step
+	}
+	return ""
+}
+
 // Again is a bridge's next start, after a stop or a death: it hands over what a copy
 // that was under way needs, as serve does.
 func (h *Home) Again() {
 	h.t.Helper()
+	h.Reopens()
+	h.Job.Ready(h.Here())
+}
+
+// Reopens is Again without the last of it: a copy that was under way goes on with Job.Ready.
+func (h *Home) Reopens() {
+	h.t.Helper()
 	h.On(nil)
 	h.Start()
 	h.Rests()
-	h.Job.Ready(h.Here())
 }
 
 // Disk is what the disk has of a copy.

@@ -151,6 +151,7 @@ type Home struct {
 	disks atomic.Pointer[func(string)]                // Touches
 	opens atomic.Pointer[func(string, Handle) Handle] // Opens
 	fails atomic.Pointer[func() error]                // Fails
+	came  atomic.Pointer[string]                      // Came
 }
 
 // NewHome is a Home that has signed in, and has no music yet.

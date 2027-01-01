@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -168,14 +169,73 @@ func some(n int) (out []int) {
 	return out
 }
 
-// steps is how many steps a copy of a scene takes that nothing disturbs.
-func steps(t *testing.T) int {
+// someOf are some of the cases, one for each of kinds: the kind of step at which something
+// happens in it, "" where nobody can say. The first case of every kind that some passes over
+// is there too.
+func someOf(kinds []string) []int {
+	out := some(len(kinds))
+	for i, kind := range kinds {
+		if kind != "" && !slices.ContainsFunc(out, func(n int) bool { return kinds[n] == kind }) {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+// reach counts the cases of a test in which what, a death or a press, really came to the copy,
+// by the kind of step at which it did.
+type reach struct {
+	what   string
+	chosen int
+	mu     sync.Mutex
+	ran    int // less than chosen where -run left some out
+	at     map[string]int
+}
+
+// reaches is a reach that fails t where what never came at one kind of step, unless -run left
+// some of the cases out.
+func reaches(t *testing.T, what string) *reach {
 	t.Helper()
-	s, all := scenes(t), atomic.Int64{}
-	s.home.On(func(string) { all.Add(1) })
+	r := &reach{what: what, at: map[string]int{}}
+	t.Cleanup(func() {
+		t.Logf("%s: of %d cases it came at %v", r.what, r.chosen, r.at)
+		for _, kind := range cloudcopy.Steps {
+			if r.at[kind] == 0 && r.ran == r.chosen && !t.Failed() {
+				t.Errorf("%s: in none of %d cases did it come at a step %q, but at %v", r.what, r.chosen, kind, r.at)
+			}
+		}
+	})
+	return r
+}
+
+// run runs one of the cases, beside the others.
+func (r *reach) run(t *testing.T, name string, do func(t *testing.T)) {
+	r.chosen++
+	t.Run(name, func(t *testing.T) {
+		r.mu.Lock()
+		r.ran++
+		r.mu.Unlock()
+		t.Parallel()
+		do(t)
+	})
+}
+
+// came notes that it has come to the copy of h.
+func (r *reach) came(h *cloudcopy.Home) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.at[h.Came()]++
+}
+
+// steps are the steps of a copy of a scene that nothing disturbs.
+func steps(t *testing.T) (all []string) {
+	t.Helper()
+	s := scenes(t)
+	s.home.On(func(step string) { all = append(all, step) })
 	s.begins()
 	s.ends(nil)
-	return int(all.Load())
+	s.home.Stop()
+	return all
 }
 
 // stepOf is the step at which the library has just given its first answer to what, in a
@@ -229,25 +289,37 @@ func TestTheDiskKeepsEachWord(t *testing.T) {
 }
 
 // TestTheBridgeCanDieAnywhereInACopy: before and after each write of the copy and each
-// request, and then once more a few steps after the next start. The copy comes to the
-// same end: no byte is sent twice, no session is left, and no file is called copied by
-// what was not said, or at another time than the disk had. What the disk calls copied
-// goes missing in the library while the bridge is down, which changes none of that: no
+// request, and then once more at one of the first few such steps of the next start. The copy
+// comes to the same end: no byte is sent twice, no session is left, and no file is called
+// copied by what was not said, or at another time than the disk had. What the disk calls
+// copied goes missing in the library while the bridge is down, which changes none of that: no
 // commit speaks of these files again (TestTheBridgeDiesBeforeABatchIsWrittenDown).
 func TestTheBridgeCanDieAnywhereInACopy(t *testing.T) {
 	all := steps(t)
-	if all < 80 {
-		t.Fatalf("a copy takes %d steps", all)
+	if len(all) < 80 {
+		t.Fatalf("a copy takes %d steps", len(all))
 	}
-	for _, i := range some(2 * all) {
-		n, again := i/2, i%2*(1+i/2%13)
-		t.Run(fmt.Sprintf("at step %d and %d", n+1, again), func(t *testing.T) {
-			t.Parallel()
+	firsts := make([]string, 2*len(all)) // each step of the first death twice: without a second one, and with it
+	for n, kind := range all {
+		firsts[2*n] = kind
+	}
+	once, twice := reaches(t, "the one death"), reaches(t, "the second death")
+	for _, i := range someOf(firsts) {
+		n, deaths, second, left := i/2, once, "", 0
+		name := fmt.Sprintf("at step %d", n+1)
+		if i%2 == 1 {
+			deaths, second, left = twice, cloudcopy.Steps[n%len(cloudcopy.Steps)], 1+n/len(cloudcopy.Steps)%4
+			name += fmt.Sprintf(" and then at %s %d", second, left)
+		}
+		deaths.run(t, name, func(t *testing.T) {
 			s := scenes(t)
 			h, lost := s.home, map[string]time.Time{}
 			died := h.DiesAt(n + 1)
 			s.begins()
 			for h.Dies(died) {
+				if second == "" {
+					deaths.came(h)
+				}
 				disk, err := h.Kept()
 				if err != nil || disk.State != "" && disk.State != cloudcopy.CopyRunning && disk.State != cloudcopy.CopyFinished {
 					t.Fatalf("the disk says that the copy is %q (%v)", disk.State, err)
@@ -261,10 +333,17 @@ func TestTheBridgeCanDieAnywhereInACopy(t *testing.T) {
 					}
 				}
 				h.Hands.Move(time.Second + time.Duration(n%5)*time.Minute)
-				h.Again()
-				if died = nil; again > 0 {
-					died, again = h.DiesAt(again), 0
+				h.Reopens()
+				if died = nil; second != "" { // and it is in store for the copy before that goes on
+					kind := second
+					died, second = h.DiesOnce(func(step string) bool {
+						if step == kind {
+							left--
+						}
+						return step == kind && left == 0
+					}), ""
 				}
+				h.Job.Ready(h.Here())
 				s.begins()
 			}
 			s.ends(lost)

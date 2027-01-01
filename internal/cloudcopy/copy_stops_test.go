@@ -509,7 +509,7 @@ func TestADatabaseThatFailsPausesTheCopy(t *testing.T) {
 		{"the copy itself cannot be", `CREATE TRIGGER no BEFORE INSERT ON copy BEGIN SELECT RAISE(ABORT, 'no'); END`, `DROP TRIGGER no`},
 		{"it has no table that a copy has", `DROP TABLE copy`, `CREATE TABLE copy (id INTEGER PRIMARY KEY, plan INTEGER, head TEXT, batch TEXT, record TEXT)`},
 	}
-	cases, paused := some(steps(t)/7*len(changes)), atomic.Int64{}
+	cases, paused := some(len(steps(t))/7*len(changes)), atomic.Int64{}
 	for _, i := range cases {
 		change, n := changes[i%len(changes)], 2+7*(i/len(changes))
 		t.Run(fmt.Sprintf("%s, from step %d", change.what, n), func(t *testing.T) {
@@ -550,7 +550,7 @@ func TestADatabaseThatFailsPausesTheCopy(t *testing.T) {
 // be made.
 func TestAPlanThatDoesNotHoldStopsTheCopy(t *testing.T) {
 	reasons := []string{"other-folders", "restored"}
-	for _, i := range some((steps(t) + 4) / 5 * len(reasons)) {
+	for _, i := range some((len(steps(t)) + 4) / 5 * len(reasons)) {
 		reason, n := reasons[i%len(reasons)], 5*(i/len(reasons))
 		t.Run(fmt.Sprintf("%s at step %d", reason, n+1), func(t *testing.T) {
 			t.Parallel()
