@@ -189,3 +189,32 @@ the Settings form do, is not reached by `go test -overlay`. Those ran in a copy 
 
 `TestEverythingOnAPageFromBeforeALibraryFolder` and `TestTwoWindowsOnOneBridge` ask a running console, as
 `TestThePageOnARunningBridge` does. No browser ran in this round either.
+
+### Round 3: the page in a browser
+
+- **The button for the restart was not there.** The page sends people to Settings to restart, and there the button came
+  only in the tab that had made the change. The bridge knows that its file and what it runs differ, so it draws the
+  button now, and another save on that page does not hide it.
+- **The line on going back to an older version stays** where the settings that were read differ from what a lost save had
+  sent: that save may still be written.
+- **"Nothing is copied yet." is left out** where nothing is to be sent.
+- **The pictures found two more faults, which the harness could not see, since it has no layout.** The button came into the
+  window and was pushed out again, as the cards of the endpoints and of the certificate came in above it: from 730 to 919
+  pixels of 900 within a tenth of a second. The window now stays with it while the page grows, until somebody does
+  something there, and for five seconds at most. And where a browser itself goes to the switch, the header of a narrow
+  window lay over it. The row keeps a margin now.
+
+This round ran on macOS, and the page in Chrome without a window, on a bridge with made-up data: 17 views, each at 1280
+and at 390 pixels, light and dark. The states behind the sign-in were answers put into the page, not a real account.
+
+Each break was made on the committed tree:
+
+| Break | Test |
+|---|---|
+| the button is hidden though the switch waits | three cases of `TestTheRestartThatTheCloudCopySwitchWaitsFor`, two of `TestTheRestartButtonAfterASaveOfTheCloudCopySwitch`, and `TestTheLinksBetweenTheCloudPageAndTheSettings` |
+| it is drawn on a demo bridge, or not for a switch that was turned off (each alone) | the first of these, and for the switch the second too |
+| a save hides it, a save that was settled does not show it, or one that never arrived does (each alone) | the second |
+| the line goes by what was read alone, never goes again, or says that `bridge.yaml` holds the key where nobody knows that, or the page says "what the bridge has saved" of a change that was lost (each alone) | `TestACloudCopySwitchWhoseSaveGotNoAnswer` |
+| the button is not brought into the window, or is not held there, or is held after somebody did something, after the page was left or for ever (each alone) | `TestTheLinksBetweenTheCloudPageAndTheSettings` |
+| the switch keeps less room than the header takes | `TestTheSwitchStandsClearOfTheHeader` |
+| "Nothing is copied yet." stands there again, or leaves its space behind | `TestWhatIsSaidWhereNothingIsToBeSent` |
