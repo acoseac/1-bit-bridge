@@ -473,18 +473,21 @@ func (h *Home) CopyPage(outcome Outcome, after string) (p CopyPage, err error) {
 }
 
 // Comes waits until the copy is in one of states, and answers what it says then. As long
-// as the clock of the test moves on, so does the copy: a day of waits takes its time.
+// as the clock of the test moves on, so does the copy: a day of waits takes its time. One
+// that has been at it for a month of that clock comes to none of them.
 func (h *Home) Comes(states ...string) CopyStatus {
 	h.t.Helper()
-	for by, last := time.Now().Add(giveUp), h.Hands.Now(); ; time.Sleep(time.Millisecond) {
+	began := h.Hands.Now()
+	for by, last := time.Now().Add(giveUp), began; ; time.Sleep(time.Millisecond) {
 		st := h.Copy()
 		if slices.Contains(states, st.State) {
 			return st
 		}
-		if now := h.Hands.Now(); now.After(last) {
+		now := h.Hands.Now()
+		if now.After(last) {
 			by, last = time.Now().Add(giveUp), now
 		}
-		if time.Now().After(by) {
+		if time.Now().After(by) || now.Sub(began) > 30*24*time.Hour {
 			h.t.Fatalf("the copy does not come to %v: %+v", states, st)
 		}
 	}

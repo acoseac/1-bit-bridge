@@ -409,6 +409,48 @@ func TestNoFileIsOpenedPastTheCallersWord(t *testing.T) {
 	}
 }
 
+// TestAStopWhileAFileIsSent, as it is opened for that, read, or looked at once it is sent: that
+// nothing of it can be read any more is no outcome of it. The next run goes on with the session
+// there is, and sends nothing twice.
+func TestAStopWhileAFileIsSent(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		open  int // the first two are for its digest and for the look after that
+		reads bool
+		asks  string
+	}{
+		{"as it is opened", 3, false, "create status a@0 commit"},
+		{"as it is read", 3, true, "create status a@0 commit"},
+		{"as it is looked at", 4, false, "create a@0 status commit"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, l, h := pair(t)
+			h.write("a.flac", "a")
+			batch := h.batch("a.flac")
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+			opens, open := 0, batch[0].Open
+			batch[0].Open = func() (cloudcopy.Handle, error) {
+				if opens++; opens != c.open {
+					return open()
+				}
+				if !c.reads {
+					stop()
+					return nil, ctx.Err()
+				}
+				is, err := open()
+				return through{is, func([]byte, func() (int, error)) (int, error) { stop(); return 0, ctx.Err() }}, err
+			}
+			if results, err := h.send(ctx, batch); err != context.Canceled || outcomes(results) != "unknown" {
+				t.Errorf("the stopped run ended with %v and %+v", err, results)
+			}
+			batch[0].Open = open
+			h.becomes("copied", batch)
+			l.asks(c.asks)
+		})
+	}
+}
+
 // TestAStopInTheLastLook is the caller's, as anywhere else: that the file could not be looked at
 // any more is no outcome of it. The disk keeps what it had before the commit, and the next run
 // hears of the file by asking for that again.

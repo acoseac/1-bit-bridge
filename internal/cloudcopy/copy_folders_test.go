@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -211,4 +212,41 @@ func TestADiskThatHangsInTheLastLook(t *testing.T) {
 			s.ends(nil)
 		})
 	}
+}
+
+// TestAFolderThatIsAwayInTheLastLookOfAComparison, and is back before anything is written down:
+// the copy is paused for it all the same, and the file that was read has no outcome. Once the
+// copy is resumed it comes to its end.
+func TestAFolderThatIsAwayInTheLastLookOfAComparison(t *testing.T) {
+	s := oneOfEach(t)
+	h := s.home
+	moves := func(from, to string) func() {
+		return sync.OnceFunc(func() { should(t, os.Rename(h.At(from), h.At(to))) })
+	}
+	away, back := moves("Music", "elsewhere"), moves("elsewhere", "Music")
+	var closes, calls atomic.Int64
+	h.Opens(func(_ string, open cloudcopy.Handle) cloudcopy.Handle {
+		return watched{Handle: open, shut: func() { closes.Add(1) }}
+	})
+	h.Touches(func(string) {
+		if closes.Load() < 2 { // the file is read for its digest, and looked at after that
+			return
+		}
+		switch calls.Add(1) {
+		case 1: // the last look at the file
+			away()
+		case 2: // and one at its folder, for what that found
+		default:
+			back()
+		}
+	})
+	h.Begin()
+	st := h.Pauses("source-away", "Music")
+	if fates, _ := h.Fates(st); len(fates) != 0 || st.Left.Count != 2 {
+		t.Errorf("the copy came to %v, with %d files left", fates, st.Left.Count)
+	}
+	h.Touches(func(string) {})
+	back()
+	press(t, func() error { return h.Job.ResumeCopy(t.Context(), h.Here()) })
+	s.ends(nil)
 }
