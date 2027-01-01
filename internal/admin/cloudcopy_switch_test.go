@@ -412,9 +412,11 @@ type switchRow struct {
 	says         string
 }
 
-// What the page says of the switch once it has asked the bridge, and where that failed too.
+// What the page says of the switch once it has asked the bridge: where the bridge has what the
+// save sent, where it has not, or not yet, and where the question got no answer either.
 const (
 	shownAsSaved = `"Copy music to 1-bit Cloud" shows what the bridge has saved.`
+	shownForNow  = `"Copy music to 1-bit Cloud" shows how it stood a moment ago. Your change may still come through: load this page again to see.`
 	loadAgain    = `Load this page again to see whether "Copy music to 1-bit Cloud" is on.`
 )
 
@@ -451,7 +453,7 @@ func (tc switchCase) run(t *testing.T) []settingsFormSave {
 		box := save.Ticks["cloudCopyEnabled"]
 		got := switchRow{save.Sent["cloudCopyEnabled"], box.On, box.Held, !line.Hidden,
 			!line.Hidden && advice.Value != "" && !advice.Hidden, save.Reads, ""}
-		for _, words := range []string{shownAsSaved, loadAgain} {
+		for _, words := range []string{shownAsSaved, shownForNow, loadAgain} {
 			if strings.Contains(save.Says, words) {
 				got.says += words
 			}
@@ -502,11 +504,13 @@ func TestTheCloudCopyRowFollowsASave(t *testing.T) {
 // switch on again by itself. Where the bridge doesn't say either, the box is held, every
 // save leaves the switch out, and the page says to load it again, until a later save has
 // heard how it stands. Meanwhile the file may hold the key, so the line on going back to an
-// older version stands, also where it was hidden before.
+// older version stands, also where it was hidden before. It stays where the bridge says
+// something else than what the save sent: that save may still be on its way into the file, and
+// the page says no more than how the switch stood when it asked.
 func TestACloudCopySwitchWhoseSaveGotNoAnswer(t *testing.T) {
 	const thenTheName = ", libraryName=Attic, save"
 	unknown := switchRow{on: true, held: true, line: true, asked: 1, says: loadAgain}
-	on, off := switchRow{on: true, line: true}, switchRow{}
+	on, off := switchRow{on: true, line: true}, switchRow{line: true}
 	// lost is the row after a save that sent the switch and heard nothing.
 	lost := func(sent bool, then switchRow) switchRow {
 		then.sent, then.asked = sent, 1
@@ -515,33 +519,42 @@ func TestACloudCopySwitchWhoseSaveGotNoAnswer(t *testing.T) {
 		}
 		return then
 	}
+	// notYet is the row where the bridge says something else than what the save sent.
+	notYet := func(row switchRow) switchRow {
+		row.says = shownForNow
+		return row
+	}
 	for _, tc := range []switchCase{
 		{name: "an on that was written, and turned off by another window",
 			steps: "the switch, send, lose 1, off elsewhere" + thenTheName, want: []switchRow{lost(true, on), on}},
 		{name: "an on that another window turned off before this one gave up on it",
-			steps: "the switch, send, off elsewhere, lose 1" + thenTheName, want: []switchRow{lost(true, off), off}},
+			steps: "the switch, send, off elsewhere, lose 1" + thenTheName, want: []switchRow{lost(true, notYet(off)), off}},
 		{name: "an on that never reached the bridge", steps: "the switch, cut" + thenTheName,
-			want: []switchRow{lost(true, off), off}},
+			want: []switchRow{lost(true, notYet(off)), off}},
+		{name: "an on that the bridge writes only after it was asked", steps: "the switch, cut, late 1" + thenTheName,
+			want: []switchRow{lost(true, notYet(off)), off}, filed: true},
+		{name: "an on that the bridge had not when it was asked, turned on again and off", steps: "the switch, cut, the switch, save, the switch, save",
+			want: []switchRow{lost(true, notYet(off)), {sent: true, on: true, line: true}, {sent: false}}},
 		{name: "an on that was written, and its box cleared", steps: "the switch, send, lose 1, the switch, save",
 			want: []switchRow{lost(true, on), {sent: false}}},
 		{name: "an off that was written", file: cloudCopyIsOn, steps: "the switch, send, lose 1" + thenTheName,
 			want: []switchRow{lost(false, switchRow{line: true}), {line: true}}},
 		{name: "an off that never reached the bridge", file: cloudCopyIsOn, steps: "the switch, cut" + thenTheName,
-			want: []switchRow{lost(false, on), on}, filed: true},
+			want: []switchRow{lost(false, notYet(on)), on}, filed: true},
 		{name: "an on that never reached a bridge whose file holds the key", file: cloudCopyIsOn, variable: "false",
-			steps: "the switch, cut", want: []switchRow{lost(true, switchRow{line: true, advice: true})}, filed: true},
+			steps: "the switch, cut", want: []switchRow{lost(true, notYet(switchRow{line: true, advice: true}))}, filed: true},
 		{name: "a failure of the bridge's own", steps: `the switch, send, answer 1 500 {"error":"save-config"}, off elsewhere` + thenTheName,
 			want: []switchRow{lost(true, on), on}},
 		{name: "an answer that is not the bridge's", steps: "the switch, send, answer 1 404 <html>, off elsewhere" + thenTheName,
 			want: []switchRow{lost(true, on), on}},
 		{name: "an on that was written, and the bridge not heard after it",
 			steps: "the switch, reads fail, send, lose 1, off elsewhere" + thenTheName + ", reads work, libraryName=Cellar, save, the switch, save",
-			want:  []switchRow{lost(true, unknown), unknown, {asked: 1, says: shownAsSaved}, {sent: true, on: true, line: true}}, filed: true},
+			want:  []switchRow{lost(true, unknown), unknown, {line: true, asked: 1, says: shownForNow}, {sent: true, on: true, line: true}}, filed: true},
 		{name: "an on that never reached the bridge, and the bridge not heard after it",
 			steps: "the switch, reads fail, cut" + thenTheName, want: []switchRow{lost(true, unknown), unknown}},
 		{name: "an on that never reached a bridge whose file holds the key, and the bridge not heard after it", file: cloudCopyIsOn, variable: "false",
 			steps: "the switch, reads fail, cut, reads work" + thenTheName,
-			want:  []switchRow{lost(true, unknown), {line: true, advice: true, asked: 1, says: shownAsSaved}}, filed: true},
+			want:  []switchRow{lost(true, unknown), {line: true, advice: true, asked: 1, says: shownForNow}}, filed: true},
 		{name: "an answer about the settings that leaves the switch out",
 			steps: "the switch, reads odd, send, lose 1" + thenTheName, want: []switchRow{lost(true, unknown), unknown}, filed: true},
 		{name: "a save of something else that got no answer", file: cloudCopyIsOn, steps: "libraryName=Attic, send, lose 1",

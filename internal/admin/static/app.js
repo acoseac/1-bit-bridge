@@ -5540,8 +5540,12 @@ function buildSettingsPayload(form, fd, enrichBases, keepUnconfirmed) {
 // save, and the end of each save asks again.
 //
 // The line on going back to an older version is there while bridge.yaml holds the
-// key, or may. Its advice to take the key out by hand holds for the file that the
-// page was opened over, until a save has changed that.
+// key, or may. Where the bridge says something else than what the save sent, that
+// proves nothing of the file: the save can have been overtaken by the question and
+// still be on its way into it, so the line stays until another save has settled
+// that, and the page says no more than how the switch stood. Its advice to take the
+// key out by hand holds for the file that the page was opened over, until a save has
+// changed that.
 //
 // A save whose answer got lost and that the bridge has all the same waits for a
 // restart like any other, which restartWaits is told.
@@ -5550,10 +5554,11 @@ function cloudCopySwitch(form, restartWaits) {
   const line = document.getElementById("cloud-copy-rollback");
   const advice = document.getElementById("cloud-copy-filed");
   let filed = line?.hidden === false;
+  let coming = false; // that a save which the bridge had not when it was asked may still be written
   let doubt = null; // stands for the save that got no answer, until the bridge was heard
   const showLines = () => {
-    line.hidden = !filed && !doubt;
-    if (advice) advice.hidden = Boolean(doubt);
+    line.hidden = !filed && !coming && !doubt;
+    if (advice) advice.hidden = !filed || Boolean(doubt);
   };
   const show = (on, written) => {
     doubt = null;
@@ -5561,6 +5566,7 @@ function cloudCopySwitch(form, restartWaits) {
     setDisabled(box, false);
     if (on || written) {
       filed = on;
+      coming = false;
       advice?.remove();
     }
     showLines();
@@ -5588,12 +5594,15 @@ function cloudCopySwitch(form, restartWaits) {
       }
       if (doubt && doubt !== about) return; // this answer is older than the save in doubt now
       if (doubt && typeof on === "boolean") {
+        about.came = on === about.sent;
+        if (about.came) restartWaits();
+        else coming = true;
         show(on, false); // which ends the doubt
-        if (on === about.sent) restartWaits();
       }
       if (doubt) showLines();
       const words = doubt ? 'Load this page again to see whether "Copy music to 1-bit Cloud" is on.'
-        : '"Copy music to 1-bit Cloud" shows what the bridge has saved.';
+        : about.came ? '"Copy music to 1-bit Cloud" shows what the bridge has saved.'
+        : '"Copy music to 1-bit Cloud" shows how it stood a moment ago. Your change may still come through: load this page again to see.';
       if (msg.textContent === said) msg.textContent = `${said}${/[.!?]$/.test(said) ? "" : "."} ${words}`;
     },
   };
