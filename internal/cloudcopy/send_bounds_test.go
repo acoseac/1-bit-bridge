@@ -230,7 +230,10 @@ func (c *counting) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // TestMemoryDoesNotGrowWithAFile sends a file of 1 GiB, which nobody has on a
-// disk, and looks at the heap at every pause.
+// disk, and looks now and then at what is live on the heap. Garbage does not count:
+// there is the more of it the more is live, and the connections that the tests before
+// this one have closed stay live for half a minute and more. As these go, the growth
+// is counted from the least there was.
 func TestMemoryDoesNotGrowWithAFile(t *testing.T) {
 	size := int64(1 << 30)
 	if testing.Short() {
@@ -257,9 +260,8 @@ func TestMemoryDoesNotGrowWithAFile(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	heap := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
-	now := func() uint64 { metrics.Read(heap); return heap[0].Value.Uint64() }
-	runtime.GC()
-	before, most, looks := now(), uint64(0), 0
+	live := func() uint64 { runtime.GC(); metrics.Read(heap); return heap[0].Value.Uint64() }
+	least, grown, looks := live(), uint64(0), 0
 	results, err := cloudcopy.Send(t.Context(), cloudcopy.Batch{
 		Files: []cloudcopy.BatchFile{{Name: "big.wav", Seen: seen, Open: open}},
 		Library: func() (cloudcopy.Library, string, bool) {
@@ -267,7 +269,13 @@ func TestMemoryDoesNotGrowWithAFile(t *testing.T) {
 		},
 		SaveRecord: func(cloudcopy.SessionRecord) error { return nil },
 		Next:       func(context.Context) error { return nil },
-		Pause:      func(context.Context) { most = max(most, now()); looks++ },
+		Pause: func(context.Context) {
+			if looks++; looks%32 == 0 {
+				is := live()
+				least = min(least, is)
+				grown = max(grown, is-least)
+			}
+		},
 		Sleep: func(context.Context, time.Duration, cloudcopy.SessionError) {
 			t.Error("there was something to wait for")
 		},
@@ -280,7 +288,6 @@ func TestMemoryDoesNotGrowWithAFile(t *testing.T) {
 	if want := int(size>>20+1) + int(size>>22); looks != want || library.one != 4<<20 {
 		t.Errorf("there were %d pauses, want %d, and the largest chunk had %d bytes", looks, want, library.one)
 	}
-	grown := int64(most) - int64(before)
 	t.Logf("the heap grew by %d KiB over a file of %d MiB", grown>>10, size>>20)
 	if grown > 64<<20 {
 		t.Errorf("the heap grew by %d MiB over a file of %d MiB", grown>>20, size>>20)

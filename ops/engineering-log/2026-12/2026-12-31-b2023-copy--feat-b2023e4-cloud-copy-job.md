@@ -167,8 +167,12 @@ Three tests had shown less than they said:
 
 All three were counted on Linux. Where the bridge does not die again, the copy had come to its end before that.
 
-One test of round 1 failed in 2 of 400 runs: it did not wait for the sign-out that it asks for
-(`TestASignOutRightAfterAPress`). It does now, and did not fail in 2,000.
+Two tests failed by chance. `TestASignOutRightAfterAPress` did in 2 of 400 runs, since it did not wait for the sign-out
+that it asks for. It does now, and did not fail in 2,000. `TestMemoryDoesNotGrowWithAFile` did once, in the last check
+with the race detector. It counted garbage too, and the more is live, the more of that the collector lets add up. The
+connections that earlier tests have closed stay live for half a minute and more: 171 MiB, when all tests ran in one
+process. It looks at what is live now, which grows by 6 to 9 MiB over a file of 1 GiB, and an engine that keeps an eighth
+of each chunk is seen.
 
 The breaks of this round, each alone and on a copy as before:
 
