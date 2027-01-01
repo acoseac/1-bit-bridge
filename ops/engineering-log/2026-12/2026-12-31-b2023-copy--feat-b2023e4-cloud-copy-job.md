@@ -59,8 +59,8 @@ be called back from here. And somebody reads "Copied", and deletes the only good
 
 ### What the code needed for it
 
-- A read that was given up can still write into its buffer. So each read of a file for the engine goes into a buffer that
-  is dropped with it, and is copied from there.
+- A read that was given up can still write into its buffer. So a file is read into a buffer of the copy's own, and what
+  the engine gets is copied from there. Such a read ends that go at the copy, and the next one has another buffer.
 - The engine opened a file through its caller, and the caller went by the path. It now opens below the library folder
   (`os.Root`), and looks for links once the file is open, so none can come in between.
 - Whoever pressed is answered in the same step that shows the new state. Before that, a plan that was begun right after a
@@ -74,11 +74,11 @@ itself. One scene has every outcome that needs no fault of the library: a song t
 is stored late, compared files that are the same, another one or gone, one that changed and one that is away for good. A
 copy of it takes 114 steps: the moments before and after each write and each request. The tests end the bridge at each of
 them, once more a few steps later, and pause, cancel and sign out at each. Every time the copy has to come to the same
-end: no byte sent twice, no session left behind, no file called copied by another word or at another time than the disk
-had.
+end: no byte sent twice, and no file called copied by another word or at another time than the disk had.
 
-With the race detector they take every 17th of these cases, and every 7th on Windows. All of them together had cost 857
-seconds of processor time there, against 318 for all the tests from before.
+With the race detector they take every 17th of these cases, and on Windows every 7th, and besides the first of each kind
+of step that this passes over. All of them together had cost 857 seconds of processor time with the race detector,
+against 318 for all the tests from before.
 
 The bookkeeping alone, in a database of 200,000 files (`TestALargeCopy`): 10,000 were left and 20,000 received, which
 the library was asked about three times, and one small file was sent. That took 0.7 seconds and 332 writes, on a file
@@ -121,12 +121,92 @@ Three faults came out of these tests while the copy was built. A library folder 
 had other files of its batch sent twice. An unknown refusal of the library in a check counted as not reached. And a copy
 that was cancelled in its later tries could not be begun again.
 
+### Round 2: what the review found
+
+- **A file that was copied before a restart could become "not known", and lose its time.** Where its record held another
+  file that was still to be sent, the run never came to read the copied ones once more, and answered without them. Every
+  run does that now before it answers, and the file keeps its first time.
+- **The library's last word counts, also on the files of an earlier run.** A commit that is asked for again after a
+  restart speaks of them once more. That was passed over, and a file stayed "copied" that was gone there by then, or had
+  other bytes.
+- **What the tidying keeps goes by the copy on the disk.** It went by the one that is shown. So a new copy whose first
+  write failed cost the last one its files, and after a restart nothing could be read any more. Which copy is on the disk
+  is said now by a write that went through, by the reading at the start and by a sign-out, and by no press.
+- **Whether the plan still holds is asked after each wait, and before each file is opened.** Hours can lie between the
+  look before a batch and the last of its files: a wait for room, or the files before it. Music went out of a library
+  folder that had been taken out of the bridge meanwhile. A file that is being sent goes on to its end.
+- **What ended a reading wins over what was found after it.** A disk that hung in the last look left its files
+  `unreadable`, and the reason was lost. Now the copy pauses with the folder for its reason, and the next run settles
+  these files from the record.
+- **"Paused" is a promise about the next start, so it is said once the disk has it.** It was shown at the press, also
+  while the write failed or hung, and a restart then went on with the copy. Until the write is through the state is
+  `pausing`, whoever paused the copy, and it is tried again as a cancel's is.
+- **A close can hang as well.** It was the one call to a disk of the music without a bound, and held up a cancel and a
+  sign-out. It has the bound of the others now. Where that gives up before the close has begun, the close goes beside it,
+  so that every file is closed, and once.
+- **A chunk that arrived without its answer is a step forward.** The day after which a copy pauses had run on through it.
+
+One question had no fault behind it: whether a read that was given up can write into a buffer that somebody reads. Each
+ends that go at the copy, and of the 36 that the tests of the package give up none is followed by another read of the same
+go. That stayed as it was, and has a test.
+
+Three tests had shown less than they said:
+
+- The links that took a file's place named their target by its whole path, and `os.Root` follows none of these, so that
+  check could not have failed. There are others beside them now that name it from where they lie, and every chunk that
+  went out has to be the plan's file.
+- The database of another version lacked tables as well. It is one now that the bridge made itself, with another number.
+- With the race detector no death, pause, cancel or sign-out had come right after a write: none of the steps that it took
+  was one. The tests count now at which kind of step the end really came, and fail where one kind had none:
+
+| The ends that came, of the cases taken | the bridge dies | dies again | pause, cancel and sign-out, each |
+|---|---|---|---|
+| with the race detector | 8 of 8 | 6 of 7 | 8 of 8 |
+| the choice for Windows | 17 of 17 | 15 of 16 | 17 of 17 |
+| the choice for macOS, and Linux without the detector | 114 of 114 | 107 of 114 | 114 of 114 |
+
+All three were counted on Linux. Where the bridge does not die again, the copy had come to its end before that.
+
+One test of round 1 failed in 2 of 400 runs: it did not wait for the sign-out that it asks for
+(`TestASignOutRightAfterAPress`). It does now, and did not fail in 2,000.
+
+The breaks of this round, each alone and on a copy as before:
+
+| Break | Test |
+|---|---|
+| what was copied before a restart is not read again | `TestARestartWithAFileStillToSettle` |
+| nor judged anew by the commit | `TestARestartWithAFileStillToSettle`, `TestARestartWithAFileThatWasReceived` and `TestTheBridgeDiesBeforeABatchIsWrittenDown` |
+| a word that the library repeats is dated anew | the same three |
+| a press says which copy is on the disk | `TestTheCopyOnTheDiskKeepsItsFiles`, `TestAResumeThatTheDiskDoesNotTake` and `TestTheConsolePausesACopy` |
+| a write does not say it | the same three and `TestACopyWhoseFirstWriteFailsLeavesTheLastOne` |
+| the plan is not asked about after a wait | `TestNoMusicGoesOutOfAFolderThatWasTakenOut` |
+| nor by the copy before a file is opened | `TestNoMusicGoesOutOfAFolderThatWasTakenOut`, `TestNoFileIsComparedOutOfAFolderThatWasTakenOut` and `TestAPlanThatDoesNotHoldStopsTheCopy` |
+| the engine opens a file unasked | `TestNoFileIsOpenedPastTheCallersWord`, `TestTheStepsOfARun` and two more |
+| the library is asked for its room before each file | `TestFoldersThatStayHaveNothingMoreAsked` |
+| what ended a reading is lost in the last look | `TestADiskThatHangsInTheLastLook` and `TestAStopInTheLastLook` |
+| and after a comparison | `TestAFolderThatIsAwayInTheLastLookOfAComparison` |
+| what is found after a stop counts | `TestAStopWhileAFileIsSent` |
+| `pausing` is shown as `paused` | `TestAPauseThatTheDiskDoesNotHave`, `TestAPauseAtAnyMoment` and eleven more |
+| a close has no bound | `TestACloseThatHangs` and `TestAFileIsClosedBesideACallThatHangs` |
+| a close that was given up first never begins | `TestAFileIsClosedOnce` and `TestAFileIsClosedBesideACallThatHangs` |
+| a close is made again while it hangs | `TestACloseThatHangs` |
+| a chunk that arrived without its answer is no step | `TestAChunkThatArrivedWithoutItsAnswer` and `TestAStepForwardWhoseAnswerIsLost` |
+| a run's first look at its session is one | `TestAChunkThatArrivedWithoutItsAnswer` |
+| what is opened is not held to what was seen | `TestAFileThatChangesInACopyIsNotCalledCopied` |
+| the next go at the copy reads into the same buffer | `TestAReadingThatComesBackLate` |
+| no end comes at one kind of step | `TestTheBridgeCanDieAnywhereInACopy`, `TestAPauseAtAnyMoment`, `TestACancelAtAnyMoment` and `TestASignOutAtAnyMoment` |
+
+The reason after a comparison, what is found after a stop, and the close that is made again had stayed green at first.
+The small program broke each changed line of this round too. Of the 94 breaks that could be built three are seen by no
+test: a write that is spared where another press was faster, a guard beside the end of the reading, and a comparison of
+two plans that cannot differ there.
+
 ### Left open
 
 - What is exchanged before a file is first opened, and keeps its size and its time, goes unseen.
 - The day without a step forward is counted from the first wait, and begins anew with a restart.
 - Files that are under way at a cancel get no outcome. They count as left, and another copy of the same plan takes them.
-- `PROTOCOL.md` has a sender stop with a file that is complete and fails at a second commit. Here that holds once two
-  commits in a row have settled nothing.
+- A session can stay at the library: where the answer to its create never came, where the one request that ends it did not
+  arrive, and after a sign-out. The library removes it itself once it took no chunk for a day.
 - Not tried: a library across the internet, or one on remote storage. For Windows and macOS the code was built and vetted
   here, and not run.

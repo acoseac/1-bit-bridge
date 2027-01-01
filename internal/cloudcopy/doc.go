@@ -25,11 +25,11 @@
 // folders and one state of the index, asked again whenever it is shown (stale).
 //
 // Four hold in the copy. It sends what the one plan that the press named calls to
-// send, and nothing else: a file that the library had by a receipt is compared, and
-// never sent. "Copied" is said of a file only once the library has stored its bytes
-// and a last look at home has found it unchanged, and it keeps the time at which it
-// was said. What the next step goes by is on the disk before that step, so that after
-// a crash no file is sent again that has arrived, and no copy goes on that was
-// cancelled. And no press and no sign-out waits for a request, for a disk of the
-// music or for somebody who listens.
+// send, for as long as that plan holds, and nothing else: a file that the library had
+// by a receipt is compared, and never sent. "Copied" is said of a file only once the
+// library has stored its bytes and a last look at home has found it unchanged, and it
+// keeps the time at which it was said. What the next step goes by is on the disk
+// before that step, so that after a crash no file is sent again that has arrived, and
+// no copy goes on that was called paused or cancelled. And no press and no sign-out
+// waits for a request, for a disk of the music or for somebody who listens.
 package cloudcopy
