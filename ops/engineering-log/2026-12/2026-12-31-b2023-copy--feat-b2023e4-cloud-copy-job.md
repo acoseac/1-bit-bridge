@@ -248,6 +248,8 @@ The breaks of this round, each alone, on a copy as before and with the whole pac
 | every disk that fails is a folder that was taken out | the same and eight more |
 | the plan is asked about after a look that succeeds too | `TestLibraryFoldersChangedInACopy` |
 
+The small program broke each changed line of this round as well: 13 breaks, and the tests see every one.
+
 One thing no test of the package can show: that it is asked for a press once a press ends the context again, and not just
 before. Nothing lies between the two at which a test could press. With a step put there for a trial, the press was lost
 in each of 50 runs where the question came before, and in none where it came after.
