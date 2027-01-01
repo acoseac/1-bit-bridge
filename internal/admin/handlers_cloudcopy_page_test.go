@@ -5,7 +5,9 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -139,6 +141,28 @@ func TestWhereTheCloudPageSendsToInTheSettings(t *testing.T) {
 		if back == nil || railAttr(back, "href") != "/cloud" || !htmlHasAttr(back, "data-boost") {
 			t.Errorf("switched on %t: beside the switch there is no link to the page that the console follows itself", enabled)
 		}
+	}
+}
+
+// TestTheSwitchStandsClearOfTheHeader where the browser itself goes to it, as it does in a new
+// tab: it puts the row at the top of the window, where the header of a narrow one (65 pixels)
+// lies over it. The margin is in rem, since the header grows with the letters.
+func TestTheSwitchStandsClearOfTheHeader(t *testing.T) {
+	rules, err := cssRuleList(readCSSNoComments(t, "static/app.css"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var room float64
+	for _, r := range rules {
+		if normSelector(r.sel) != "#settings-cloud-copy" {
+			continue
+		}
+		if m := regexp.MustCompile(`scroll-margin-top:\s*([0-9.]+)rem`).FindStringSubmatch(r.body); m != nil {
+			room, _ = strconv.ParseFloat(m[1], 64)
+		}
+	}
+	if room*16 < 65+8 {
+		t.Errorf("the switch in Settings keeps %g rem from the top of the window, and the header covers 65 pixels there", room)
 	}
 }
 
