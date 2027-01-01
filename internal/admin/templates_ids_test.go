@@ -119,7 +119,7 @@ func TestRenderedPagesHaveNoDuplicateIDs(t *testing.T) {
 	pages := append([]string{
 		"/", "/stats", "/library", "/library/duplicates",
 		"/jobs", "/devices", "/upnp", "/data", "/settings",
-		"/diagnostics", "/login",
+		"/diagnostics", "/cloud", "/login",
 	}, playerRoutes...)
 
 	for _, p := range pages {

@@ -163,14 +163,14 @@
            bridge.yaml writes, never by the switch in effect, which a variable
            can turn either way; app.js shows and hides it after a save. */}}
       {{if .Data.CloudCopy.Offered}}
-      <div class="field">
+      <div class="field" id="settings-cloud-copy">
         <label class="checkbox">
           <input name="cloudCopyEnabled" type="checkbox" role="switch" {{if .Data.CloudCopyEnabled}}checked{{end}}>
           Copy music to 1-bit Cloud <span class="badge warn">restart</span>
         </label>
         <small class="hint">
           Lets you copy music from this bridge to your library in 1-bit Cloud, on
-          the <a href="/cloud">1-bit Cloud page</a>. Off by default, and nothing
+          the <a href="/cloud">1-bit Cloud page</a>. Off by default, and no music
           is sent before you sign in there and start a copy. A change takes effect
           after a restart. Where the <code>BRIDGE_CLOUD_COPY_ENABLED</code>
           environment variable is set, it sets this switch at every start; a save

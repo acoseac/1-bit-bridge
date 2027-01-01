@@ -79,6 +79,7 @@ func TestEveryControlTakesAFingerWhereACoarsePointerIs(t *testing.T) {
 			{`input[type="radio"]`, "width", "24px"}, {`input[type="radio"]`, "height", "24px"},
 			{`label:has(> input[type="radio"])`, "min-height", "44px"},
 			{`td > input[type="radio"]`, "width", "44px"}, {`td > input[type="radio"]`, "height", "44px"},
+			{"label.cloud-tick", "min-height", "44px"}, {"#cloud-search", "min-height", "44px"},
 			{".upnp-upstream-actions", "gap", "var(--space-2)"},
 			{"div.row-actions", "display", "flex"}, {"div.row-actions", "flex-wrap", "wrap"},
 			{"div.row-actions", "gap", "var(--space-2)"},

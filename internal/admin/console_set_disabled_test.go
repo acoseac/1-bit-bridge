@@ -417,11 +417,15 @@ func enclosingJSFunction(before string) string {
 	return all[len(all)-1][1] + "()"
 }
 
-// consoleScripts are the console's own scripts: app.js, and the player's
-// modules beside it, whose controls reach the same helper through ui.js.
+// consoleScripts are the console's own scripts: app.js, the 1-bit Cloud page's
+// script, which calls its helpers, and the player's modules, whose controls
+// reach the same helper through ui.js.
 func consoleScripts(t *testing.T) map[string]string {
 	t.Helper()
-	files := map[string]string{"static/app.js": readFile(t, "static/app.js")}
+	files := map[string]string{
+		"static/app.js":   readFile(t, "static/app.js"),
+		"static/cloud.js": readFile(t, "static/cloud.js"),
+	}
 	entries, err := os.ReadDir("static/player")
 	if err != nil {
 		t.Fatal(err)

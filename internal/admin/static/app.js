@@ -10026,6 +10026,7 @@ function dispatchPageInit(tab) {
     case "stats": initStats(); break;
     case "library": initLibrary(); break;
     case "upload": initUpload(); break;
+    case "cloud": initCloud(); break;
     case "duplicates": initDuplicates(); break;
     case "jobs": initJobs(); break;
     case "devices": initDevices(); break;

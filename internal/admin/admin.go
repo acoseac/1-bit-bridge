@@ -1984,6 +1984,7 @@ var pages = map[string]string{
 	"stats":       "dashboard.html",
 	"library":     "library.html",
 	"upload":      "upload.html",
+	"cloud":       "cloud.html",
 	"duplicates":  "duplicates.html",
 	"jobs":        "jobs.html",
 	"devices":     "devices.html",
@@ -2062,6 +2063,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /stats", s.pageStats)
 	mux.HandleFunc("GET /library", s.pageLibrary)
 	mux.HandleFunc("GET /upload", s.pageUpload)
+	mux.HandleFunc("GET /cloud", s.pageCloud)
 	mux.HandleFunc("GET /library/inspector", redirectRetiredInspector)
 	mux.HandleFunc("GET /library/duplicates", s.pageDuplicates)
 	mux.HandleFunc("GET /jobs", s.pageJobs)
