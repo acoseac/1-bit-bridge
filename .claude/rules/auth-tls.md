@@ -446,6 +446,20 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   Continue. Negative control: putting the redeem back on the GET turns exactly
   eight of the fourteen ticket tests red (`TestOpeningTheLinkDoesNotSpendIt`
   drives three navigation-shaped previews before the click).
+- **A managed bridge's sign-in page says where its owner's way in is, and every
+  other bridge's two pages stay byte for byte what they were** (2027-01-01,
+  backlog B2058). A hosted library's owner signed up in the app and has no
+  password, so when `managedDeployment()` is true `login.html` sends them to the
+  app, folds the operator's form in a closed `<details>`, and
+  `staleLinkNoticeManaged` names the app and the operator both (an operator
+  mints links in a shell there too); `login_ticket.html` changes its hint's
+  sentence alone. **Managed is no proof of 1-bit Cloud**: the hint begins with
+  "If", and neither page says what is managed, whether uploads work, or whose
+  account it is. Keep every addition inside an `.Managed` branch:
+  `TestASelfHostedBridgesSignInPagesAreTheBaseline` holds the others to
+  `internal/admin/testdata/login/`, captured before the change, and the hosted
+  pages are tested as that baseline with its listed words replaced, so a fact a
+  stranger did not see before turns it red.
 - **The interstitial is served under `Referrer-Policy: strict-origin`, NEVER
   `no-referrer` — a form POST from a `no-referrer` page carries
   `Origin: null`, and the CSRF guard refuses the Continue button** (2026-09-12,
