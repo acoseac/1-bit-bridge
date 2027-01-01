@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -131,6 +132,10 @@ func TestThePoolDropsTheRowOfARecordingItsSourceReplaced(t *testing.T) {
 			ctx := context.Background()
 			const rel = "A/B/01.flac"
 			putTrack(t, s, rel)
+			abs := filepath.Join(t.TempDir(), "01.flac")
+			if err := writeVersion(abs, tc.offered); err != nil {
+				t.Fatal(err)
+			}
 			if err := s.UpsertAnalysis(ctx, manifest.AnalysisRow{
 				SourcePath: rel, SourceSize: tc.measured.SizeBytes, SourceMTimeNS: tc.measured.MTimeNS,
 				WaveformPath: "/w/01.waveform.bin", WaveformTag: "deadbeef", WaveformSize: 42,
@@ -138,16 +143,12 @@ func TestThePoolDropsTheRowOfARecordingItsSourceReplaced(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			p := NewPool(s, 1, 4,
-				WithFsync(noFsync),
-				WithRunner(func(context.Context, AnalyzeSpec) (Result, error) {
-					return Result{}, markUnreadable(errors.New("sox: source appears truncated"))
-				}))
+			p := NewPool(s, 1, 4, WithFsync(noFsync), WithRunner(aDecoderRefuses))
 			defer p.Stop()
 
 			for sweep := uint64(1); sweep <= 3; sweep++ {
 				if err := p.Enqueue(AnalyzeSpec{
-					SourceLibraryRel: rel, SourceAbsPath: "/lib/" + rel,
+					SourceLibraryRel: rel, SourceAbsPath: abs,
 					SourceSize: tc.offered.SizeBytes, SourceMTimeNS: tc.offered.MTimeNS,
 				}); err != nil {
 					t.Fatal(err)

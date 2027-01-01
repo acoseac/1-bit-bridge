@@ -3,6 +3,7 @@ package analyze
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -119,6 +120,9 @@ type Pool struct {
 	// (WithLiveGate). Nil reads as open: `bridge analyze` builds its own
 	// pool, with none, for a run the operator asked for.
 	liveGate func() bool
+	// openSource is for a test of a source that cannot be opened or read, as
+	// RepairSpec.open is. Nothing in the pool opens a source yet.
+	openSource func(path string) (io.ReadCloser, error)
 
 	// Coalescing state-change publisher: a single long-lived goroutine
 	// drains a cap-1 channel and invokes the wired callback. Nothing in

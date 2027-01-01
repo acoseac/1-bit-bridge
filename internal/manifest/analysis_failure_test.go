@@ -6,8 +6,12 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/acoseac/1-bit-bridge/internal/sqlitetest"
 )
 
 // TestAnalysisFailureThresholdMirrorsSQL is the variant-debounce guard's twin:
@@ -961,6 +965,23 @@ func TestAScannerThatIsBehindDropsNothing(t *testing.T) {
 	}
 }
 
+// TestThreeVersionsAtOnceDropTheRowAtTheThirdRefusal: a scanner can be two
+// versions behind. The row is of the recording that was measured, the track's
+// row of the file that came after it, and the file just refused is a third. The
+// values are right for neither of the two files, so they go.
+func TestThreeVersionsAtOnceDropTheRowAtTheThirdRefusal(t *testing.T) {
+	s, song, _, _ := replacedSong(t) // the row is of one version, the track of a second
+	third := SourceVersion{7000, 9999}
+	refuse(t, s, song, third, analysisFailureThreshold-1)
+	if analysisOf(t, s, song) == nil {
+		t.Fatal("the row went before the third refusal")
+	}
+	refuse(t, s, song, third, 1)
+	if analysisOf(t, s, song) != nil {
+		t.Error("a row of neither the track's version nor the refused one is there after the third refusal")
+	}
+}
+
 // TestAValueOfTheFilesOwnTagsOutlivesTheDrop: a loudness the file's tags name is
 // on the track's own row, which the drop does not touch.
 func TestAValueOfTheFilesOwnTagsOutlivesTheDrop(t *testing.T) {
@@ -1066,5 +1087,124 @@ func TestTheStrikeTheDropAndTheStampAreOneWrite(t *testing.T) {
 	refuse(t, s, song, cut, 1) // the fourth drops nothing and says nothing
 	if len(told) != 1 || told[0] != indexedAtOf(t, s, song) {
 		t.Errorf("the library notices were %v, want one, of the song's new stamp %d", told, indexedAtOf(t, s, song))
+	}
+}
+
+// startHeld starts run on a goroutine, which something the test holds stops on
+// its way, and answers the channel that closes once run has returned. However
+// the test ends, it calls letGo and waits for run before the store is closed
+// under it. letGo is called once more where the test has called it already.
+func startHeld(t *testing.T, letGo, run func()) <-chan struct{} {
+	t.Helper()
+	done := make(chan struct{})
+	t.Cleanup(func() {
+		letGo()
+		select {
+		case <-done:
+		case <-time.After(30 * time.Second):
+			t.Error("the held call did not finish within 30s of being let go")
+		}
+	})
+	go func() {
+		defer close(done)
+		run()
+	}()
+	return done
+}
+
+// TestTheDropIsStampedAfterASyncThatBeganWhileItWaited: a phone's next cursor
+// is its own clock as its sync begins, and the list it reads then waits for no
+// writer. So a sync can begin while a refusal waits for the store's lock, and
+// read the values that the refusal then drops. That phone hears of the drop
+// only where the stamp is later than its cursor.
+func TestTheDropIsStampedAfterASyncThatBeganWhileItWaited(t *testing.T) {
+	s, song, _, cut := replacedSong(t)
+	refuse(t, s, song, cut, analysisFailureThreshold-1)
+
+	var clock atomic.Int64
+	clock.Store(time.Now().Add(time.Hour).UnixNano()) // past every stamp in the library
+	read := make(chan struct{})
+	var once sync.Once
+	s.now = func() time.Time {
+		at := time.Unix(0, clock.Load())
+		once.Do(func() { close(read) })
+		return at
+	}
+	s.mu.Lock() // another writer's
+	letGo := sync.OnceFunc(s.mu.Unlock)
+	var strikes int
+	var err error
+	done := startHeld(t, letGo, func() {
+		strikes, err = s.RecordAnalysisFailure(context.Background(), song, "sox: truncated", cut)
+	})
+	waitForSignal(t, read, "the refusal read no clock while another writer held the lock, so there is nothing here that could be stamped too early")
+
+	cursor := time.Unix(0, clock.Add(int64(time.Second)))
+	if tr := listedSince(t, s, song, nil); tr == nil || measuredValues(tr) == measuredValues(&Track{}) {
+		t.Fatal("the sync that began meanwhile reads nothing of the old recording, so it has nothing to hear of")
+	}
+	clock.Add(int64(time.Second))
+	letGo()
+	waitForSignal(t, done, "the refusal did not finish once the lock was free")
+
+	if err != nil || strikes != analysisFailureThreshold {
+		t.Fatalf("the refusal = (%d, %v), want the third", strikes, err)
+	}
+	if analysisOf(t, s, song) != nil {
+		t.Fatal("the third refusal dropped nothing, so there is no stamp to judge")
+	}
+	if got := indexedAtOf(t, s, song); got <= cursor.UnixNano() {
+		t.Errorf("the drop is stamped %v before the cursor of a sync that read the old values", cursor.Sub(time.Unix(0, got)))
+	}
+	if listedSince(t, s, song, &cursor) == nil {
+		t.Error("the phone's next list does not hold the song, so it keeps the old recording's values")
+	}
+}
+
+// TestADeletedAnalysisIsStampedAfterItsDelete: with a clock that steps on at
+// each reading, a stamp names the reading it was made from. The DELETE is held
+// inside its statement while the readings so far are counted, so a stamp read
+// before the row was gone, however shortly, is one of those.
+func TestADeletedAnalysisIsStampedAfterItsDelete(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name string
+		drop func(s *Store, song string, cut SourceVersion) error
+	}{
+		{"the third refusal", func(s *Store, song string, cut SourceVersion) error {
+			_, err := s.RecordAnalysisFailure(ctx, song, "sox: truncated", cut)
+			return err
+		}},
+		{"DeleteAnalysis", func(s *Store, song string, _ SourceVersion) error {
+			return s.DeleteAnalysis(ctx, song)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, song, other, cut := replacedSong(t)
+			seedMeasured(t, s, other, SourceVersion{512, 99}) // the key the DELETE's is compared with
+			refuse(t, s, song, cut, analysisFailureThreshold-1)
+			parkIndex(t, s, `track_analysis (source_path COLLATE `+sqlitetest.Collation+`)`)
+
+			start := time.Now().Add(time.Hour).UnixNano() // past every stamp in the library
+			var readings atomic.Int64
+			s.now = func() time.Time { return time.Unix(0, start+readings.Add(1)) }
+			var err error
+			park := sqlitetest.Arm(t)
+			done := startHeld(t, park.Disarm, func() { err = tc.drop(s, song, cut) })
+			park.Wait(t)
+			before := readings.Load()
+			park.ReleaseUntil(t, done)
+			park.Disarm()
+
+			if err != nil {
+				t.Fatal(err)
+			}
+			if analysisOf(t, s, song) != nil {
+				t.Fatal("the row is still there, so there is no stamp to judge")
+			}
+			if got := indexedAtOf(t, s, song) - start; got <= before {
+				t.Errorf("the stamp is the clock's reading %d, and %d had been taken before the row was gone", got, before)
+			}
+		})
 	}
 }
