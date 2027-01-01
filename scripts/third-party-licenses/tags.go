@@ -121,7 +121,7 @@ var reviewedBuildSites = map[string][]string{
 
 		"BRIDGE_TEST_SMALL_VOLUME=/mnt/b264-small go test -tags @TAGS@ ./internal/transcode/ -run 'TestARenditionThatCouldNotBeWrittenWholeIsNotPublished' -count=1 -v",
 		"go test -tags @TAGS@ ./internal/transcode/ ./internal/analyze/ -run 'TheFileItIsGivenAndNotItsNeighbour$' -count=1 -v | tee \"$RUNNER_TEMP/sox-names.log\"",
-		"go test -tags @TAGS@ ./internal/analyze/ -run '^(TestShortClips|TestTheITunesFixturesLengthIsRead|TestALengthThatIsNotTheAudiosRefusesNoWholeFile|TestTheFFmpegPathRefusesNoWholeFileForWhatStandsBesideItsAudio)$' -count=1 -v | tee \"$RUNNER_TEMP/whole-and-cut.log\"",
+		"go test -tags @TAGS@ ./internal/analyze/ -run '^(TestShortClips|TestTheITunesFixturesLengthIsRead|TestALengthThatIsNotTheAudiosRefusesNoWholeFile|TestTheFFmpegPathRefusesNoWholeFileForWhatStandsBesideItsAudio|TestAFileReallyCutShortLosesTheOldRecordingsMeasurements)$' -count=1 -v | tee \"$RUNNER_TEMP/whole-and-cut.log\"",
 		"GOTMP=$(go run ./.github/scripts/printtmpdir 2>/dev/null || echo \"$TEMP\")",
 		"run: go vet -tags @TAGS@ ./...",
 		"run: go test -tags @TAGS@ -timeout 45m ./...",

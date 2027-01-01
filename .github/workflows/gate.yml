@@ -311,9 +311,9 @@ jobs:
         # line fails this step if one was skipped, failed or not there.
         run: |
           go test -tags ts_omit_webclient,ts_omit_debugeventbus ./internal/analyze/ \
-            -run '^(TestShortClips|TestTheITunesFixturesLengthIsRead|TestALengthThatIsNotTheAudiosRefusesNoWholeFile|TestTheFFmpegPathRefusesNoWholeFileForWhatStandsBesideItsAudio)$' \
+            -run '^(TestShortClips|TestTheITunesFixturesLengthIsRead|TestALengthThatIsNotTheAudiosRefusesNoWholeFile|TestTheFFmpegPathRefusesNoWholeFileForWhatStandsBesideItsAudio|TestAFileReallyCutShortLosesTheOldRecordingsMeasurements)$' \
             -count=1 -v | tee "$RUNNER_TEMP/whole-and-cut.log"
-          test "$(grep -c '^--- PASS: ' "$RUNNER_TEMP/whole-and-cut.log")" = 4
+          test "$(grep -c '^--- PASS: ' "$RUNNER_TEMP/whole-and-cut.log")" = 5
 
   build-all:
     name: build-all
