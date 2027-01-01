@@ -20,14 +20,20 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/logging/loggingtest"
 )
 
-// playerBodyRoutes are the four writes whose body decodePlayerBody decodes,
-// each with the route constant its log line names, an object it takes and one
-// holding a value of another type.
-var playerBodyRoutes = []struct{ path, route, object, wrongType string }{
-	{"/api/output/player/enabled", playerRouteEnabled, `{"enabled":true}`, `{"enabled":"yes"}`},
-	{"/api/output/player/openhome", playerRouteOpenHome, `{"openhome":true}`, `{"openhome":1}`},
-	{"/api/output/player/dac", playerRouteDAC, `{"selection":"tok","binding":"serial"}`, `{"selection":1,"binding":"serial"}`},
-	{toneRoute, playerRouteTone, `{"level":-40,"seconds":10}`, `{"level":-40,"seconds":1.5}`},
+// playerBodyRoutes are the writes whose body decodePlayerBody decodes, each
+// with the route constant its log line names, an object it takes, one holding a
+// value of another type, and the most bytes it reads.
+var playerBodyRoutes = []struct {
+	path, route, object, wrongType string
+	limit                          int
+}{
+	{"/api/output/player/enabled", playerRouteEnabled, `{"enabled":true}`, `{"enabled":"yes"}`, adminMaxBodyBytes},
+	{"/api/output/player/openhome", playerRouteOpenHome, `{"openhome":true}`, `{"openhome":1}`, adminMaxBodyBytes},
+	{"/api/output/player/dac", playerRouteDAC, `{"selection":"tok","binding":"serial"}`, `{"selection":1,"binding":"serial"}`, adminMaxBodyBytes},
+	{toneRoute, playerRouteTone, `{"level":-40,"seconds":10}`, `{"level":-40,"seconds":1.5}`, adminMaxBodyBytes},
+	{favoriteRoute, playerRouteFavorite, `{"track":"a.flac","favorite":true}`, `{"track":1,"favorite":true}`, adminMaxBodyBytes},
+	{newPlaylistRoute, playerRoutePlaylist, `{"name":"A","tracks":["a.flac"]}`, `{"name":"A","tracks":"a.flac"}`, controlMaxBodyBytes},
+	{addTracksRoute, playerRoutePlaylist, `{"tracks":["a.flac"]}`, `{"tracks":"a.flac"}`, controlMaxBodyBytes},
 }
 
 // unreadBody is a request body whose reader gives head and then answers err
@@ -125,10 +131,10 @@ var bodyReadErrors = []struct {
 // (bodyReadClass), so nothing of the request or of the error's words, which
 // can name both ends of its socket, reaches the log. Until round 4 the line
 // carried the error's words with its addresses scrubbed, and three rounds of
-// review each found a shape of address the scrub missed. For each of the four
-// routes, each error of bodyReadErrors, the read failing inside the object and
-// after it (where the second decode reads), nothing is written and the
-// provider is asked nothing.
+// review each found a shape of address the scrub missed. For each of
+// playerBodyRoutes, each error of bodyReadErrors, the read failing inside the
+// object and after it (where the second decode reads), nothing is written and
+// the provider is asked nothing.
 func TestAPlayerWriteWhoseBodyCannotBeReadNamesNoAddress(t *testing.T) {
 	for _, route := range playerBodyRoutes {
 		srv, fake, cfgPath := newPlayerTestServer(t)
@@ -248,8 +254,8 @@ func TestAPlayerWritesJSONFaultKeepsItsWords(t *testing.T) {
 			{"a value of another type", route.wrongType, "cannot unmarshal", false},
 			{"a key it does not take", open + `,"x":1}`, `unknown field "x"`, false},
 			{"a body cut short", open, "unexpected EOF", false},
-			{"a body past the bound inside its object", open + `,"x":"` + strings.Repeat("a", adminMaxBodyBytes) + `"}`, "request body too large", false},
-			{"a body past the bound after its object", route.object + strings.Repeat(" ", adminMaxBodyBytes), "request body too large", false},
+			{"a body past the bound inside its object", open + `,"x":"` + strings.Repeat("a", route.limit) + `"}`, "request body too large", false},
+			{"a body past the bound after its object", route.object + strings.Repeat(" ", route.limit), "request body too large", false},
 			{"no body", "", "a JSON body is required", true},
 			{"a stray character after the object", route.object + "x", trailing, true},
 			{"a second value after the object", route.object + " 1", trailing, true},

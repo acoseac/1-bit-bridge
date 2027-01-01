@@ -8,7 +8,7 @@
 // computed from has changed.
 //
 // That is asked, never assumed. An answer carries the facts it was computed
-// from (folderFacts), and every request reads them afresh, two small reads in
+// from (folderFacts), and every request reads them afresh, three small reads in
 // place of the walks, before one is given. So a write of this process shows in
 // the very next answer, and no writer has to know of this file: what it owes is
 // a mark a reader can see (manifest.Store.UnmarkedWrites has the rule).
@@ -61,15 +61,17 @@ type folderQuestion struct {
 var folderRoot = folderQuestion{first: true, folders: true, tracks: true, limit: folderPage}
 
 // folderFacts is what an answer was computed from: the marks the library's
-// writers leave, and the settings its counts depend on. The epoch, the
-// watermark and the store's counter only ever go up, so two equal readings mean
-// that no write of this process landed between them.
+// writers leave, the settings its counts depend on, and the state of the
+// favorites its songs are marked by. The epoch, the watermark, the store's
+// counter and the favorites' revision only ever go up, so two equal readings
+// mean that no write of this process landed between them.
 type folderFacts struct {
 	epoch, writes uint64
 	mark          int64
 	marked        bool // false in an empty library, which has no watermark
 	rate, bits    int
 	opts          manifest.EligibilityOpts
+	hearts        heartsAt
 }
 
 // keptFolder is one computed answer. Nothing of it changes once it is kept.
@@ -81,10 +83,23 @@ type keptFolder struct {
 	// was asked about, by extension. It is the one thing in an answer that no
 	// fact covers, since it comes from the tools installed here.
 	decodes map[string]bool
-	// whole is false where a count that the answer can do without failed. Such
-	// an answer goes to who asked for it and is not kept.
+	// whole is false where something that the answer can do without could not be
+	// read, a count or the favorites. Such an answer goes to who asked for it
+	// and is not kept.
 	whole bool
+	// songs is whether the answer lists any song.
+	songs bool
 	body  []byte
+}
+
+// standsOn reports whether k was computed from f. An answer that lists no song
+// marks none as a favorite, so a heart given since leaves it as good as it was.
+// The first page of Folders, the dearest of them all, is most often such a one.
+func (k *keptFolder) standsOn(f folderFacts) bool {
+	if !k.songs {
+		f.hearts = k.facts.hearts
+	}
+	return k.facts == f
 }
 
 // folderAnswers is the Server's share of this file. Its zero value is ready.
@@ -131,7 +146,11 @@ func (s *Server) folderFactsNow(ctx context.Context) (folderFacts, error) {
 	if cfg := s.deps.CfgHolder.Load(); cfg != nil {
 		f.rate, f.bits, noTarget = s.resolveUpscaleTarget(ctx, cfg)
 	}
-	return f, errors.Join(noMark, noTarget)
+	hearts, noHearts := s.readHearts(ctx)
+	if noHearts == nil {
+		f.hearts = hearts.at
+	}
+	return f, errors.Join(noMark, noTarget, noHearts)
 }
 
 // folderAnswer returns the answer to q: a kept one while nothing it was computed
@@ -169,7 +188,7 @@ func (s *Server) giveFolder(q folderQuestion, f folderFacts) (k *keptFolder, old
 	}
 	a.mu.Unlock()
 	// Outside the lock: the decoder check may look for a program on disk.
-	if k == nil || k.facts != f || !s.decodesAsBefore(k) {
+	if k == nil || !k.standsOn(f) || !s.decodesAsBefore(k) {
 		return nil, false
 	}
 	a.mu.Lock()
@@ -220,7 +239,7 @@ func (s *Server) computeFolder(ctx context.Context, q folderQuestion, f folderFa
 		// The second reading: a write that landed while the index was read has
 		// left an answer nobody may be given again. It still goes to who asked,
 		// as it always did, and takes no place among the kept ones.
-		if now, err := s.folderFactsNow(ctx); err == nil && now == f {
+		if now, err := s.folderFactsNow(ctx); err == nil && k.standsOn(now) {
 			s.folders.keep(k)
 		}
 		return k, nil

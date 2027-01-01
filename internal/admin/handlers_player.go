@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/acoseac/1-bit-bridge/internal/ctxerr"
 	"github.com/acoseac/1-bit-bridge/internal/librarycat"
 	"github.com/acoseac/1-bit-bridge/internal/manifest"
 )
@@ -146,6 +147,10 @@ type playerAlbumDTO struct {
 	// — the tile then renders without a badge rather than with a wrong
 	// one.
 	Variants *albumCoverage `json:"variants,omitempty"`
+
+	// Favorite marks the album an album's own page is about (heartMarks).
+	// A grid says nothing of it: its tiles have no heart.
+	Favorite bool `json:"favorite,omitempty"`
 }
 
 type playerAlbumsResponse struct {
@@ -969,6 +974,10 @@ type playerTrackDTO struct {
 	// queue it played before.
 	ArtworkMBID    *string `json:"artworkMBID,omitempty"`
 	ArtworkVersion string  `json:"artworkVersion,omitempty"`
+
+	// Favorite marks a song that is one (heartMarks). A search hit and a
+	// folder's row say it under the same name.
+	Favorite bool `json:"favorite,omitempty"`
 }
 
 // playerVariantDTO is one cached sidecar as the UI needs it.
@@ -1121,6 +1130,7 @@ func (s *Server) apiPlayerAlbumDetail(w http.ResponseWriter, r *http.Request) {
 		AtlasEnabled: cfg.Atlas.Enabled,
 		SnapshotAt:   snapshotStamp(cat.BuiltAt),
 	}
+	resp.Album.Favorite = s.hearts(r.Context()).album(id)
 	if cfg.Atlas.Enabled {
 		resp.Release = s.releaseAbout(r.Context(), album.ReleaseMBID)
 	}
@@ -1214,12 +1224,17 @@ type playerSearchHitDTO struct {
 	ArtworkVersion string `json:"artworkVersion,omitempty"`
 }
 
+// playerSearchTrackDTO is a song the search found: what the search's index says
+// of it, and beside that all a list's row says, where the library serves a row
+// of it. Where both name one thing, the index's word is the one sent.
 type playerSearchTrackDTO struct {
-	Path    string `json:"path"`
-	Title   string `json:"title"`
-	Artist  string `json:"artist,omitempty"`
-	Album   string `json:"album,omitempty"`
-	AlbumID string `json:"albumId,omitempty"`
+	*playerTrackDTO
+	Path     string `json:"path"`
+	Title    string `json:"title"`
+	Artist   string `json:"artist,omitempty"`
+	Album    string `json:"album,omitempty"`
+	AlbumID  string `json:"albumId,omitempty"`
+	Favorite bool   `json:"favorite,omitempty"`
 }
 
 type playerSearchResponse struct {
@@ -1292,13 +1307,36 @@ func (s *Server) apiPlayerSearch(w http.ResponseWriter, r *http.Request) {
 		logger.Error("player search: tracks", "err", err)
 	default:
 		resp.TracksAvailable = true
-		for _, h := range hits {
-			t := playerSearchTrackDTO{Path: h.Path, Title: h.Title, Artist: h.Artist, Album: h.Album}
-			if id, ok := cat.AlbumIDForPath(h.Path); ok {
-				t.AlbumID = id
-			}
-			resp.Tracks = append(resp.Tracks, t)
-		}
+		resp.Tracks = s.searchedTracks(r, cat, hits)
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// searchedTracks is the songs the search found, in its order. The library's rows
+// are joined by the path, since hydrateTracks leaves out a song it has none for:
+// that one, and every one where the rows can't be read, keeps what the index
+// says of it.
+func (s *Server) searchedTracks(r *http.Request, cat *librarycat.Catalog, hits []manifest.TrackHit) []playerSearchTrackDTO {
+	paths := make([]string, len(hits))
+	for i, h := range hits {
+		paths[i] = h.Path
+	}
+	rows, err := s.hydrateTracks(r, cat, paths)
+	if failure := ctxerr.WithoutCancellation(r.Context(), err); failure != nil {
+		logger.Error("player search: the songs' rows", "err", failure)
+	}
+	byPath := make(map[string]*playerTrackDTO, len(rows))
+	for i := range rows {
+		byPath[rows[i].Path] = &rows[i]
+	}
+	hearts := s.hearts(r.Context())
+	out := make([]playerSearchTrackDTO, len(hits))
+	for i, h := range hits {
+		out[i] = playerSearchTrackDTO{
+			playerTrackDTO: byPath[h.Path],
+			Path:           h.Path, Title: h.Title, Artist: h.Artist, Album: h.Album, Favorite: hearts.song(h.Path),
+		}
+		out[i].AlbumID, _ = cat.AlbumIDForPath(h.Path)
+	}
+	return out
 }

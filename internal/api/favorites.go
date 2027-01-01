@@ -39,16 +39,16 @@ func (s *Server) WithFavoritesStore(fs FavoritesStore) *Server {
 // so a power user's multi-thousand set with foreign references still has
 // comfortable headroom. Documented follow-ups if field data ever shows
 // multi-MB sets: gzip request-encoding and/or a PATCH-delta route —
-// deliberately NOT built in v1.
-const favoritesMaxBodyBytes = 16 << 20
+// deliberately NOT built in v1. The store holds the console's hearts to it.
+const favoritesMaxBodyBytes = manifest.MaxFavoritesBodyBytes
 
 // Entry-count caps, enforced at decode time via the streaming-cap decoder
 // clones below so a crafted body of minimal entries can't balloon into
 // hundreds of MB of structs before a post-decode length guard fires (the
 // cappedPlaylistItems rationale).
 const (
-	maxFavoriteTracks = 50000
-	maxFavoriteAlbums = 10000
+	maxFavoriteTracks = manifest.MaxFavoriteTracks
+	maxFavoriteAlbums = manifest.MaxFavoriteAlbums
 )
 
 var (

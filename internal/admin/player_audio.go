@@ -238,6 +238,7 @@ func (s *Server) hydrateTracks(r *http.Request, cat *librarycat.Catalog,
 	// bridge field is the one function of the row and of these facts that a
 	// replace's checks run too (BridgeWayOf), and absent while no player runs.
 	plays, bridgeRuns := s.bridgePlays()
+	hearts := s.hearts(ctx)
 
 	out := make([]playerTrackDTO, 0, len(paths))
 	for _, p := range paths {
@@ -261,6 +262,7 @@ func (s *Server) hydrateTracks(r *http.Request, cat *librarycat.Catalog,
 				ContentType:  playerContentType(ext),
 				Downloadable: true,
 			},
+			Favorite: hearts.song(p),
 		}
 		if dto.Play.Kind != playUniversal {
 			s.attachVariant(&dto.Play, p, variants[p])

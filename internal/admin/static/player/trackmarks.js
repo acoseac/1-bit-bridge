@@ -1,6 +1,7 @@
-// Which row of a rendered track list is the one playing.
+// Which row of a rendered track list is the one playing, and which rows are
+// favorites (B2040, at the end of this file).
 //
-// Nothing on the page said. You clicked a title and the only
+// Nothing on the page said which one plays. You clicked a title and the only
 // acknowledgement was the dock at the very bottom of the window — so on a
 // long album a click at row 14 was answered off-screen, which is the same
 // "did that do anything?" the buffering work is about, one surface over.
@@ -15,6 +16,9 @@ import { el, spriteIcon } from "./ui.js";
 
 let unsub = null;
 let bound = [];
+// What this page made a favorite, or not one any more, since its route began:
+// a song by its songKey, an album by its id.
+let hearts = new Map();
 
 /**
  * Mark the row in `list` whose track is playing, and keep it marked.
@@ -31,7 +35,9 @@ let bound = [];
  * list that may not be the queue at all.
  */
 export function bindTrackMarks(list, tracks) {
-  bound.push({ list, paths: tracks.map((t) => (t ? t.path : null)), at: -1, state: "", seen: false });
+  const b = { list, tracks, paths: tracks.map((t) => (t ? t.path : null)), at: -1, state: "", seen: false };
+  bound.push(b);
+  paintHearts(b);
   // subscribe() calls back immediately with the current snapshot, which is
   // what marks a list rendered mid-playback. A second bind must not
   // subscribe again — it applies by hand instead.
@@ -43,6 +49,7 @@ export function clearTrackMarks() {
   if (unsub) unsub();
   unsub = null;
   bound = [];
+  hearts = new Map();
 }
 
 function apply(s) {
@@ -138,4 +145,61 @@ function paint(row, state) {
   if (!cell) return;
   cell.appendChild(el("span", { class: "track-mark", attrs: { "aria-hidden": "true" } },
     spriteIcon(icon, "track-ico")));
+}
+
+// ---- Favorites (B2040) ----
+
+// U+2665 with U+FE0E after it, which keeps it a character and no emoji.
+export const HEART = String.fromCodePoint(0x2665, 0xfe0e);
+
+/** The mark of a favorite, after a song's title. */
+export function heartMark() {
+  return el("span", { class: "track-heart", text: HEART, attrs: { role: "img", "aria-label": "Favorite" } });
+}
+
+/**
+ * What a phone and the bridge know a song by (manifest.SongKey): its path
+ * without a leading slash, in lower case, however its accents are written. Each
+ * letter is lowered by itself, as they do: of a whole string JavaScript lowers a
+ * capital sigma at a word's end to the final one, "ς", which they do not.
+ */
+export const songKey = (path) => [...path.replace(/^\//, "")].map((c) => c.toLowerCase()).join("").normalize("NFC");
+
+/** Whether the song or album of that key is a favorite; `was` is what the page's answer said. */
+export const isFavorite = (key, was) => hearts.get(key) ?? !!was;
+
+/**
+ * Keep the hearts of a list that is no track list, the search's songs: cells[i]
+ * holds the title of tracks[i], and its heart.
+ */
+export function bindHearts(list, tracks, cells) {
+  const b = { list, tracks, cells, paths: [], at: -1, state: "", seen: false };
+  bound.push(b);
+  paintHearts(b);
+}
+
+/**
+ * The bridge has made the song or album of that key a favorite, or not one any
+ * more: the rows on the page say so without a new load, and so does a list
+ * drawn later in the same route, whose answer can have been read before.
+ */
+export function markFavorite(key, on) {
+  hearts.set(key, on);
+  for (const b of bound) paintHearts(b);
+}
+
+// paintHearts goes by the mark a row has and not by its track's flag: two lists
+// can hold one track, an edition's redrawn or one a source filter left.
+function paintHearts(b) {
+  if (!hearts.size) return;
+  let rows = null;
+  b.tracks.forEach((t, i) => {
+    const on = t?.path ? hearts.get(songKey(t.path)) : undefined;
+    if (on === undefined) return;
+    t.favorite = on;
+    const cell = b.cells ? b.cells[i] : (rows ||= b.list.querySelectorAll(".track"))[i]?.querySelector(".track-name");
+    const mark = cell?.querySelector(".track-heart");
+    if (on && !mark) cell?.appendChild(heartMark());
+    else if (!on) mark?.remove();
+  });
 }

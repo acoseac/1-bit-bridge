@@ -48,8 +48,9 @@ type playerCollectionDTO struct {
 	// holds it, which the console puts into the cover's address, so another
 	// picture has another address. Left out where there is no uploaded cover.
 	CoverVersion string `json:"coverVersion,omitempty"`
-	// Provenance, playlists only: which device last wrote this backup
-	// and when the bridge received it. A smart mix has neither — it is
+	// Provenance, playlists only: which device last wrote this backup, or
+	// that this console did (lastWriter), and when the bridge received it.
+	// A smart mix has neither — it is
 	// generated here — so both stay empty and omitempty drops them.
 	//
 	// These came off the operator page when playlists consolidated into
@@ -159,13 +160,14 @@ func (s *Server) apiPlayerPlaylists(w http.ResponseWriter, r *http.Request) {
 	out := make([]playerCollectionDTO, 0, len(rows))
 	for _, p := range rows {
 		cover, hasCover := covers[strings.ToLower(p.ID)]
+		writer, writerToken := lastWriter(devices, p.DeviceToken)
 		out = append(out, playerCollectionDTO{
 			ID: p.ID, Name: p.Name, Count: p.TrackCount,
 			HasCover:          hasCover,
 			CoverVersion:      cover.ImageHash,
 			Covers:            mosaicFor(cat, heads[p.ID]),
-			DeviceName:        devices[p.DeviceToken],
-			DeviceTokenPrefix: redactDeviceToken(p.DeviceToken),
+			DeviceName:        writer,
+			DeviceTokenPrefix: writerToken,
 			UpdatedAt:         nsToRFC3339(p.UpdatedAt),
 		})
 	}
@@ -212,14 +214,14 @@ func (s *Server) apiPlayerPlaylistDetail(w http.ResponseWriter, r *http.Request)
 	}
 	covers := s.coverSet(r, manifest.CoverScopePlaylist)
 	cover, hasCover := covers[strings.ToLower(row.ID)]
-	devices := s.deviceNamesByToken(r)
+	writer, writerToken := lastWriter(s.deviceNamesByToken(r), row.DeviceToken)
 	writeJSON(w, http.StatusOK, playerCollectionDetailResponse{
 		Collection: playerCollectionDTO{
 			ID: row.ID, Name: row.Name, Count: len(items), HasCover: hasCover,
 			CoverVersion:      cover.ImageHash,
 			Covers:            mosaicFor(cat, paths),
-			DeviceName:        devices[row.DeviceToken],
-			DeviceTokenPrefix: redactDeviceToken(row.DeviceToken),
+			DeviceName:        writer,
+			DeviceTokenPrefix: writerToken,
 			UpdatedAt:         nsToRFC3339(row.UpdatedAt),
 		},
 		Tracks:          tracks,

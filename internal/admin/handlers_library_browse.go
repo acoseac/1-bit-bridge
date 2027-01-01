@@ -119,6 +119,8 @@ type browseTrackRow struct {
 	// / unknown_format / no_decoder), or "" when it has no hard block. The
 	// inspector badges each tile with it inline — see fundamentalSkipReason.
 	SkipReason string `json:"skipReason,omitempty"`
+	// Favorite marks a song that is one (heartMarks).
+	Favorite bool `json:"favorite,omitempty"`
 }
 
 // browseResponse is the JSON envelope returned by
@@ -386,10 +388,11 @@ func (s *Server) apiLibraryBrowse(w http.ResponseWriter, r *http.Request) {
 
 // buildFolder computes the answer to q from the facts: one level of children
 // under q.path, encoded as apiLibraryBrowse sends it. Beside them it reads the
-// index, whose every write moves one of the facts, and this host's decoder
-// check, whose verdicts it records. So folder_answers.go can tell when the
-// answer is out of date, and whatever a change here comes to read belongs in
-// the question, the facts or those verdicts.
+// index, whose every write moves one of the facts, the favorites where it lists
+// a song, whose revision is another, and this host's decoder check, whose
+// verdicts it records. So folder_answers.go can tell when the answer is out of
+// date, and whatever a change here comes to read belongs in the question, the
+// facts or those verdicts.
 func (s *Server) buildFolder(ctx context.Context, q folderQuestion, facts folderFacts) (*keptFolder, error) {
 	k := &keptFolder{question: q, facts: facts, at: time.Now(), decodes: map[string]bool{}, whole: true}
 	index := cmp.Or[folderLibrary](s.folders.library, s.deps.Manifest)
@@ -495,8 +498,13 @@ func (s *Server) buildFolder(ctx context.Context, q folderQuestion, facts folder
 			return ok
 		}
 	}
+	var hearts *heartMarks
+	if k.songs = len(tracks) > 0; k.songs {
+		hearts = s.hearts(ctx)
+		k.whole = k.whole && hearts != nil
+	}
 	for _, t := range tracks {
-		resp.Tracks = append(resp.Tracks, toBrowseTrackRow(t, canDecode))
+		resp.Tracks = append(resp.Tracks, toBrowseTrackRow(t, canDecode, hearts))
 	}
 	// Next-page cursors: a "full page" (len == limit) MIGHT have
 	// more; signal continuation via the last row's path. A
@@ -536,7 +544,7 @@ func camelotKeyName(keyRoot int, mode string) string {
 // toBrowseTrackRow projects a manifest.ChildTrack into the wire row shape.
 // Shared by the folder browse and the harmonic-key filter so the
 // skip-reason + pointer-field mapping lives in one place.
-func toBrowseTrackRow(t manifest.ChildTrack, canDecode func(string) bool) browseTrackRow {
+func toBrowseTrackRow(t manifest.ChildTrack, canDecode func(string) bool, hearts *heartMarks) browseTrackRow {
 	return browseTrackRow{
 		Name:          path.Base(t.Path),
 		Path:          t.Path,
@@ -553,6 +561,7 @@ func toBrowseTrackRow(t manifest.ChildTrack, canDecode func(string) bool) browse
 		// surface. If that ever changes, pass the row's real
 		// routed-ness — the reason above exists for it.
 		SkipReason: fundamentalSkipReason(false, t.IsDSD != nil && *t.IsDSD, t.Codec, t.SampleRate, t.BitsPerSample, t.Path, canDecode),
+		Favorite:   hearts.song(t.Path),
 	}
 }
 
@@ -613,8 +622,9 @@ func (s *Server) browseByKey(w http.ResponseWriter, r *http.Request, camelot str
 	// re-deriving per row could badge two tracks in the same listing from
 	// different probe results.
 	canDecode := s.soxCanDecode()
+	hearts := s.hearts(r.Context())
 	for _, t := range tracks {
-		resp.Tracks = append(resp.Tracks, toBrowseTrackRow(t, canDecode))
+		resp.Tracks = append(resp.Tracks, toBrowseTrackRow(t, canDecode, hearts))
 	}
 	if len(tracks) == limit {
 		resp.NextTrackCursor = tracks[len(tracks)-1].Path

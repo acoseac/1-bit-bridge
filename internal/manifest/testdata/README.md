@@ -16,6 +16,13 @@ columns, the escapes and the rules; `TestPlaylistParseCaseTable` runs every
 row through the indexer's parser and path rule. `.gitattributes` pins it to
 LF, because a CRLF checkout would change every row's bytes.
 
+`song-key-cases.json` says what a phone knows a song by, path by path: the
+key of `SongKey` here (`TestSongKeyIsWhatAPhoneKnowsASongBy`) and of the web
+player's `songKey` (`TestASongsKeyIsTheBridgesOnThePageToo`, in
+`internal/admin`), so the two cannot drift apart. The keys are written by
+hand, with every letter outside ASCII as an escape, so that how an accent is
+written can be read.
+
 The advisory fixtures were built as 0.05 s of stereo 44.1 kHz 16-bit
 silence, converted with `afconvert` to ALAC in an m4a, then tagged with
 mutagen 1.47: `©nam` "One", `©ART` "Performer A", `©alb` "The Record".

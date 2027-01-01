@@ -147,7 +147,7 @@ func TestTheCompositionSaysHowManyWavPackAndMonkeysAudioFilesTheLibraryHolds(t *
 // (round 5 of backlog B489, a reviewer): earlier versions of the app and DLNA
 // renderers leave them out, while this console lists them, offers their
 // download and marks them not playable in a browser, as its player's track
-// rows do (playNone, a Download link on every row). The note said the
+// rows do (playNone, a Download in every row's menu). The note said the
 // console's player left them out. Read from applyComposition's literals, its
 // comments stripped (jsFunctionBody).
 func TestTheCompositionNoteSaysTheConsoleListsWavPackAndMonkeysAudio(t *testing.T) {
