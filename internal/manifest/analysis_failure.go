@@ -186,10 +186,26 @@ type SourceVersion struct {
 	MTimeNS   int64
 }
 
+// Refusal is what a caller of RecordAnalysisFailure can say of the refusal it
+// records. The zero value says nothing, and then no row is dropped, whatever
+// the count: only RefusalOfTheFile makes one that lets a row go.
+type Refusal struct {
+	ofTheFile bool
+	version   SourceVersion // the version the decoder was given
+}
+
+// RefusalOfTheFile is the refusal of version `refused` by a caller that has
+// made sure it can be about the file: a decoder that reads this kind of file on
+// this host refused it, and after that the file was still this version, opened
+// and could be read (analyze's Pool.refusalOf). In any doubt pass the zero
+// Refusal: what a drop takes comes back only with a decode that works.
+func RefusalOfTheFile(refused SourceVersion) Refusal {
+	return Refusal{ofTheFile: true, version: refused}
+}
+
 // RecordAnalysisFailure adds one decode verdict against `path` and returns
-// the resulting consecutive count. At the threshold it also drops the
-// measurements of another file (the last section). `refused` is the version
-// the decoder was given.
+// the resulting consecutive count. From the threshold on it also drops the
+// measurements of another file, where `refusal` lets it (the last section).
 //
 // The returned count is the caller's LOG GATE: 1 means this is the first
 // verdict against this version of this file, which is the one occurrence
@@ -210,8 +226,8 @@ type SourceVersion struct {
 // world and compares in another, and a strike written while the scanner is
 // behind would then never match and never suppress. That is the
 // auto-optimize lesson stated exactly: staleness compares against the TRACK
-// ROW, and the writer stamps from that same row. So `refused` is stamped
-// nowhere: it only guards the drop.
+// ROW, and the writer stamps from that same row. So the version `refusal`
+// carries is stamped nowhere: it only guards the drop.
 //
 // The candidate walk still holds a live stat and still gets to disagree —
 // see SuppressedAnalysisPaths, which hands it the version it matched on so a
@@ -263,12 +279,18 @@ type SourceVersion struct {
 // that works brings a deleted row back, so it goes only when all of this
 // holds:
 //
-//   - the count is AT LEAST the threshold: fewer verdicts can be the host's
-//     fault. Not "equal to", so that a song given up on before there was a
-//     drop loses its row too, at its next strike;
+//   - `refusal` can be about the file (RefusalOfTheFile). A host refuses whole
+//     files too, and the same ones on every sweep: every .m4a where sox has no
+//     handler for it and ffmpeg is missing, or a file it may not open. Once a
+//     library was copied and its dates moved, the row of such a file is right
+//     and yet of neither version below;
+//   - the count is AT LEAST the threshold: a fault that passes can earn one
+//     verdict or two. Not "equal to", so a row that stayed past it, because
+//     there was no drop yet or because the host caused the refusals, still
+//     goes, at the first later refusal that can be about the file;
 //   - the row is of another version than the track's;
-//   - and of another than `refused`. A walk measures the file on disk, so
-//     while the scanner is behind, the row can be of that file already and
+//   - and of another than the one refused. A walk measures the file on disk,
+//     so while the scanner is behind, the row can be of that file already and
 //     the track's row still of the one before. Such a row is right.
 //
 // Two versions differ when the size or the mtime does, by any amount: the
@@ -280,7 +302,7 @@ type SourceVersion struct {
 // push a no-op delta row to every paired device — the same reason
 // RecordVariantFailure doesn't. The waveform file stays for
 // `bridge analyze --gc`, as after every dropped row.
-func (s *Store) RecordAnalysisFailure(ctx context.Context, path, reason string, refused SourceVersion) (int, error) {
+func (s *Store) RecordAnalysisFailure(ctx context.Context, path, reason string, refusal Refusal) (int, error) {
 	reason = trimReasonToRuneBoundary(reason, analysisFailureReasonMax)
 	now := s.now().UnixNano()
 	s.mu.Lock()
@@ -324,7 +346,7 @@ func (s *Store) RecordAnalysisFailure(ctx context.Context, path, reason string, 
 		                  AND (a.source_size != ? OR a.source_mtime_ns != ?))
 		  FROM tracks t
 		 WHERE t.path = ?`,
-		refused.SizeBytes, refused.MTimeNS, path).Scan(&n, &another)
+		refusal.version.SizeBytes, refusal.version.MTimeNS, path).Scan(&n, &another)
 	if errors.Is(err, sql.ErrNoRows) {
 		// The track was removed between the job starting and the verdict
 		// landing. Not an error the pool can act on, and not a first
@@ -337,7 +359,7 @@ func (s *Store) RecordAnalysisFailure(ctx context.Context, path, reason string, 
 		return 0, err
 	}
 	dropped := false
-	if another && n >= analysisFailureThreshold {
+	if refusal.ofTheFile && another && n >= analysisFailureThreshold {
 		if dropped, err = deleteAnalysisTx(ctx, tx, path, now); err != nil {
 			return 0, err
 		}

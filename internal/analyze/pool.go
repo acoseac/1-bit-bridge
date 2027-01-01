@@ -120,8 +120,9 @@ type Pool struct {
 	// (WithLiveGate). Nil reads as open: `bridge analyze` builds its own
 	// pool, with none, for a run the operator asked for.
 	liveGate func() bool
-	// openSource is for a test of a source that cannot be opened or read, as
-	// RepairSpec.open is. Nothing in the pool opens a source yet.
+	// openSource is how refusalOf opens a source its decoder refused: nil in
+	// production, which opens it as the repair does (openSourceFile). A test's
+	// stands in for an open or a read that fails, as RepairSpec.open does.
 	openSource func(path string) (io.ReadCloser, error)
 
 	// Coalescing state-change publisher: a single long-lived goroutine
@@ -650,14 +651,15 @@ func (p *Pool) noteFailure(spec AnalyzeSpec, err error) {
 			"path", spec.SourceLibraryRel, "err", err)
 		return
 	}
+	// Before the write's own bound begins: this reads the source, and a slow
+	// mount must not cost the strike its time.
+	refusal := p.refusalOf(spec, err)
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(p.stopCtx), failureRecordTimeout)
 	defer cancel()
-	// The spec's own (size, mtime) only keeps the store from dropping an
-	// analysis row that is of the file just refused. The strike is stamped
-	// from the manifest row, so the version a verdict records is the version
-	// its predicates compare against. See RecordAnalysisFailure.
-	strikes, rerr := p.store.RecordAnalysisFailure(ctx, spec.SourceLibraryRel, err.Error(),
-		manifest.SourceVersion{SizeBytes: spec.SourceSize, MTimeNS: spec.SourceMTimeNS})
+	// The refusal decides only whether old measurements may go. The strike is
+	// stamped from the manifest row, so the version a verdict records is the
+	// version its predicates compare against. See RecordAnalysisFailure.
+	strikes, rerr := p.store.RecordAnalysisFailure(ctx, spec.SourceLibraryRel, err.Error(), refusal)
 	if rerr != nil {
 		// The marker did not land, so the dedup key is unknown — log, as
 		// this is the un-deduplicated state the feature exists to leave.
@@ -678,6 +680,35 @@ func (p *Pool) noteFailure(spec AnalyzeSpec, err error) {
 	logger.Warn(analyzeFailedMsg,
 		"path", spec.SourceLibraryRel, "err", err,
 		"retriesLeft", manifest.AnalysisFailureThreshold()-1)
+}
+
+// refusalOf is what err, a decoder's refusal of spec's source, allows the
+// strike it earns: to drop the track's measurements, where those are of
+// another version (manifest.Store.RecordAnalysisFailure), or nothing. They
+// come back only once the track is analysed again, and a host refuses whole
+// files too, the same way each time. So it allows a drop only where the
+// refusal can be about the file:
+//
+//   - a decoder that reads this kind of file here refused it (refusedBy). The
+//     error carries that from where the decoder was picked. Asked again now,
+//     the tools could answer otherwise: somebody can have installed them;
+//   - and the source is still the version that was refused, and opens and is
+//     read for a byte, asked as the repair asks (sourceReadable). Then its
+//     version is asked once more: a file put there between that stat and the
+//     open would otherwise hand over the byte that lets its own measurements
+//     be deleted.
+//
+// Any fault of this look allows nothing. What it cannot tell from a broken
+// file is a whole one in a format that the ffmpeg here was built without, and
+// one whose read fails only further in.
+func (p *Pool) refusalOf(spec AnalyzeSpec, err error) manifest.Refusal {
+	if !refusedByAReader(err) ||
+		sourceReadable(RepairSpec{AnalyzeSpec: spec, open: p.openSource}) != nil ||
+		sourceStillDescribed(spec) != nil {
+		return manifest.Refusal{}
+	}
+	return manifest.RefusalOfTheFile(manifest.SourceVersion{
+		SizeBytes: spec.SourceSize, MTimeNS: spec.SourceMTimeNS})
 }
 
 // PoolStats is a snapshot of pool counters for the stats surface.

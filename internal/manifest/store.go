@@ -11387,11 +11387,11 @@ type AnalysisCoverage struct {
 	//
 	// The not-already-analysed term keeps the arithmetic sound. A track can
 	// be BOTH analysed-fresh here and suppressed: the third refusal keeps a
-	// row of the version the track has, or of the file refused
-	// (RecordAnalysisFailure). A row of the file this one replaced reads as
-	// analysed-fresh too (this query is schema-versioned, not mtime-aware,
-	// by documented approximation), but goes at that refusal, or at the
-	// next one where the song was given up on before there was a drop.
+	// row of the version the track has, or of the file refused, and every row
+	// where the host may have caused it (RecordAnalysisFailure). A row of the
+	// file this one replaced reads as analysed-fresh too (this query is
+	// schema-versioned, not mtime-aware, by documented approximation), until
+	// the first refusal, from the third on, that can be about the file.
 	// Counting a track in both would drive Eligible below Analysed and
 	// render a negative remainder.
 	UnreadableExcluded int

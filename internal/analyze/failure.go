@@ -58,7 +58,8 @@ import (
 //
 // A non-zero exit can also mean "could not open the input" — a dropped
 // mount, a permission change — and this sentinel does not try to be
-// narrower than the decoder's own verdict. Three things bound the cost:
+// narrower than the decoder's own verdict. Three things bound the cost of
+// the strike it earns:
 //
 //  1. A file the bridge cannot STAT never reaches a decoder at all.
 //     `collectAnalysisCandidates` calls `ResolveChecked` first, and an
@@ -70,6 +71,13 @@ import (
 //     brief fault has to persist across all of them.
 //  3. The operator is TOLD. The console's unreadable list carries the
 //     decoder's own message, so "Permission denied" reads as itself.
+//
+// They bound nothing of what a strike can do from the third on: drop the
+// track's measurements where they are of another version of the file, which
+// only a decode that works brings back (manifest.Store.RecordAnalysisFailure).
+// So this sentinel alone drops nothing. That takes a decoder that reads this
+// kind of file here (refusedBy), and a file that still opens, can be read and
+// is the one that was refused (Pool.refusalOf).
 //
 // A review proposed narrowing this to the truncation verdict alone, so a
 // generic non-zero exit stays transient. Declined on evidence: a file whose
@@ -99,13 +107,38 @@ var ErrSourceUnreadable = errors.New("source unreadable")
 // unreadable list. "decoded 51.500s of 357.200s probed — source appears
 // truncated" already says what happened, seconds to the millisecond; the
 // classification is for the code.
-func markUnreadable(err error) error { return unreadableSource{err} }
+func markUnreadable(err error) error { return unreadableSource{err: err} }
 
 // unreadableSource carries the classification beside an error while
 // delegating Error() to it. Unwrap keeps errors.Is/As working through
 // to the original chain (an *exec.ExitError stays reachable); Is
 // answers for the sentinel, which has no place in the message.
-type unreadableSource struct{ err error }
+type unreadableSource struct {
+	err error
+	// byAReader is refusedBy's: false wherever nobody said so.
+	byAReader bool
+}
+
+// refusedBy is markUnreadable for a refusal by tool, and keeps beside it
+// whether tool is one that reads this kind of file here (refusedByAReader).
+// decoderSoxLastResort is not: it stands in for an ffmpeg the host lacks, and
+// refuses a whole file of a kind it has no handler for as it refuses a broken
+// one. The switch names those that are, so a tool added later claims nothing
+// until it is named too.
+func refusedBy(tool decoderTool, err error) error {
+	switch tool {
+	case decoderSox, decoderFFmpeg:
+		return unreadableSource{err: err, byAReader: true}
+	}
+	return markUnreadable(err)
+}
+
+// refusedByAReader reports whether err is the refusal of a decoder that reads
+// this kind of file on this host (refusedBy).
+func refusedByAReader(err error) bool {
+	var u unreadableSource
+	return errors.As(err, &u) && u.byAReader
+}
 
 func (e unreadableSource) Error() string        { return e.err.Error() }
 func (e unreadableSource) Unwrap() error        { return e.err }
@@ -147,9 +180,10 @@ func SourceUnreadable(err error) bool { return errors.Is(err, ErrSourceUnreadabl
 // shutdown by `p.closed`, both platform-independent. What remains is a
 // decoder killed by something ELSE entirely — Task Manager, a
 // scanner — which on Windows is recorded as a strike where POSIX would
-// call it transient. The three mitigations below carry that, and the
-// operator sees the decoder's own message in the console list rather
-// than a silent suppression.
+// call it transient, and reads as a refusal to the drop of old
+// measurements too (Pool.refusalOf). The three mitigations above carry
+// the strike, and the operator sees the decoder's own message in the
+// console list rather than a silent suppression.
 func decoderReachedAVerdict(err error) bool {
 	var ee *exec.ExitError
 	if !errors.As(err, &ee) {

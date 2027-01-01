@@ -29,11 +29,16 @@ const maxAnalysisChannels = 8
 // 26.04's sox package holds, opens one itself, by running ffmpeg. Both
 // produce byte-identical little-endian float32 48 kHz interleaved PCM, so the
 // streaming reader is decoder-agnostic.
+//
+// decoderSoxLastResort is sox too, and decodes and is named as sox is. It is a
+// value of its own because its refusal says nothing of the file (refusedBy): it
+// gets what the host's sox could not probe where there is no ffmpeg to take it.
 type decoderTool int
 
 const (
 	decoderSox decoderTool = iota
 	decoderFFmpeg
+	decoderSoxLastResort
 )
 
 func (d decoderTool) String() string {
@@ -332,7 +337,8 @@ func decodeArgs(srcAbs string, channels int) []string {
 // streaming decode that follows. sox is tried first (the primary decoder on
 // every host); when sox can't report the layout — as classic sox, which has
 // no AAC handler, can't for an .m4a — and the ffmpeg toolchain is present, it
-// re-probes via ffprobe and selects ffmpeg for the decode.
+// re-probes via ffprobe and selects ffmpeg for the decode. With no ffmpeg
+// toolchain sox is given the file all the same, as decoderSoxLastResort.
 //
 // Returns (channels, ok, tool, expectedSec, primingAllowance). ok==false
 // means the channel count is unknown, so the caller decodes mono and skips
@@ -394,7 +400,7 @@ func probeChannels(ctx context.Context, srcAbs string) (int, bool, decoderTool, 
 		// and p.channelsOK false then.
 		return p.channels, p.channelsOK, decoderFFmpeg, expected, primingAllowanceFor(p.codec)
 	}
-	return 1, false, decoderSox, 0, 0
+	return 1, false, decoderSoxLastResort, 0, 0
 }
 
 // decodeFrames runs sox to decode srcAbs to `channels`-channel 48 kHz
@@ -489,7 +495,7 @@ func decodeFramesWith(ctx context.Context, tool decoderTool, name string, args [
 		// it opened. One killed by a signal — the per-job timeout, shutdown,
 		// the OOM killer — reached none. See failure.go.
 		if decoderReachedAVerdict(werr) {
-			return totalFrames, markUnreadable(err)
+			return totalFrames, refusedBy(tool, err)
 		}
 		return totalFrames, err
 	}
@@ -513,7 +519,7 @@ func decodeFramesWith(ctx context.Context, tool decoderTool, name string, args [
 	if decodedShortOfDuration(expectedSec, totalFrames, primingAllowance) {
 		// Three decimal places: one decimal rounds 0.050 and 0.116 both to
 		// 0.1 and the message states a contradiction.
-		return totalFrames, markUnreadable(fmt.Errorf(
+		return totalFrames, refusedBy(tool, fmt.Errorf(
 			"%s: decoded %.3fs of %.3fs probed — source appears truncated",
 			tool, float64(totalFrames)/float64(AnalysisSampleRate), expectedSec))
 	}

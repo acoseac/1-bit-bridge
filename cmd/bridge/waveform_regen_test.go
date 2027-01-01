@@ -683,7 +683,7 @@ func TestNoCurveOfASourceTheAnalysisSkipsIsRenderedAgain(t *testing.T) {
 			prep: func(t *testing.T, f *regenFixture, rel string) {
 				for i := 0; i < manifest.AnalysisFailureThreshold(); i++ {
 					if _, err := f.store.RecordAnalysisFailure(f.ctx, rel, "sox: truncated",
-						liveVersion(t, f.lib, rel)); err != nil {
+						manifest.RefusalOfTheFile(liveVersion(t, f.lib, rel))); err != nil {
 						t.Fatal(err)
 					}
 				}

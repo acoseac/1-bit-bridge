@@ -92,7 +92,7 @@ func TestRecordAnalysisFailureCountsConsecutiveVerdicts(t *testing.T) {
 	seedAnalysisTrack(t, s, "a/broken.flac", 4096, 1234)
 
 	for want := 1; want <= analysisFailureThreshold; want++ {
-		got, err := s.RecordAnalysisFailure(ctx, "a/broken.flac", "sox: truncated", SourceVersion{4096, 1234})
+		got, err := s.RecordAnalysisFailure(ctx, "a/broken.flac", "sox: truncated", RefusalOfTheFile(SourceVersion{4096, 1234}))
 		if err != nil {
 			t.Fatalf("strike %d: %v", want, err)
 		}
@@ -120,7 +120,7 @@ func TestRecordAnalysisFailureStampsFromTheRowNotTheCaller(t *testing.T) {
 	s := openAnalysisFailStore(t)
 	ctx := context.Background()
 	seedAnalysisTrack(t, s, "a/broken.flac", 4096, 1234)
-	if _, err := s.RecordAnalysisFailure(ctx, "a/broken.flac", "sox: truncated", SourceVersion{9001, 5678}); err != nil {
+	if _, err := s.RecordAnalysisFailure(ctx, "a/broken.flac", "sox: truncated", RefusalOfTheFile(SourceVersion{9001, 5678})); err != nil {
 		t.Fatal(err)
 	}
 	var size, mtime int64
@@ -145,7 +145,7 @@ func TestANewFileVersionRestartsTheCount(t *testing.T) {
 	ctx := context.Background()
 	seedAnalysisTrack(t, s, "a/broken.flac", 4096, 1234)
 	for i := 0; i < analysisFailureThreshold; i++ {
-		if _, err := s.RecordAnalysisFailure(ctx, "a/broken.flac", "sox: truncated", SourceVersion{4096, 1234}); err != nil {
+		if _, err := s.RecordAnalysisFailure(ctx, "a/broken.flac", "sox: truncated", RefusalOfTheFile(SourceVersion{4096, 1234})); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -158,7 +158,7 @@ func TestANewFileVersionRestartsTheCount(t *testing.T) {
 	if analysisSuppressed(t, s, "a/broken.flac") {
 		t.Fatal("still suppressed after the file was replaced — the version gate did not re-open it")
 	}
-	n, err := s.RecordAnalysisFailure(ctx, "a/broken.flac", "sox: truncated again", SourceVersion{9001, 5678})
+	n, err := s.RecordAnalysisFailure(ctx, "a/broken.flac", "sox: truncated again", RefusalOfTheFile(SourceVersion{9001, 5678}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,7 +181,7 @@ func TestRecordAnalysisFailureDoesNotBumpIndexedAt(t *testing.T) {
 	seedAnalysisTrack(t, s, "a/broken.flac", 4096, 1234)
 	before := indexedAtOf(t, s, "a/broken.flac")
 	for i := 0; i < analysisFailureThreshold; i++ {
-		if _, err := s.RecordAnalysisFailure(ctx, "a/broken.flac", "sox: truncated", SourceVersion{4096, 1234}); err != nil {
+		if _, err := s.RecordAnalysisFailure(ctx, "a/broken.flac", "sox: truncated", RefusalOfTheFile(SourceVersion{4096, 1234})); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -201,14 +201,14 @@ func TestASuccessClearsTheCount(t *testing.T) {
 	ctx := context.Background()
 	seedAnalysisTrack(t, s, "a/flaky.flac", 4096, 1234)
 	for i := 0; i < analysisFailureThreshold-1; i++ {
-		if _, err := s.RecordAnalysisFailure(ctx, "a/flaky.flac", "sox: pipe died", SourceVersion{4096, 1234}); err != nil {
+		if _, err := s.RecordAnalysisFailure(ctx, "a/flaky.flac", "sox: pipe died", RefusalOfTheFile(SourceVersion{4096, 1234})); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if err := s.ClearAnalysisFailure(ctx, "a/flaky.flac"); err != nil {
 		t.Fatal(err)
 	}
-	n, err := s.RecordAnalysisFailure(ctx, "a/flaky.flac", "sox: pipe died", SourceVersion{4096, 1234})
+	n, err := s.RecordAnalysisFailure(ctx, "a/flaky.flac", "sox: pipe died", RefusalOfTheFile(SourceVersion{4096, 1234}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,7 +227,7 @@ func TestAnalysisSuppressionExpiresWithTheTTL(t *testing.T) {
 	s.now = func() time.Time { return base }
 	seedAnalysisTrack(t, s, "a/broken.flac", 4096, 1234)
 	for i := 0; i < analysisFailureThreshold; i++ {
-		if _, err := s.RecordAnalysisFailure(ctx, "a/broken.flac", "sox: truncated", SourceVersion{4096, 1234}); err != nil {
+		if _, err := s.RecordAnalysisFailure(ctx, "a/broken.flac", "sox: truncated", RefusalOfTheFile(SourceVersion{4096, 1234})); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -254,7 +254,7 @@ func TestSuppressedAnalysisPathsCarryTheVersionTheyMatched(t *testing.T) {
 	seedAnalysisTrack(t, s, "a/broken.flac", 4096, 1234)
 	seedAnalysisTrack(t, s, "a/fine.flac", 512, 99)
 	for i := 0; i < analysisFailureThreshold; i++ {
-		if _, err := s.RecordAnalysisFailure(ctx, "a/broken.flac", "sox: truncated", SourceVersion{4096, 1234}); err != nil {
+		if _, err := s.RecordAnalysisFailure(ctx, "a/broken.flac", "sox: truncated", RefusalOfTheFile(SourceVersion{4096, 1234})); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -286,7 +286,7 @@ func TestClearAnalysisFailuresByPathsRefusesAnEmptyList(t *testing.T) {
 	ctx := context.Background()
 	seedAnalysisTrack(t, s, "a/broken.flac", 4096, 1234)
 	for i := 0; i < analysisFailureThreshold; i++ {
-		if _, err := s.RecordAnalysisFailure(ctx, "a/broken.flac", "sox: truncated", SourceVersion{4096, 1234}); err != nil {
+		if _, err := s.RecordAnalysisFailure(ctx, "a/broken.flac", "sox: truncated", RefusalOfTheFile(SourceVersion{4096, 1234})); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -319,7 +319,7 @@ func TestClearAllAnalysisFailuresIsWholeLibrary(t *testing.T) {
 	ctx := context.Background()
 	for _, p := range []string{"a/one.flac", "b/two.flac"} {
 		seedAnalysisTrack(t, s, p, 4096, 1234)
-		if _, err := s.RecordAnalysisFailure(ctx, p, "sox: truncated", SourceVersion{4096, 1234}); err != nil {
+		if _, err := s.RecordAnalysisFailure(ctx, p, "sox: truncated", RefusalOfTheFile(SourceVersion{4096, 1234})); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -350,11 +350,11 @@ func TestUnreadableCountAndListDescribeTheSameSet(t *testing.T) {
 	seedAnalysisTrack(t, s, "b/trying.flac", 2048, 5678) // one verdict only
 	seedAnalysisTrack(t, s, "c/fine.flac", 512, 99)      // never refused
 	for i := 0; i < analysisFailureThreshold; i++ {
-		if _, err := s.RecordAnalysisFailure(ctx, "a/gone.flac", "sox: truncated", SourceVersion{4096, 1234}); err != nil {
+		if _, err := s.RecordAnalysisFailure(ctx, "a/gone.flac", "sox: truncated", RefusalOfTheFile(SourceVersion{4096, 1234})); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := s.RecordAnalysisFailure(ctx, "b/trying.flac", "sox: bad header", SourceVersion{2048, 5678}); err != nil {
+	if _, err := s.RecordAnalysisFailure(ctx, "b/trying.flac", "sox: bad header", RefusalOfTheFile(SourceVersion{2048, 5678})); err != nil {
 		t.Fatal(err)
 	}
 
@@ -412,11 +412,11 @@ func TestFirstSeenSurvivesLaterVerdicts(t *testing.T) {
 	base := time.Unix(1_700_000_000, 0)
 	s.now = func() time.Time { return base }
 	seedAnalysisTrack(t, s, "a/broken.flac", 4096, 1234)
-	if _, err := s.RecordAnalysisFailure(ctx, "a/broken.flac", "sox: truncated", SourceVersion{4096, 1234}); err != nil {
+	if _, err := s.RecordAnalysisFailure(ctx, "a/broken.flac", "sox: truncated", RefusalOfTheFile(SourceVersion{4096, 1234})); err != nil {
 		t.Fatal(err)
 	}
 	s.now = func() time.Time { return base.Add(6 * time.Hour) }
-	if _, err := s.RecordAnalysisFailure(ctx, "a/broken.flac", "sox: truncated", SourceVersion{4096, 1234}); err != nil {
+	if _, err := s.RecordAnalysisFailure(ctx, "a/broken.flac", "sox: truncated", RefusalOfTheFile(SourceVersion{4096, 1234})); err != nil {
 		t.Fatal(err)
 	}
 	rows, err := s.ListUnreadableTracksForAdmin(ctx)
@@ -440,7 +440,7 @@ func TestRecordAnalysisFailureBoundsTheStoredReason(t *testing.T) {
 	ctx := context.Background()
 	seedAnalysisTrack(t, s, "a/broken.flac", 4096, 1234)
 	if _, err := s.RecordAnalysisFailure(ctx, "a/broken.flac",
-		strings.Repeat("é", analysisFailureReasonMax), SourceVersion{4096, 1234}); err != nil {
+		strings.Repeat("é", analysisFailureReasonMax), RefusalOfTheFile(SourceVersion{4096, 1234})); err != nil {
 		t.Fatal(err)
 	}
 	rows, err := s.ListUnreadableTracksForAdmin(ctx)
@@ -464,7 +464,7 @@ func TestRecordAnalysisFailureBoundsTheStoredReason(t *testing.T) {
 // naming a track the manifest no longer has.
 func TestRecordAnalysisFailureOnAVanishedTrackIsNotAFirstStrike(t *testing.T) {
 	s := openAnalysisFailStore(t)
-	n, err := s.RecordAnalysisFailure(context.Background(), "gone/entirely.flac", "sox: truncated", SourceVersion{4096, 1234})
+	n, err := s.RecordAnalysisFailure(context.Background(), "gone/entirely.flac", "sox: truncated", RefusalOfTheFile(SourceVersion{4096, 1234}))
 	if err != nil {
 		t.Fatalf("unexpected error for a missing row: %v", err)
 	}
@@ -524,7 +524,7 @@ func TestMigrationV46AddsColumnsAndIndexIdempotently(t *testing.T) {
 	// A recorded verdict survives the re-run: the migration must not touch
 	// data, only shape.
 	seedAnalysisTrack(t, s, "a/broken.flac", 4096, 1234)
-	if _, err := s.RecordAnalysisFailure(ctx, "a/broken.flac", "sox: source appears truncated", SourceVersion{4096, 1234}); err != nil {
+	if _, err := s.RecordAnalysisFailure(ctx, "a/broken.flac", "sox: source appears truncated", RefusalOfTheFile(SourceVersion{4096, 1234})); err != nil {
 		t.Fatal(err)
 	}
 
@@ -583,7 +583,7 @@ func TestASuppressedTrackIsNotAlsoCountedAsAwaitingReanalysis(t *testing.T) {
 	}
 	for i := 0; i < analysisFailureThreshold; i++ {
 		if _, err := s.RecordAnalysisFailure(ctx, "a/stale-and-broken.flac",
-			"sox: source appears truncated", SourceVersion{4096, 1234}); err != nil {
+			"sox: source appears truncated", RefusalOfTheFile(SourceVersion{4096, 1234})); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -624,14 +624,14 @@ func TestRecordAnalysisFailureSurfacesADatabaseError(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	n, err := s.RecordAnalysisFailure(ctx, "a/broken.flac", "sox: source appears truncated", SourceVersion{4096, 1234})
+	n, err := s.RecordAnalysisFailure(ctx, "a/broken.flac", "sox: source appears truncated", RefusalOfTheFile(SourceVersion{4096, 1234}))
 	if err == nil {
 		t.Errorf("a cancelled context returned (%d, nil)", n)
 	}
 	// And the genuine missing-row case still reads as "not a first strike",
 	// so the error path above has not been widened over it.
 	if n, err := s.RecordAnalysisFailure(context.Background(),
-		"gone/entirely.flac", "sox: source appears truncated", SourceVersion{4096, 1234}); err != nil || n != 0 {
+		"gone/entirely.flac", "sox: source appears truncated", RefusalOfTheFile(SourceVersion{4096, 1234})); err != nil || n != 0 {
 		t.Errorf("missing row = (%d, %v), want (0, nil)", n, err)
 	}
 }
@@ -710,13 +710,14 @@ func analysisOf(t *testing.T, s *Store, path string) *AnalysisRow {
 }
 
 // refuse records that the decoders refused version v of path, times in a row,
-// and returns the count after the last. Each has to count on from the one
-// before, so a test that says three has had three.
+// each a refusal that can be about the file, and returns the count after the
+// last. Each has to count on from the one before, so a test that says three has
+// had three.
 func refuse(t *testing.T, s *Store, path string, v SourceVersion, times int) int {
 	t.Helper()
 	var n int
 	for i := 0; i < times; i++ {
-		got, err := s.RecordAnalysisFailure(context.Background(), path, "sox: truncated", v)
+		got, err := s.RecordAnalysisFailure(context.Background(), path, "sox: truncated", RefusalOfTheFile(v))
 		if err != nil {
 			t.Fatalf("refusal %d of %q: %v", i+1, path, err)
 		}
@@ -935,6 +936,45 @@ func TestASongGivenUpOnBeforeThisIsClearedAtItsNextRefusal(t *testing.T) {
 	}
 }
 
+// TestARefusalTheHostMayHaveCausedDropsNothing: a refusal whose caller does not
+// say that it can be about the file counts as every other does, and leaves the
+// row whatever the count. The first one after those whose caller does say so
+// drops it.
+func TestARefusalTheHostMayHaveCausedDropsNothing(t *testing.T) {
+	s, song, _, cut := replacedSong(t)
+	ctx := context.Background()
+	before := indexedAtOf(t, s, song)
+	for want := 1; want <= analysisFailureThreshold+2; want++ {
+		got, err := s.RecordAnalysisFailure(ctx, song, "sox: no handler for file extension", Refusal{})
+		if err != nil || got != want {
+			t.Fatalf("refusal %d = (%d, %v), want it counted", want, got, err)
+		}
+		if analysisOf(t, s, song) == nil {
+			t.Fatalf("refusal %d dropped the row, and nobody said that it can be about the file", want)
+		}
+	}
+	if !analysisSuppressed(t, s, song) {
+		t.Error("the song is still offered: who caused a refusal is no matter to the strike")
+	}
+	if after := indexedAtOf(t, s, song); after != before {
+		t.Errorf("the refusals moved indexed_at %d → %d", before, after)
+	}
+	cov, err := s.AnalysisCoverage(ctx, "wf-CURRENT")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cov.AnalysedFresh != 1 || cov.UnreadableExcluded != 0 {
+		t.Errorf("coverage = %+v, want the song counted once, as analysed", cov)
+	}
+
+	if n := refuse(t, s, song, cut, 1); n != analysisFailureThreshold+3 {
+		t.Fatalf("the later refusal counts %d, want %d", n, analysisFailureThreshold+3)
+	}
+	if analysisOf(t, s, song) != nil {
+		t.Error("the old recording's row outlived a refusal that can be about the file")
+	}
+}
+
 // TestAScannerThatIsBehindDropsNothing: a walk offers the decoders the file as
 // it is on disk, which the track's row knows only once a scan has read it. A
 // row of the track's version stays, and so does one of the file's on disk,
@@ -1042,7 +1082,7 @@ func TestTheStrikeTheDropAndTheStampAreOneWrite(t *testing.T) {
 		BEGIN SELECT RAISE(ABORT, 'no stamp'); END`); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := s.RecordAnalysisFailure(ctx, song, "sox: truncated", cut); err == nil {
+	if n, err := s.RecordAnalysisFailure(ctx, song, "sox: truncated", RefusalOfTheFile(cut)); err == nil {
 		t.Fatalf("a refusal whose stamp could not be written returned (%d, nil)", n)
 	}
 	var strikes int
@@ -1135,7 +1175,7 @@ func TestTheDropIsStampedAfterASyncThatBeganWhileItWaited(t *testing.T) {
 	var strikes int
 	var err error
 	done := startHeld(t, letGo, func() {
-		strikes, err = s.RecordAnalysisFailure(context.Background(), song, "sox: truncated", cut)
+		strikes, err = s.RecordAnalysisFailure(context.Background(), song, "sox: truncated", RefusalOfTheFile(cut))
 	})
 	waitForSignal(t, read, "the refusal read no clock while another writer held the lock, so there is nothing here that could be stamped too early")
 
@@ -1172,7 +1212,7 @@ func TestADeletedAnalysisIsStampedAfterItsDelete(t *testing.T) {
 		drop func(s *Store, song string, cut SourceVersion) error
 	}{
 		{"the third refusal", func(s *Store, song string, cut SourceVersion) error {
-			_, err := s.RecordAnalysisFailure(ctx, song, "sox: truncated", cut)
+			_, err := s.RecordAnalysisFailure(ctx, song, "sox: truncated", RefusalOfTheFile(cut))
 			return err
 		}},
 		{"DeleteAnalysis", func(s *Store, song string, _ SourceVersion) error {
