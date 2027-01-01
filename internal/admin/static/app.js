@@ -5549,6 +5549,8 @@ function buildSettingsPayload(form, fd, enrichBases, keepUnconfirmed) {
 //
 // A save whose answer got lost and that the bridge has all the same waits for a
 // restart like any other, which restartWaits is told.
+//
+// The rules of this switch: .claude/rules/cloudcopy.md, "The switch, the lock and the start".
 function cloudCopySwitch(form, restartWaits) {
   const box = form.querySelector('[name="cloudCopyEnabled"]');
   const line = document.getElementById("cloud-copy-rollback");
