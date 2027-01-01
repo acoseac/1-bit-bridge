@@ -136,3 +136,25 @@ func TestARoomThatIsTooSmallIsNoNumberInASentence(t *testing.T) {
 		}
 	}
 }
+
+// TestWhatIsSaidWhereNothingIsToBeSent: "Nothing is copied yet." promises something that is
+// still to come. Where the look found nothing to send, the page says "Nothing new to copy.", and
+// the two would stand there one under the other.
+func TestWhatIsSaidWhereNothingIsToBeSent(t *testing.T) {
+	const yet, part = "Nothing is copied yet.", "Some of what you chose was not found here, so this is not all of it."
+	for _, c := range []struct {
+		name   string
+		groups map[string]tally
+		says   string
+	}{
+		{"files to send", map[string]tally{GroupToSend: {1, 5}}, yet},
+		{"files to send, and one not found", map[string]tally{GroupToSend: {1, 5}, GroupNotOnDisk: {1, 0}}, yet + " " + part},
+		{"nothing at all", nil, ""},
+		{"files there already", map[string]tally{GroupThere: {40, 200}}, ""},
+		{"files there already, and one not found", map[string]tally{GroupThere: {40, 200}, GroupUnknown: {1, 0}}, part},
+	} {
+		if st := (&planHead{State: PlanReady, Kind: ChoiceAlbums, Groups: c.groups}).status(); st.Message != c.says {
+			t.Errorf("%s: the bridge says %q, want %q", c.name, st.Message, c.says)
+		}
+	}
+}

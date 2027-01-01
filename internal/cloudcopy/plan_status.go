@@ -272,8 +272,11 @@ func (h *planHead) status() PlanStatus {
 	}
 	complete := h.Groups[GroupNotOnDisk].Count+h.Groups[GroupUnknown].Count == 0
 	st.Complete = &complete
+	if h.Groups[GroupToSend].Count == 0 {
+		st.Message = "" // which speaks of files that are still to be sent
+	}
 	if !complete {
-		st.Message += " Some of what you chose was not found here, so this is not all of it."
+		st.Message = strings.TrimSpace(st.Message + " Some of what you chose was not found here, so this is not all of it.")
 	}
 	for _, g := range planGroups {
 		st.Groups = append(st.Groups, PlanGroup{Group: g.name, Count: h.Groups[g.name].Count, Bytes: h.Groups[g.name].Bytes, Message: g.is})
