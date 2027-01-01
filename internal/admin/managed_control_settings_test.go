@@ -24,7 +24,6 @@ var controlImpliedFields = []struct {
 	{config.ManagedControlUpdates, "updateQuietHours", `{"updateQuietHours":"01:00-02:00"}`},
 	{config.ManagedControlUpdates, "updateCheckEnabled", `{"updateCheckEnabled":false}`},
 	{config.ManagedControlRestart, "updateAutoInstall", `{"updateAutoInstall":true}`},
-	{config.ManagedControlRestart, "cloudCopyEnabled", `{"cloudCopyEnabled":true}`},
 	{config.ManagedControlBackups, "backupIntervalHours", `{"backupIntervalHours":1}`},
 	{config.ManagedControlBackups, "backupKeep", `{"backupKeep":10000}`},
 }
@@ -156,5 +155,30 @@ func TestUnmanagedBridgeReportsNoManagedSettings(t *testing.T) {
 	// to assert omitempty in this repo.
 	if v, ok := raw["managedSettings"]; ok {
 		t.Errorf("managedSettings present on an unmanaged bridge: %v", v)
+	}
+}
+
+// TestTheRestartControlStillOwnsTheCloudCopySwitch, though the settings have no such field to
+// refuse (backlog B2059): a control plane that decides when a bridge restarts decides whether it
+// copies music to 1-bit Cloud, which serve goes by as it starts (Config.CloudCopyOffered), and the
+// console is told so. No other control does.
+func TestTheRestartControlStillOwnsTheCloudCopySwitch(t *testing.T) {
+	const name = "cloudCopyEnabled"
+	for _, control := range config.KnownManagedControls() {
+		t.Run(control, func(t *testing.T) {
+			srv, _, _ := newTestServer(t)
+			manageControls(t, srv, control)
+			want := control == config.ManagedControlRestart
+			if got := srv.deps.CfgHolder.Load().Deployment.SettingsImpliedByManagedControls(); slices.Contains(got, name) != want {
+				t.Errorf("the control owns %v: %s among them %t, want %t", got, name, !want, want)
+			}
+			var told struct{ ManagedSettings []string }
+			if code := doJSON(t, srv.Handler(), http.MethodGet, "/api/settings", nil, &told); code != http.StatusOK {
+				t.Fatalf("GET /api/settings = %d", code)
+			}
+			if slices.Contains(told.ManagedSettings, name) != want {
+				t.Errorf("the console is told %v: %s among them %t, want %t", told.ManagedSettings, name, !want, want)
+			}
+		})
 	}
 }

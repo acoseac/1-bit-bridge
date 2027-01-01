@@ -194,14 +194,14 @@ The file holds one whole number and nothing else, for example `500000000000` for
 
 A bridge at home can sign in to your account at 1-bit Cloud and copy your music to your library there. **A copy never changes or removes a file at home.** One page of the console does all of it, **1-bit Cloud**, below "Add music" in the menu: you sign in, choose what to copy, see how much that is and whether there is room, start the copy and follow it.
 
-It is off until you turn it on, and no file has to be edited for that. In the console's **Settings**, turn on "Copy music to 1-bit Cloud" and press **Save**, then restart the bridge with the button that appears beside it. You can also turn it on in `bridge.yaml`, or with the `BRIDGE_CLOUD_COPY_ENABLED` variable (`true`), and restart the bridge:
+The page is there from the start: nothing has to be turned on for it. If you don't want it, turn it off in `bridge.yaml`, or with the `BRIDGE_CLOUD_COPY_ENABLED` variable (`false`), and restart the bridge:
 
 ```yaml
 cloudCopy:
-  enabled: true
+  enabled: false
 ```
 
-- **It asks nobody before you do.** With the switch on, the bridge sends nothing to 1-bit Cloud (`https://cloud.1-bit.app`) until somebody presses **Sign in** on that page. Opening the page sends nothing. A restart goes on with what was started, and starts nothing of its own.
+- **It asks nobody before you do.** The bridge sends nothing to 1-bit Cloud (`https://cloud.1-bit.app`), and keeps no file about it, until somebody presses **Sign in** on that page. Opening the page sends nothing. A restart goes on with what was started, and starts nothing of its own.
 - **Signing in:** the bridge tells the service its library's name and gets a short code, which the page shows. You approve the code in the 1-bit app, signed in to your account. The bridge then holds a permission that can only add music to that one library.
 - **What a copy would take:** once signed in, choose everything, which means the bridge's library folders, or some albums, or some playlists, and press **See what would be copied**. The bridge lists the files, and asks your library in 1-bit Cloud by their names and sizes which of them it has and how much room there is. No music is sent yet. Whatever would stay behind is counted and named with its reason, for example two files with one name, a kind of file your library does not take, or a song that was not found on the disk.
 - **Where something cannot be looked at, there is nothing to start.** If a library folder or a folder in it cannot be listed, for example because its disk is not connected, or if a file cannot be looked at, the bridge names the folder instead. A list that left music out without a word would look like one of everything. A file that is there but cannot be opened does not stop the bridge: it is counted and named, with the reason.
@@ -211,12 +211,12 @@ cloudCopy:
 - **A copy waits and goes on by itself** while your library cannot be reached or is busy, and after a restart of the bridge. It pauses, and says why, where somebody has to do something: your library is full, for example, or the disk with a library folder is not connected. After a day without a step forward it pauses too. You can pause, resume and cancel it; a pause holds over a restart once the bridge shows the copy as paused. What was copied before a cancel stays in your library.
 - **What you chose last, what it came to and the last copy are kept in `cloud-copy.db`** in the data directory until you sign out. What you chose no longer holds once you change the library folders or restore a backup: the bridge says so, and a copy of it stops. No backup holds any of this.
 - **Signing out ends that permission** in your account, and a copy with it. While the service cannot be reached, the permission may still exist there: the bridge says so, and tries again until the service confirms that it is over. You can press **Forget this sign-in** instead. Then remove the bridge in your account yourself: the bridge keeps saying so, after a restart too, until you sign in again.
-- **Sign out before you turn the switch off**, or go back to an older version. The bridge then asks the service nothing, so a permission you leave behind stays in your account.
+- **Sign out before you turn this off**, or go back to an older version. The bridge then asks the service nothing, so a permission you leave behind stays in your account.
 - **The permission is kept in `cloud-copy.json`** in the data directory, for the bridge's own user alone. It is the only copy of what can end the permission from here, so don't delete it while the bridge is signed in. No backup holds it: restoring one neither brings an old sign-in back nor changes the one that stands.
 - **On Windows the file is less sure to survive a power cut:** the bridge can make sure there that the file has reached the disk, but not the folder that names it, so an older sign-in can come back. Look at it after a power cut, and sign out again if it is one you had ended.
 - **Not on the home-network address.** The console asks for no password on `adminLANAddress`, so it refuses all of this there, and its menu has no such page. Open it on the bridge's own computer.
-- **Not on every bridge.** A demo bridge offers none of this. Nor does a managed bridge whose `deployment.managedControls` lists `restart`, or whose `deployment.managedSettings` lists `cloudCopyEnabled`: nothing of it starts there, whatever `bridge.yaml` or the variable says.
-- **Going back to an older version:** a bridge from before 0.2.5 does not start with a `bridge.yaml` that holds `cloudCopy`. Turn the switch off in Settings first, which takes it out of the file. The variable needs no such step. In the first minutes after an update the console does not turn the switch on, because the bridge may still go back to the version before by itself.
+- **Not on every bridge.** Some can be a library in 1-bit Cloud themselves, and never offer any of this, whatever `bridge.yaml` or the variable says: a bridge that a service runs for you (anything in `deployment.managedControls`, `cloudCopyEnabled` in `deployment.managedSettings`, or direct media), one whose library is a copy of another bridge's, and one that takes [music from another bridge](#music-from-another-bridge). A demo bridge doesn't either. Where `deployment.managedSettings` lists other settings alone, it is off until you write `enabled: true`.
+- **Going back to an older version:** a bridge from before 0.2.5 does not start with a `bridge.yaml` that holds `cloudCopy`, on or off. The bridge never writes that block by itself, so without one you go back as before. If you wrote it, take it out first. The variable needs no such step.
 
 ## Music from another bridge
 

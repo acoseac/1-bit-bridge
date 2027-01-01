@@ -8,21 +8,7 @@
   <h1>1-bit Cloud</h1>
   {{- with .Data.Shut}}
   <div class="panel">
-    {{- if eq . "managed"}}
-    <p>The service that runs this bridge decides this, and it copies no music to 1-bit Cloud.</p>
-    {{- else if eq . "demo"}}
-    <p>This is a demo bridge, and it copies no music to 1-bit Cloud.</p>
-    {{- else if eq . "lan"}}
-    <p>Open this page on the bridge's own computer. At this address the console asks for no password, so it offers no sign-in to 1-bit Cloud.</p>
-    {{- else if eq . "restart"}}
-    <p>"Copy music to 1-bit Cloud" is turned on in <a href="/settings#restart-actions" data-boost>Settings</a>. This page is ready once the bridge has restarted.</p>
-    {{- else}}
-    <h2>This is turned off</h2>
-    <p>It copies music from this bridge into your own library in 1-bit Cloud.</p>
-    <p>You choose what: everything, some albums, or some playlists.</p>
-    <p>You see what it would take before any music is sent.</p>
-    <p>To use it, turn on <a href="/settings#settings-cloud-copy" data-boost>"Copy music to 1-bit Cloud" in Settings</a>.</p>
-    {{- end}}
+    <p>{{.}}</p>
   </div>
   {{- else}}
   <p class="lede">Copy music from this bridge into your own library in 1-bit Cloud.</p>

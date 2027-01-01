@@ -4,6 +4,12 @@ The console has a page for all of it now: `/cloud`, "1-bit Cloud". Somebody sign
 copy would take, starts it and follows it. What the page needs of the bridge was there already. Its switch is a row in
 Settings, off by default.
 
+*Corrected with B2059, later the same day:* that switch has left Settings, and all of this is there unless somebody turns it
+off (`2027-01-01-b2059--feat-b2059a1-cloud-on-by-default.md`). What is said below of the switch is how it was. The tests that
+went with it are named here without their first word, `…Name`. Two of those have a successor:
+`…TheCloudPageAndItsEntry` is `TestWhereCloudCopyIsShown`, and `…TheLinksBetweenTheCloudPageAndTheSettings` is
+`TestAnAddressThatNamesAPlaceInTheSettings`.
+
 Whoever reads the page has a bridge at home, and no idea of plans or receipts. There were three hazards. What the page
 starts adds files to a library elsewhere, and cannot be called back. Somebody reads "Copied", and deletes the only good
 copy at home. And some of the words on the page come from another server, or from the names of files.
@@ -97,12 +103,12 @@ Each break below was made alone, on a copy built in through `go test -overlay`, 
 | the clock runs on after the page was left | `TestLeavingTheCloudPageAndComingBack` |
 | nothing is asked again in `asking` | `TestTheCloudPageAsksAgainByItself` and three more |
 | the page asks on while it is hidden | `TestTheCloudPageAsksAgainByItself` and one more |
-| the menu lists it on a demo bridge, a hosted one, or at the home-network address | `TestTheCloudPageAndItsEntry` |
-| off writes `enabled: false` | `TestASaveOfTheCloudCopySwitch` and `TestTheConsolesSaveOfTheCloudCopySwitch` |
-| a hosted bridge saves the switch | `TestTheCloudCopyRowOnTheSettingsPage` and others |
+| the menu lists it on a demo bridge, a hosted one, or at the home-network address | `…TheCloudPageAndItsEntry` |
+| off writes `enabled: false` | `…ASaveOfTheCloudCopySwitch` and `…TheConsolesSaveOfTheCloudCopySwitch` |
+| a hosted bridge saves the switch | `…TheCloudCopyRowOnTheSettingsPage` and others |
 | a hosted bridge starts with it | `TestAHostedBridgeStartsNoCopyToOneBitCloud` |
-| an on is saved while the version is on trial | `TestTheConsolesOnOfTheCloudCopyWaitsForTheTrialsEnd` |
-| an on is decided without the install marker's lock | `TestTheConsolesOnOfTheCloudCopyWaitsForTheInstallMarkersLock` |
+| an on is saved while the version is on trial | `…TheConsolesOnOfTheCloudCopyWaitsForTheTrialsEnd` |
+| an on is decided without the install marker's lock | `…TheConsolesOnOfTheCloudCopyWaitsForTheInstallMarkersLock` |
 | files are listed for a request that names no plan, or another | `TestThePagesOfAGroup` and `TestThePagesOfACopy` |
 | whatever plan is ready is started | `TestTheConsoleCopiesAPlan` and `TestWhatAPressOnACopyIsRefusedFor` |
 
@@ -160,7 +166,7 @@ before. Their tests were written down first:
 
 | Break | Test |
 |---|---|
-| the switch is sent with every save | 21 of the 25 cases of `TestTheCloudCopyRowFollowsASave` and `TestACloudCopySwitchWhoseSaveGotNoAnswer` |
+| the switch is sent with every save | 21 of the 25 cases of `…TheCloudCopyRowFollowsASave` and `…ACloudCopySwitchWhoseSaveGotNoAnswer` |
 | nobody asks after a lost answer | 16 of the 17 cases of the second |
 | a refused save counts as a lost one | the two cases of the first in which a save is refused |
 | the line does not follow a lost answer | three cases of the second |
@@ -180,7 +186,7 @@ before. Their tests were written down first:
 | a number stands in the plan's sentence again, or in the copy's | `TestARoomThatIsTooSmallIsNoNumberInASentence` |
 | the word is taken out of a name too | `TestWhatIsCalledAPlanStaysSo` |
 | a count is written without its separators | the same and `TestWhatTheCloudPageDoesNotKnow` |
-| a link between the page and Settings is the browser's again | `TestTheLinksBetweenTheCloudPageAndTheSettings` and `TestWhereTheCloudPageSendsToInTheSettings` |
+| a link between the page and Settings is the browser's again | `…TheLinksBetweenTheCloudPageAndTheSettings` and `…WhereTheCloudPageSendsToInTheSettings` |
 | the router stays at the top, leaves the focus there, or takes the skip link's address for a place (each alone) | the first of the two |
 | the sign-in link is no larger under a finger | `TestEveryControlTakesAFingerWhereACoarsePointerIs` |
 
@@ -211,10 +217,10 @@ Each break was made on the committed tree:
 
 | Break | Test |
 |---|---|
-| the button is hidden though the switch waits | three cases of `TestTheRestartThatTheCloudCopySwitchWaitsFor`, two of `TestTheRestartButtonAfterASaveOfTheCloudCopySwitch`, and `TestTheLinksBetweenTheCloudPageAndTheSettings` |
+| the button is hidden though the switch waits | three cases of `…TheRestartThatTheCloudCopySwitchWaitsFor`, two of `…TheRestartButtonAfterASaveOfTheCloudCopySwitch`, and `…TheLinksBetweenTheCloudPageAndTheSettings` |
 | it is drawn on a demo bridge, or not for a switch that was turned off (each alone) | the first of these, and for the switch the second too |
 | a save hides it, a save that was settled does not show it, or one that never arrived does (each alone) | the second |
-| the line goes by what was read alone, never goes again, or says that `bridge.yaml` holds the key where nobody knows that, or the page says "what the bridge has saved" of a change that was lost (each alone) | `TestACloudCopySwitchWhoseSaveGotNoAnswer` |
-| the button is not brought into the window, or is not held there, or is held after somebody did something, after the page was left or for ever (each alone) | `TestTheLinksBetweenTheCloudPageAndTheSettings` |
-| the switch keeps less room than the header takes | `TestTheSwitchStandsClearOfTheHeader` |
+| the line goes by what was read alone, never goes again, or says that `bridge.yaml` holds the key where nobody knows that, or the page says "what the bridge has saved" of a change that was lost (each alone) | `…ACloudCopySwitchWhoseSaveGotNoAnswer` |
+| the button is not brought into the window, or is not held there, or is held after somebody did something, after the page was left or for ever (each alone) | `…TheLinksBetweenTheCloudPageAndTheSettings` |
+| the switch keeps less room than the header takes | `…TheSwitchStandsClearOfTheHeader` |
 | "Nothing is copied yet." stands there again, or leaves its space behind | `TestWhatIsSaidWhereNothingIsToBeSent` |

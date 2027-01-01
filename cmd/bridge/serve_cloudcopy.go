@@ -8,13 +8,17 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/config"
 )
 
-// startCloudCopy starts this bridge's sign-in to 1-bit Cloud, with the plan and
-// the copy that go by it (backlog B2023), by the boot snapshot cfg, and answers it
-// with what stops it. There is none, a nil job whose routes answer 404, where
-// cloudCopy.enabled is off, on a demo bridge, whose visitors are strangers, and on
-// one whose control plane decides the switch (Config.CloudCopyManaged), whatever
-// the file and the environment say: a library in 1-bit Cloud would be copied into
-// itself. What an earlier run left on the disk stays there as it is.
+// cloudCopyStart begins the sign-in to 1-bit Cloud that the data directory dir holds, with
+// its plan and its copy, as cloudcopy.Start does, which it is in production.
+type cloudCopyStart func(ctx context.Context, dir string, ended func()) *cloudcopy.Job
+
+// startCloudCopy starts this bridge's sign-in to 1-bit Cloud, with the plan and the copy
+// that go by it (backlog B2023), by the boot snapshot cfg, and answers it with what stops
+// it. Where the bridge does not offer that (Config.CloudCopyOffered), there is no job, and
+// the answer says why: the console goes by these two alone, and its routes answer 404. That
+// is asked before anything is touched, so what an earlier run left on the disk stays there as
+// it is, and no request leaves, one that would end a permission among them. The log says so
+// where somebody turned the copying on all the same.
 // Where serve does not hold its data directory's lock, another process may be
 // using the same files: the job then reads none of them, and says why it is off.
 // Where it does, the job shares the lock (dataDirHold) until nothing of it runs any
@@ -22,23 +26,28 @@ import (
 // serve on this directory writes. It copies nothing by itself: a copy that the last
 // stop interrupted goes on once serve hands over what one reads of this bridge
 // (Job.Ready).
-func startCloudCopy(ctx context.Context, cfg *config.Config, lockHeld bool, lock *dataDirHold) (*cloudcopy.Job, func()) {
+func startCloudCopy(ctx context.Context, cfg *config.Config, lockHeld bool, lock *dataDirHold, start cloudCopyStart) (job *cloudcopy.Job, shut config.CloudCopyShut, stop func()) {
 	nothingToStop := func() {
-		// Off, or with no goroutine started.
+		// Not offered, or with no goroutine started.
 	}
+	offered, why := cfg.CloudCopyOffered()
 	switch {
-	case !cfg.CloudCopy.Enabled || cfg.Demo.Enabled:
-		return nil, nothingToStop
-	case cfg.CloudCopyManaged():
-		logger.Warn("cloud copy: off, though cloudCopy.enabled is on: this bridge's control plane decides that setting, so no sign-in, plan or copy of an earlier run goes on, and its files stay as they are")
-		return nil, nothingToStop
+	case !offered:
+		if cfg.CloudCopyAsked() {
+			logger.Warn("cloud copy: off, though cloudCopy.enabled is on: no sign-in, plan or copy of an earlier run goes on, and its files stay as they are",
+				"reason", string(why))
+		}
+		return nil, why, nothingToStop
 	case !lockHeld:
-		return cloudcopy.WithoutLock(), nothingToStop
+		return cloudcopy.WithoutLock(), "", nothingToStop
+	}
+	if start == nil {
+		start = cloudcopy.Start
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	lock.acquire()
-	job := cloudcopy.Start(ctx, cfg.DataDir, lock.done)
-	return job, func() {
+	job = start(ctx, cfg.DataDir, lock.done)
+	return job, "", func() {
 		cancel()
 		grace := time.NewTimer(shutdownGrace)
 		defer grace.Stop()

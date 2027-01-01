@@ -259,8 +259,8 @@ func TestARefusalOfAKeyWrittenTwiceNamesTheSecondKeysOwnLine(t *testing.T) {
 // TestNoEnvironmentOverrideWarningCarriesAValue: a BRIDGE_* variable whose
 // value does not read as its setting is ignored, and the warning names the
 // variable alone: the value, and strconv's error, which repeats it, stay out.
-// The two opt-outs take such a value as off instead, under a warning of their
-// own that names the variable alone too (unreadableSwitchEnv, backlog B617),
+// The opt-outs take such a value as off instead, under a warning of their own
+// that names the variable alone too (unreadableSwitchEnv, backlog B617),
 // and the direct-media leaves fail closed, under another (unparseableDirectMediaEnv,
 // backlog B1004).
 func TestNoEnvironmentOverrideWarningCarriesAValue(t *testing.T) {
@@ -282,7 +282,7 @@ func TestNoEnvironmentOverrideWarningCarriesAValue(t *testing.T) {
 			if b.kind == reflect.Bool || b.elemKind == reflect.Bool {
 				want = "ignoring unparseable boolean env var"
 			}
-			if switchEnvPaths[b.YAMLPath] {
+			if readsAsSwitch(b.YAMLPath) {
 				want = unreadableSwitchEnv
 			}
 			if failsClosed(b.YAMLPath) {

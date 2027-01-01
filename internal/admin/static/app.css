@@ -2144,10 +2144,6 @@ dialog h2 { font-size: 18px; color: var(--fg); }
 .settings .jump-link:hover { background: var(--bg-elev); color: var(--fg); }
 .settings .jump-link.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 .settings .tab-pane { scroll-margin-top: var(--space-5); }
-/* The page "1-bit Cloud" links to this row by itself (backlog B2023). Where the
- * browser goes to it, it puts the row at the top of the window, and the header
- * of a narrow one, 65 pixels, lay over the switch. */
-#settings-cloud-copy { scroll-margin-top: 6rem; }
 .settings .tab-pane + .tab-pane { margin-top: var(--space-6); }
 
 /* Inline prerequisite state, rendered NEXT TO the toggle it explains.

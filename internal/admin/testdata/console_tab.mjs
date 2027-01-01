@@ -460,7 +460,8 @@ export class Clock {
 const ORIGIN = "http://127.0.0.1:7789";
 
 // Tab opens url with html in it and runs its scripts, whose text is in sources by their
-// paths. net answers each request (ask below). A module script is not run.
+// paths. net answers each request (ask below). A module script is not run. Where the tab had a
+// page before, session is what it kept for its session there.
 export class Tab {
   focused = null;
   spoken = []; // what a screen reader has read aloud of the live regions
@@ -472,8 +473,8 @@ export class Tab {
   streams = [];
   live = new Map();
 
-  constructor({ clock, net, url, html, sources }) {
-    Object.assign(this, { clock, net, sources });
+  constructor({ clock, net, url, html, sources, session }) {
+    Object.assign(this, { clock, net, sources, session });
     this.place = new Place(); // the window, as far as events go
     this.entries = [{ href: new URL(url, ORIGIN).href, state: null }];
     this.entry = 0;
@@ -533,7 +534,7 @@ export class Tab {
       alert: (text) => fault(`alert: ${text}`),
       matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
       scrollTo({ top }) { tab.stands = top === 0 ? "top" : top; },
-      sessionStorage: storage(),
+      sessionStorage: this.session ?? storage(),
       localStorage: storage(),
       history: {
         get state() { return tab.entries[tab.entry].state; },

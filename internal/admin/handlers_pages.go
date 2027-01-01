@@ -100,7 +100,7 @@ type pageData struct {
 	// "" for none.
 	ConsoleLANLine string
 	// CloudListed says that the menu has the entry of the page "1-bit Cloud"
-	// (backlog B2023).
+	// (backlog B2023), which it has where that page has something to offer.
 	CloudListed bool
 	Data        any
 }
@@ -274,7 +274,7 @@ func (s *Server) renderPageStatus(w http.ResponseWriter, r *http.Request, active
 		Managed:         managedControlSet(cfg),
 		Socket:          pageSocket(r),
 		ConsoleLANLine:  s.consoleLANLine(),
-		CloudListed:     cloudListed(s.cloudShut(r, cfg)),
+		CloudListed:     s.cloudShut(r) == "",
 		Data:            data,
 	}
 
@@ -511,7 +511,6 @@ func (s *Server) pageSettings(w http.ResponseWriter, r *http.Request) {
 	// atlas / mDNS / Tailscale fields, so the General tab rendered them blank
 	// and a Save would clobber them). Handler-specific sox hints layered below.
 	data := settingsResponseFromConfig(cfg, s.deps.IsSupervised)
-	data.CloudCopy = s.cloudCopyRowFor(r, cfg)
 	// Live update status for the Updates panel (moved here from Stats).
 	// Same nil-safe accessor the dashboard used; a bridge with no
 	// updater wired renders the panel's empty state rather than

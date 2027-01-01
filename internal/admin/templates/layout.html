@@ -189,8 +189,8 @@
       <svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-browse"/></svg><span>Browse</span></a>
     <a href="/upload" data-tab="upload"{{if eq .ActiveTab "upload"}} aria-current="page"{{end}}>
       <svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-add"/></svg><span>Add music</span></a>
-    {{- /* Listed while its switch is off too, or nobody would find the feature
-        (backlog B2023); never where nothing here could open it (cloudListed). */}}
+    {{- /* Listed only where the page has something to offer (cloudShut, backlog
+        B2023). */}}
     {{if .CloudListed}}<a href="/cloud" data-tab="cloud"{{if eq .ActiveTab "cloud"}} aria-current="page"{{end}}>
       <svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-cloud"/></svg><span>1-bit Cloud</span></a>{{end}}
     <a href="/stats" data-tab="stats"{{if eq .ActiveTab "stats"}} aria-current="page"{{end}}>

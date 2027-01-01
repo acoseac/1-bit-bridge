@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -33,11 +35,23 @@ import (
 // secrets must not turn up in. Every sign-in here is one that an earlier run
 // left on the disk. The account service's address is a constant, so no test of
 // this package presses a button on a sign-in that runs, and none leaves one
-// where its next step would be a request.
+// where its next step would be a request, but for the one that counts them, in a
+// process whose requests all go to a proxy of its own (countCloudRequests).
 
-const cloudCopyOn = "cloudCopy:\n  enabled: true\n"
+const (
+	cloudCopyOn  = "cloudCopy:\n  enabled: true\n"
+	cloudCopyOff = "cloudCopy:\n  enabled: false\n"
+	cloudVar     = "BRIDGE_CLOUD_COPY_ENABLED"
+)
 
-// The sign-in's file at three of its steps, and what in it is a secret or the
+// noCloudVariable takes this process's own variable for the switch away.
+func noCloudVariable(t *testing.T) {
+	t.Helper()
+	t.Setenv(cloudVar, "")
+	os.Unsetenv(cloudVar)
+}
+
+// The sign-in's file at four of its steps, and what in it is a secret or the
 // permission's id.
 const (
 	cloudSecret = "device-secret-of-the-serve-tests"
@@ -51,6 +65,7 @@ const (
 	signInWaiting = signInHead + `"step":"waiting",` + signInCode + `}`
 	signInIssued  = signInHead + `"step":"issued",` + signInCode + `,` + signInLibrary + `,"issue":1}`
 	signInActive  = signInHead + `"step":"active",` + signInLibrary + `}`
+	signInEnding  = signInHead + `"step":"ending"}`
 )
 
 // cloudBridge is an install with a sign-in's file, and serve once it runs there.
@@ -62,13 +77,14 @@ type cloudBridge struct {
 }
 
 // newCloudBridge is an install whose bridge.yaml has settings too, and whose
-// sign-in's file is body, or not there where body is "".
+// sign-in's file is body, or not there where body is "". It asks nobody for a
+// release, a cover or a lyric.
 func newCloudBridge(t *testing.T, settings, body string) *cloudBridge {
 	t.Helper()
 	b := &cloudBridge{console: closedAdminAddr(t)}
 	b.cfg, b.data, _ = seedRestorableInstall(t, b.console)
 	b.file = filepath.Join(b.data, cloudcopy.FileName)
-	appendToConfigFile(t, b.cfg, settings)
+	appendToConfigFile(t, b.cfg, asksNobody+settings)
 	if body != "" {
 		writeTokenFile(t, b.file, body)
 	}
@@ -217,12 +233,17 @@ var (
 )
 
 // refuses fails the test unless every route about 1-bit Cloud answers code with the
-// error is, in words that hold says.
+// error is, in words that hold says. A read that is not refused ends the test there: the
+// sign-in runs, and a press on it would ask the real account service.
 func (b *cloudBridge) refuses(t *testing.T, code int, is, says string) {
 	t.Helper()
 	for _, read := range cloudReads {
-		if got, body := b.get(t, "/api/cloud-copy/"+read); got != code || !strings.Contains(body, is) || !strings.Contains(body, says) {
-			t.Errorf("GET %s is %d %s, want %d for %s with %q", read, got, body, code, is, says)
+		got, body := b.get(t, "/api/cloud-copy/"+read)
+		if got != code || !strings.Contains(body, is) {
+			t.Fatalf("GET %s is %d %s, want %d for %s", read, got, body, code, is)
+		}
+		if !strings.Contains(body, says) {
+			t.Errorf("GET %s says %s, want %q", read, body, says)
 		}
 	}
 	for press, with := range cloudPresses {
@@ -234,17 +255,18 @@ func (b *cloudBridge) refuses(t *testing.T, code int, is, says string) {
 }
 
 // TestServeOffersTheCloudSignInOnlyWhereItsSwitchIsOn: with cloudCopy.enabled
-// off, as it is by default or as the environment has it over a file that says on,
-// and on a demo bridge whatever the switch says, the console answers 404 and an
-// earlier sign-in's file is left alone. With it on and nobody signed in, the
-// console says so, and serve writes nothing before a press. Stopped, serve leaves
-// its data directory's lock free each time.
+// off, in the file or as the environment has it over a file that says on, the
+// console answers 404 and an earlier sign-in's file is left alone. With it on, as
+// it is by default, and nobody signed in, the console says so, and serve writes
+// nothing before a press. Stopped, serve leaves its data directory's lock free
+// each time.
 func TestServeOffersTheCloudSignInOnlyWhereItsSwitchIsOn(t *testing.T) {
 	for _, tc := range []struct{ name, settings, variable, file string }{
-		{"off, as it is by default", "", "", signInActive},
+		{"on, as it is by default", "", "", ""},
+		{"on in the file", cloudCopyOn, "", ""},
+		{"off in the file", cloudCopyOff, "", signInActive},
 		{"off in the environment, on in the file", cloudCopyOn, "false", signInActive},
-		{"on a demo bridge", cloudCopyOn + "demo:\n  enabled: true\n", "", signInActive},
-		{"on", cloudCopyOn, "", ""},
+		{"a word in the environment that is neither", "", "maybe", signInActive},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			noCloudVariable(t)
@@ -261,7 +283,7 @@ func TestServeOffersTheCloudSignInOnlyWhereItsSwitchIsOn(t *testing.T) {
 					}
 				}
 			} else {
-				b.refuses(t, http.StatusNotFound, "cloud_copy_disabled", "cloudCopy.enabled is off")
+				b.refuses(t, http.StatusNotFound, "cloud_copy_disabled", "Copying to 1-bit Cloud is turned off on this bridge")
 			}
 			b.answers(t)
 			stopServed(t, b.servedBridge)
@@ -303,45 +325,204 @@ func (b *cloudBridge) interrupt(t *testing.T) string {
 	return at
 }
 
-// TestAHostedBridgeStartsNoCopyToOneBitCloud: a bridge whose control plane decides the
-// switch, by its name or with the bridge's restarts, would copy a library in 1-bit Cloud
-// into itself. So where the file or the environment turns the switch on there, a start and
-// the one after it begin nothing of the sign-in and the copy that are on the disk, say so
-// in one line of the log, and leave both files as they are. Every route answers as it does
-// with the switch off.
+// cloudNever is every bridge that must not copy its library to 1-bit Cloud, whatever its
+// file and the variable say: one that somebody else runs may be a library there itself, which
+// would be copied into itself, and so may one that hands out direct media, is a copy of
+// another bridge or takes music from others; a demo bridge's console is shown to strangers.
+var cloudNever = []struct {
+	name, settings string
+	variable       string // the one that says it, where the setting is the environment's alone
+	log            string // the setting that decides it, which the log names
+	says           string // the console's one sentence
+}{
+	{"a demo bridge", "demo:\n  enabled: true\n", "", "demo.enabled", "This is a demo bridge, and it copies no music to 1-bit Cloud."},
+	{"its restarts are a control plane's", "deployment:\n  managedControls: [restart]\n", "", "deployment.managedControls", cloudHosted},
+	{"any other control is", "deployment:\n  managedControls: [backups]\n", "", "deployment.managedControls", cloudHosted},
+	{"a control of a later release", "deployment:\n  managedControls: [a-later-control]\n", "", "deployment.managedControls", cloudHosted},
+	{"the setting itself is, by its name", "deployment:\n  managedSettings: [cloudCopyEnabled]\n", "", "deployment.managedSettings", cloudHosted},
+	{"a hosted tenant", "", "BRIDGE_DIRECT_MEDIA_HOSTED_TENANT", "directMedia.hostedTenant", cloudHosted},
+	{"direct media", "", "BRIDGE_DIRECT_MEDIA_ENABLED", "directMedia.enabled", cloudHosted},
+	{"a mirror", "", "BRIDGE_MIRROR_ENABLED", "mirror.enabled", "This bridge's library is a copy of another bridge's, and it copies no music to 1-bit Cloud."},
+	{"a receiver", "upload:\n  receiver: true\n  minFreeBytes: 1\n", "", "upload.receiver", "This bridge takes music from other bridges, and it copies no music to 1-bit Cloud."},
+}
+
+const cloudHosted = "The service that runs this bridge decides this, and it copies no music to 1-bit Cloud."
+
+// TestAHostedBridgeStartsNoCopyToOneBitCloud, nor does any other of cloudNever, where the file
+// and the variable both turn it on: a start and the one after it begin nothing of the sign-in
+// and the copy that are on the disk, say so in one line of the log, and leave both files as
+// they are. Every route answers as it does where the feature is turned off, the menu has no
+// entry for its page, and the page says why and offers nothing.
 func TestAHostedBridgeStartsNoCopyToOneBitCloud(t *testing.T) {
-	for _, owns := range []string{"managedControls: [restart]", "managedSettings: [cloudCopyEnabled]"} {
-		for _, where := range []string{"the file", "the environment"} {
-			t.Run(owns+", on in "+where, func(t *testing.T) {
-				noCloudVariable(t)
-				settings := "deployment:\n  " + owns + "\n"
-				if where == "the file" {
-					settings += cloudCopyOn
-				} else {
-					t.Setenv(cloudVar, "true")
+	for n, never := range cloudNever {
+		t.Run(never.name, func(t *testing.T) {
+			unsetDirectMediaVars(t)
+			t.Setenv(cloudVar, "true")
+			if never.variable != "" {
+				t.Setenv(never.variable, "true")
+			}
+			log := loggingtest.Record(t)
+			b := newCloudBridge(t, never.settings+cloudCopyOn, signInActive)
+			at := b.interrupt(t)
+			before := readFileT(t, at)
+			for start := 1; start <= 2; start++ {
+				b.serve(t)
+				b.refuses(t, http.StatusNotFound, "cloud_copy_disabled", never.says)
+				says := html.EscapeString(never.says)
+				if code, page := b.get(t, "/cloud"); code != http.StatusOK || !strings.Contains(page, says) || strings.Contains(page, `id="cloud"`) {
+					t.Errorf("the page answers %d, says why: %t, offers it: %t", code, strings.Contains(page, says), strings.Contains(page, `id="cloud"`))
 				}
-				log := loggingtest.Record(t)
-				b := newCloudBridge(t, settings, signInActive)
-				at := b.interrupt(t)
-				before := readFileT(t, at)
-				for start := 1; start <= 2; start++ {
-					b.serve(t)
-					b.refuses(t, http.StatusNotFound, "cloud_copy_disabled", "control plane decides")
-					b.answers(t)
-					stopServed(t, b.servedBridge)
-					if lines := log.Lines("cloud copy: off, though cloudCopy.enabled is on: this bridge's control plane decides " +
-						"that setting, so no sign-in, plan or copy of an earlier run goes on, and its files stay as they are"); len(lines) != start {
-						t.Errorf("after start %d the log says %q, want one line for each", start, lines)
-					}
-					b.keeps(t, signInActive)
-					beside, err := filepath.Glob(at + "*")
-					if err != nil || !slices.Equal(beside, []string{at}) || !bytes.Equal(readFileT(t, at), before) {
-						t.Errorf("after start %d the copy's database is not as it was: %q (%v)", start, beside, err)
-					}
-					b.lockIsFree(t)
+				if code, page := b.get(t, "/"); code != http.StatusOK || strings.Contains(page, `href="/cloud"`) {
+					t.Errorf("the dashboard answers %d, its menu lists the page: %t", code, strings.Contains(page, `href="/cloud"`))
 				}
-			})
+				b.answers(t)
+				stopServed(t, b.servedBridge)
+				if lines := log.Lines(cloudNotStarted); len(lines) != start || !strings.Contains(strings.Join(lines, ""), never.log) {
+					t.Errorf("after start %d the log says %q, want one line for each, which names %s", start, lines, never.log)
+				}
+				b.keeps(t, signInActive)
+				beside, err := filepath.Glob(at + "*")
+				if err != nil || !slices.Equal(beside, []string{at}) || !bytes.Equal(readFileT(t, at), before) {
+					t.Errorf("after start %d the copy's database is not as it was: %q (%v)", start, beside, err)
+				}
+				b.lockIsFree(t)
+				if n > 0 {
+					break // one start of each of the others
+				}
+			}
+		})
+	}
+}
+
+// cloudNotStarted is the log's line where somebody turned the feature on and it does not run.
+const cloudNotStarted = "cloud copy: off, though cloudCopy.enabled is on: no sign-in, plan or copy of an earlier run goes on, and its files stay as they are"
+
+// cloudStates are what an earlier run can have left on the disk: each with the file of a write
+// that was cut off, which the next start of the sign-in would sweep.
+var cloudStates = []struct {
+	name, signIn string
+	copying      bool // and the database of a copy that the stop interrupted
+}{
+	{"a sign-in that waits for its code", signInWaiting, false},
+	{"a sign-out that is not finished", signInEnding, false},
+	{"a library that is signed in, with a copy under way", signInActive, true},
+}
+
+// TestWhereCloudCopyRuns: serve decides by the settings alone, before it does anything else
+// about 1-bit Cloud. The feature runs unless something turns it off, and where another setting is
+// a control plane's only once something turns it on. Where it runs, it is started once, on the
+// data directory, and holds a share of its lock. Where it does not, whatever the file or the
+// variable say on a bridge of cloudNever, it is not started, nothing holds the lock, and every
+// file is there to the byte. The log has one line about that, which names the setting that
+// decides, where somebody has turned the feature on, and none elsewhere.
+func TestWhereCloudCopyRuns(t *testing.T) {
+	type bridge struct {
+		name, settings string
+		variables      []string // each of them, and what it is set to, in turn
+		runs           bool
+		log            string // what the log's line names, "" where there is none
+	}
+	anothers := "deployment:\n  managedSettings: [libraryName]\n" // another setting is a control plane's
+	bridges := []bridge{
+		{name: "nothing written", runs: true},
+		{name: "turned off", settings: cloudCopyOff},
+		{name: "turned off by the variable", variables: []string{cloudVar, "false"}},
+		{name: "a variable that is neither, turned on in the file", settings: cloudCopyOn, variables: []string{cloudVar, "maybe"}},
+		{name: "turned on", settings: cloudCopyOn, runs: true},
+		{name: "turned off in the file, on by the variable", settings: cloudCopyOff, variables: []string{cloudVar, "true"}, runs: true},
+		{name: "with uploads in the console, nothing written", settings: "upload:\n  enabled: true\n", runs: true},
+		{name: "with a console for the internet, nothing written", settings: "deployment:\n  mode: public\n  adminTLSTerminatedByProxy: true\n" +
+			"adminAddress: 127.0.0.1:7789\nautocert:\n  domain: bridge.example.com\n", runs: true},
+		{name: "another setting is managed, nothing written", settings: anothers},
+		{name: "another setting is managed, turned off", settings: anothers + cloudCopyOff},
+		{name: "another setting is managed, turned on", settings: anothers + cloudCopyOn, runs: true},
+		{name: "another setting is managed, turned on by the variable", settings: anothers, variables: []string{cloudVar, "true"}, runs: true},
+	}
+	for _, never := range cloudNever {
+		for _, asked := range []struct {
+			name           string
+			file, variable bool
+		}{{"turned on in both", true, true}, {"in the file", true, false}, {"by the variable", false, true}, {"nothing written", false, false}} {
+			b := bridge{name: never.name + ", " + asked.name, settings: never.settings}
+			if never.variable != "" {
+				b.variables = []string{never.variable, "true"}
+			}
+			if asked.file {
+				b.settings += cloudCopyOn
+			}
+			if asked.variable {
+				b.variables = append(b.variables, cloudVar, "true")
+			}
+			if asked.file || asked.variable {
+				b.log = never.log
+			}
+			bridges = append(bridges, b)
 		}
+	}
+	for _, b := range bridges {
+		t.Run(b.name, func(t *testing.T) {
+			unsetDirectMediaVars(t)
+			noCloudVariable(t)
+			for i := 0; i < len(b.variables); i += 2 {
+				t.Setenv(b.variables[i], b.variables[i+1])
+			}
+			for _, state := range cloudStates {
+				dir := t.TempDir()
+				in := &cloudBridge{cfg: filepath.Join(dir, "bridge.yaml"), data: filepath.Join(dir, "data")}
+				in.file = filepath.Join(in.data, cloudcopy.FileName)
+				if err := os.Mkdir(in.data, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				writeTokenFile(t, in.cfg, "libraryRoots:\n  - "+dir+"\ndataDir: "+in.data+"\n"+b.settings)
+				writeTokenFile(t, in.file, state.signIn)
+				writeTokenFile(t, filepath.Join(in.data, ".cloud-copy-123.tmp"), "half of a sign-in")
+				if state.copying {
+					in.interrupt(t)
+				}
+				cfg, err := config.Load(in.cfg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				before, log := filesBelow(t, dir), loggingtest.Record(t)
+
+				var started []string // the folders it was started on
+				var ended func()
+				start := func(_ context.Context, on string, done func()) *cloudcopy.Job {
+					started, ended = append(started, on), done
+					return cloudcopy.WithoutLock() // which asks nobody anything
+				}
+				free := false
+				lock := newDataDirHold(func() { free = true })
+				job, why, stop := startCloudCopy(t.Context(), cfg, true, lock, start)
+				stop()
+				lock.done() // as serve itself lets go of it
+				if (job != nil) != b.runs || (why == "") != b.runs || len(started) > 1 || slices.Equal(started, []string{in.data}) != b.runs {
+					t.Errorf("%s: a job %t, for the reason %q, started on %q, want it to run %t", state.name, job != nil, why, started, b.runs)
+				}
+				if free == b.runs {
+					t.Errorf("%s: the data directory's lock is free: %t, want %t", state.name, free, !b.runs)
+				}
+				if ended != nil {
+					ended()
+				}
+				if !free {
+					t.Errorf("%s: the lock is held after everything has ended", state.name)
+				}
+				if after := filesBelow(t, dir); !maps.Equal(after, before) {
+					t.Errorf("%s: the files are %q, want them as they were: %q", state.name, after, before)
+				}
+				if lines := log.Lines(cloudNotStarted); len(lines) > 1 || (len(lines) == 1) != (b.log != "") || !strings.Contains(strings.Join(lines, ""), b.log) {
+					t.Errorf("%s: the log says %q, want a line that names %q", state.name, lines, b.log)
+				}
+
+				// Serve without that lock reads none of the files, and the console says so, but
+				// not where the feature does not run at all.
+				started = nil
+				if job, why, _ := startCloudCopy(t.Context(), cfg, false, nil, start); (job != nil) != b.runs || (why == "") != b.runs || started != nil {
+					t.Errorf("%s: without the lock, a job %t, for the reason %q, started on %q", state.name, job != nil, why, started)
+				}
+			}
+		})
 	}
 }
 
@@ -614,8 +795,8 @@ func TestACloudCopyWriteThatOutlivesTheStopKeepsTheLock(t *testing.T) {
 	writeTokenFile(t, filepath.Join(dir, cloudcopy.FileName), signInWaiting) // which a start writes once more
 	released := make(chan struct{})
 	lock := newDataDirHold(func() { close(released) })
-	cfg := &config.Config{DataDir: dir, CloudCopy: config.CloudCopyConfig{Enabled: true}}
-	job, stop := startCloudCopy(t.Context(), cfg, true, lock)
+	cfg := &config.Config{DataDir: dir}
+	job, _, stop := startCloudCopy(t.Context(), cfg, true, lock, nil)
 	t.Cleanup(func() {
 		release()
 		awaitRun(t, job.Done(), "the sign-in's goroutine, its write let go")
