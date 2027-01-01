@@ -49,9 +49,6 @@ func cloudScenario(t *testing.T, checks int) {
 func cloudHarnessInput(t *testing.T) string {
 	t.Helper()
 	srv, _, _ := newTestServer(t)
-	cfg := srv.deps.CfgHolder.Clone()
-	cfg.CloudCopy.Enabled = true // or its switch would wait for a restart
-	srv.deps.CfgHolder.Store(cfg)
 	srv.deps.CloudCopy = cloudcopy.WithoutLock()
 	get := func(path string, part bool) cloudPagePart {
 		r := loopbackRequest(http.MethodGet, path, testConsoleHost, nil)

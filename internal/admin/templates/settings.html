@@ -157,44 +157,6 @@
         </small>
       </div>
 
-      {{/* cloudCopy.enabled (backlog B2023), whose page is /cloud. An on writes
-           the key and an off writes none, since a release from before the key
-           does not start with it. The line that says so goes by what
-           bridge.yaml writes, never by the switch in effect, which a variable
-           can turn either way; app.js shows and hides it after a save.
-           autocomplete="off" keeps a browser from putting back, as the page is
-           loaded again, how the box stood before (Firefox does, and a held box
-           stays held): a save compares the box with what the page was given. */}}
-      {{if .Data.CloudCopy.Offered}}
-      <div class="field" id="settings-cloud-copy">
-        <label class="checkbox">
-          <input name="cloudCopyEnabled" type="checkbox" role="switch" autocomplete="off" {{if .Data.CloudCopyEnabled}}checked{{end}}>
-          Copy music to 1-bit Cloud <span class="badge warn">restart</span>
-        </label>
-        <small class="hint">
-          Lets you copy music from this bridge to your library in 1-bit Cloud, on
-          the <a href="/cloud" data-boost>1-bit Cloud page</a>. Off by default, and no music
-          is sent before you sign in there and start a copy. A change takes effect
-          after a restart. Where the <code>BRIDGE_CLOUD_COPY_ENABLED</code>
-          environment variable is set, it sets this switch at every start; a save
-          here writes the switch to bridge.yaml only when you change it.
-        </small>
-        {{if .Data.CloudCopy.SignedIn}}
-        <small class="hint">
-          Sign out on the 1-bit Cloud page before you turn this off. Otherwise the
-          permission stays in your account.
-        </small>
-        {{end}}
-        <small class="hint" id="cloud-copy-rollback" {{if not .Data.CloudCopy.Filed}}hidden{{end}}>
-          Turn this off before you go back to a version from before 0.2.5.
-          {{if not .Data.CloudCopyEnabled}}
-          <span id="cloud-copy-filed">It is off now, but bridge.yaml still holds
-          it: take <code>cloudCopy</code> out of that file.</span>
-          {{end}}
-        </small>
-      </div>
-      {{end}}
-
       <div class="field read-only">
         <label>Data directory
           <input type="text" value="{{.Data.DataDir}}" disabled>
@@ -1146,10 +1108,7 @@
       nothing highlighted and no visible Restart button. `#restart-btn`
       itself can't be the anchor target because it's `hidden` until a
       restart is actually pending, and the browser won't scroll to a
-      hidden element. Which changes wait for one only this tab's memory
-      says (RESTART_PENDING_KEY in app.js), but for the switch of the copy
-      to 1-bit Cloud: its page sends people here days later and from other
-      browsers, so the bridge draws the button itself while that one waits.
+      hidden element.
     */}}
     <div class="actions" id="restart-actions">
       <button type="submit" class="btn primary">Save</button>
@@ -1157,7 +1116,7 @@
            greyed button still says "this is yours, just not now". The
            endpoint refuses it too (internal/admin/managed_controls.go)
            — this only stops it being offered. */}}
-      {{if not .Data.RestartManaged}}<button type="button" id="restart-btn" class="btn" {{if not .Data.CloudCopy.Waits}}hidden{{end}} data-supervised="{{if .Data.IsSupervised}}true{{else}}false{{end}}">{{if .Data.IsSupervised}}Restart now{{else}}Stop now{{end}}</button>{{end}}
+      {{if not .Data.RestartManaged}}<button type="button" id="restart-btn" class="btn" hidden data-supervised="{{if .Data.IsSupervised}}true{{else}}false{{end}}">{{if .Data.IsSupervised}}Restart now{{else}}Stop now{{end}}</button>{{end}}
     </div>
     <p id="settings-msg" class="status" hidden></p>
   </form>

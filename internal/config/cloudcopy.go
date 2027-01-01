@@ -1,7 +1,5 @@
 package config
 
-import "gopkg.in/yaml.v3"
-
 // CloudCopyShut is why a bridge does not offer to copy its music to its owner's library in
 // 1-bit Cloud (internal/cloudcopy, backlog B2023), in the words that serve's log has for it:
 // each names the setting that decides. The console has a sentence of its own for each.
@@ -60,18 +58,3 @@ func (c *Config) CloudCopyOffered() (offered bool, why CloudCopyShut) {
 // CloudCopyAsked reports whether somebody turned the copying on, in the file or by the
 // variable. Where it does not run all the same, serve's log says why.
 func (c *Config) CloudCopyAsked() bool { return c.CloudCopy.Enabled }
-
-// WritesCloudCopyKey reports whether raw, a settings file's bytes, writes the key
-// cloudCopy at all, whatever stands under it: a release from before the key refuses
-// the file for the key's name, on or off, so the Settings page's advice on going back
-// to one goes by this and never by the switch in effect, which a variable can turn
-// either way. Settings that do not parse are an error, which a caller that cannot rule
-// the key out takes for one written.
-func WritesCloudCopyKey(raw []byte) (bool, error) {
-	var doc map[string]any
-	if err := yaml.Unmarshal(raw, &doc); err != nil {
-		return false, ValueFreeYAMLError(err)
-	}
-	_, written := doc["cloudCopy"]
-	return written, nil
-}

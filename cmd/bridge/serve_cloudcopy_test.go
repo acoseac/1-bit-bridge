@@ -37,7 +37,17 @@ import (
 // this package presses a button on a sign-in that runs, and none leaves one
 // where its next step would be a request.
 
-const cloudCopyOn = "cloudCopy:\n  enabled: true\n"
+const (
+	cloudCopyOn = "cloudCopy:\n  enabled: true\n"
+	cloudVar    = "BRIDGE_CLOUD_COPY_ENABLED"
+)
+
+// noCloudVariable takes this process's own variable for the switch away.
+func noCloudVariable(t *testing.T) {
+	t.Helper()
+	t.Setenv(cloudVar, "")
+	os.Unsetenv(cloudVar)
+}
 
 // The sign-in's file at three of its steps, and what in it is a secret or the
 // permission's id.

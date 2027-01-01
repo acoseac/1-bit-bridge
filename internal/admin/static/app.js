@@ -5382,7 +5382,6 @@ function mapEnrichSourceToBases(fd) {
  * too: it hears how each save ended.
  */
 function buildSettingsPayload(form, fd, enrichBases, keepUnconfirmed) {
-  const copyBox = form.querySelector('[name="cloudCopyEnabled"]');
   const body = {
     libraryName: fd.get("libraryName"),
     listenAddress: fd.get("listenAddress"),
@@ -5422,14 +5421,6 @@ function buildSettingsPayload(form, fd, enrichBases, keepUnconfirmed) {
     // fsnotify library watcher opt-in. Restart-required — the
     // watcher goroutine starts at `bridge serve` startup.
     libraryWatchEnabled: fd.get("libraryWatchEnabled") === "on",
-    // cloudCopy.enabled (backlog B2023). Restart-required: serve starts the
-    // sign-in to 1-bit Cloud, or none, once. It goes out only where its box is
-    // not as the page was given it or last saved it, or a save of another
-    // setting from an old window would turn on again what another one turned
-    // off. cloudCopySwitch holds the box while nobody knows how that stands.
-    cloudCopyEnabled: copyBox?.disabled || copyBox?.checked === copyBox?.defaultChecked
-      ? undefined
-      : fd.get("cloudCopyEnabled") === "on",
     uploadEnabled: fd.get("uploadEnabled") === "on",
     allowDelete: fd.get("allowDelete") === "on",
     // Backup cadence + retention. These became editable with the
@@ -5554,86 +5545,6 @@ function landOnRestart() {
   pageSignal().addEventListener("abort", letGo, { signal: over.signal });
 }
 
-// cloudCopySwitch keeps the switch "Copy music to 1-bit Cloud" (backlog B2023) and
-// the lines under it in step with what the bridge has saved, as far as the page
-// knows that. The box's defaultChecked is what the page was given or last saved,
-// with which the next save compares the box. It is held while a save that carries
-// it is out. A save that got no answer may have been written or not, and another
-// window may have changed the switch since, so the bridge is asked then. Until it
-// has said how the switch stands, the box stays held, which keeps it out of every
-// save, and the end of each save asks again.
-//
-// The line on going back to an older version is there while bridge.yaml holds the
-// key, or may. Where the bridge says something else than what the save sent, that
-// proves nothing of the file: the save can have been overtaken by the question and
-// still be on its way into it, so the line stays until another save has settled
-// that, and the page says no more than how the switch stood. Its advice to take the
-// key out by hand holds for the file that the page was opened over, until a save has
-// changed that.
-//
-// A save whose answer got lost and that the bridge has all the same waits for a
-// restart like any other, which restartWaits is told.
-//
-// The rules of this switch: .claude/rules/cloudcopy.md, "The switch, the lock and the start".
-function cloudCopySwitch(form, restartWaits) {
-  const box = form.querySelector('[name="cloudCopyEnabled"]');
-  const line = document.getElementById("cloud-copy-rollback");
-  const advice = document.getElementById("cloud-copy-filed");
-  let filed = line?.hidden === false;
-  let coming = false; // that a save which the bridge had not when it was asked may still be written
-  let doubt = null; // stands for the save that got no answer, until the bridge was heard
-  const showLines = () => {
-    line.hidden = !filed && !coming && !doubt;
-    if (advice) advice.hidden = !filed || Boolean(doubt);
-  };
-  const show = (on, written) => {
-    doubt = null;
-    box.checked = box.defaultChecked = on;
-    setDisabled(box, false);
-    if (on || written) {
-      filed = on;
-      coming = false;
-      advice?.remove();
-    }
-    showLines();
-  };
-  return {
-    out: () => setDisabled(box, true),
-    saved: (on, status) => show(on, status === "restart"),
-    // A refusal of the save that sent on wrote nothing, so box and line stay as they
-    // are.
-    failed(refused, on) {
-      if (refused) setDisabled(box, false);
-      else doubt = { sent: on };
-    },
-    // settle ends a save: where nobody knows how the switch stands, it asks the
-    // bridge, and adds what came of that to what the page says of the save.
-    async settle(msg) {
-      const about = doubt;
-      if (!about) return;
-      const said = msg.textContent;
-      let on;
-      try {
-        on = (await API.get("/api/settings", AbortSignal.timeout(15_000))).cloudCopyEnabled;
-      } catch {
-        // The bridge is not heard, and on stays undefined.
-      }
-      if (doubt && doubt !== about) return; // this answer is older than the save in doubt now
-      if (doubt && typeof on === "boolean") {
-        about.came = on === about.sent;
-        if (about.came) restartWaits();
-        else coming = true;
-        show(on, false); // which ends the doubt
-      }
-      if (doubt) showLines();
-      const words = doubt ? 'Load this page again to see whether "Copy music to 1-bit Cloud" is on.'
-        : about.came ? '"Copy music to 1-bit Cloud" shows what the bridge has saved.'
-        : '"Copy music to 1-bit Cloud" shows how it stood a moment ago. Your change may still come through: load this page again to see.';
-      if (msg.textContent === said) msg.textContent = `${said}${/[.!?]$/.test(said) ? "" : "."} ${words}`;
-    },
-  };
-}
-
 function initSettings() {
   initSettingsTabs();
   // Hide control-plane-owned settings before anything else wires them:
@@ -5722,11 +5633,8 @@ function initSettings() {
   // upstream add/remove/edit on the /upnp page (whose banner links here).
   // Without this the button stays `hidden` until the operator happens to
   // make another restart-requiring save on this page, so following that
-  // banner led to a page with no way to restart. Where the bridge itself knows
-  // of a change that waits (cloudCopyWaits), it has drawn the button, and no
-  // save takes that one away.
-  const restartDrawn = restartBtn?.hidden === false;
-  if (restartBtn && (restartDrawn || restartPending())) {
+  // banner led to a page with no way to restart.
+  if (restartBtn && restartPending()) {
     restartBtn.hidden = false;
     // The hash lands before this runs, and the browser won't scroll to
     // an element that was hidden at that moment — do it ourselves.
@@ -5753,11 +5661,6 @@ function initSettings() {
   // count sent after it.
   let keepSaves = 0;
   let keepUnconfirmed = false;
-  const restartWaits = () => {
-    markRestartPending(true);
-    if (restartBtn) restartBtn.hidden = false;
-  };
-  const copySwitch = cloudCopySwitch(form, restartWaits);
 
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -5796,8 +5699,6 @@ function initSettings() {
     const keepSave = body.backupKeep === undefined ? 0 : ++keepSaves;
     const unconfirmedBefore = keepUnconfirmed;
     if (keepSave) keepUnconfirmed = true;
-    const copySent = body.cloudCopyEnabled !== undefined;
-    if (copySent) copySwitch.out();
 
     try {
       const r = await API.patch("/api/settings", body);
@@ -5844,8 +5745,9 @@ function initSettings() {
       // CLEAR it here — an unrelated hot-applied save doesn't undo a
       // restart another change is still waiting on.
       if (r.restartRequired) {
-        restartWaits();
-      } else if (!restartDrawn && !restartPending()) {
+        markRestartPending(true);
+        if (restartBtn) restartBtn.hidden = false;
+      } else if (!restartPending()) {
         if (restartBtn) restartBtn.hidden = true;
       }
       // The update check's switch changed (backlog B761): the Updates panel
@@ -5854,7 +5756,6 @@ function initSettings() {
       if (r?.fields?.updateCheckEnabled?.status === "live") {
         void API.get("/api/updates").then(renderUpdateTile).catch(() => {});
       }
-      if (copySent) copySwitch.saved(body.cloudCopyEnabled, r?.fields?.cloudCopyEnabled?.status);
       // The Tailscale mode changed (backlog B1839): the tile below says what
       // that did now, rather than at the next tailscale frame, which does not
       // come at all when the status is the one the stream sent last.
@@ -5864,12 +5765,11 @@ function initSettings() {
     } catch (err) {
       // A 4xx with a code is the bridge's own refusal, which wrote nothing:
       // the count stands as it did before this save.
-      const refused = Boolean(err.code) && err.status >= 400 && err.status < 500;
-      if (keepSave && keepSave === keepSaves && refused) keepUnconfirmed = unconfirmedBefore;
-      if (copySent) copySwitch.failed(refused, body.cloudCopyEnabled);
+      if (keepSave && keepSave === keepSaves && err.code && err.status >= 400 && err.status < 500) {
+        keepUnconfirmed = unconfirmedBefore;
+      }
       showMsg(msg, "err", "Save failed: " + err.message + updateChecksOffLost(body, err));
     }
-    await copySwitch.settle(msg);
   });
 
   restartBtn?.addEventListener("click", () => requestBridgeRestart(restartBtn, msg, ""));

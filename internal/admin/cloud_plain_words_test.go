@@ -68,8 +68,8 @@ func TestTheRefusalsOfTheCloudRoutesSayNoPlan(t *testing.T) {
 }
 
 // TestTheCloudPagesTemplateSaysNoPlan, whether the page has something to offer or says why not,
-// in no text of it, hidden ones and what only a screen reader gets too; nor does the switch's
-// row in Settings. A library folder's name is not the page's to change.
+// in no text of it, hidden ones and what only a screen reader gets too. A library folder's name is
+// not the page's to change.
 func TestTheCloudPagesTemplateSaysNoPlan(t *testing.T) {
 	const folder = "The Plan"
 	spoken := []string{"aria-label", "aria-description", "title", "placeholder", "alt"}
@@ -91,7 +91,6 @@ func TestTheCloudPagesTemplateSaysNoPlan(t *testing.T) {
 		srv.deps.Resolver.SetRoots([]string{filepath.Join(t.TempDir(), folder)}) // not on the disk, which no page asks
 
 		page := railFind(parsedPage(t, srv, "/cloud", tc.onLAN), func(n *html.Node) bool { return n.Data == "main" })
-		_, row := cloudCopyField(t, srv, tc.onLAN)
 		var texts []string
 		var walk func(*html.Node)
 		walk = func(n *html.Node) {
@@ -108,9 +107,6 @@ func TestTheCloudPagesTemplateSaysNoPlan(t *testing.T) {
 			}
 		}
 		walk(page)
-		if row != nil {
-			walk(row)
-		}
 		if listed := slices.Contains(texts, folder); listed != (tc.job && !tc.onLAN) || len(texts) < 2 {
 			t.Errorf("the page of %+v has %d texts, and the library folder among them: %t", tc, len(texts), listed)
 		}

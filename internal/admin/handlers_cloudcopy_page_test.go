@@ -1,13 +1,15 @@
 package admin
 
 import (
+	"bytes"
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
-	"regexp"
+	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -37,6 +39,26 @@ func menuEntries(page *html.Node) []string {
 		to = append(to, railAttr(a, "href"))
 	}
 	return to
+}
+
+// shownText is the text inside n that is on the page as it arrives, each run of white
+// space one space.
+func shownText(n *html.Node) string {
+	var b strings.Builder
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		if n.Type == html.TextNode {
+			b.WriteString(n.Data)
+		}
+		if n.Type == html.ElementNode && htmlHasAttr(n, "hidden") {
+			return
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(n)
+	return strings.Join(strings.Fields(b.String()), " ")
 }
 
 // asServeDecides hands srv's console what serve does, by the settings that srv has now: the
@@ -203,25 +225,75 @@ func TestTheCloudPageGoesByTheBridgesStart(t *testing.T) {
 	}
 }
 
-// TestTheSwitchStandsClearOfTheHeader where the browser itself goes to it, as it does in a new
-// tab: it puts the row at the top of the window, where the header of a narrow one (65 pixels)
-// lies over it. The margin is in rem, since the header grows with the letters.
-func TestTheSwitchStandsClearOfTheHeader(t *testing.T) {
-	rules, err := cssRuleList(readCSSNoComments(t, "static/app.css"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var room float64
-	for _, r := range rules {
-		if normSelector(r.sel) != "#settings-cloud-copy" {
-			continue
-		}
-		if m := regexp.MustCompile(`scroll-margin-top:\s*([0-9.]+)rem`).FindStringSubmatch(r.body); m != nil {
-			room, _ = strconv.ParseFloat(m[1], 64)
-		}
-	}
-	if room*16 < 65+8 {
-		t.Errorf("the switch in Settings keeps %g rem from the top of the window, and the header covers 65 pixels there", room)
+// TestNoCloudCopySetting: the console's settings have no switch for the copy to 1-bit Cloud,
+// neither in what they answer nor on their page, whatever the file says and whoever runs the
+// bridge. A window from before that was so still sends one with what it saves. The rest of that
+// save is saved, where a control plane decides the switch too, and the switch does nothing: not
+// to the file, not to the settings in effect, and not to what waits for a restart.
+func TestNoCloudCopySetting(t *testing.T) {
+	for _, tc := range []struct {
+		name, settings string
+		named          bool // among the settings that a control plane decides
+	}{
+		{"nothing written", "", false},
+		{"turned on in its file", "cloudCopy:\n  enabled: true\n", false},
+		{"turned off in its file", "cloudCopy:\n  enabled: false\n", false},
+		{"its restarts are a control plane's", "deployment:\n  managedControls: [restart]\n", true},
+		{"any other control is", "deployment:\n  managedControls: [backups]\n", false},
+		{"the setting itself is, by its name", "deployment:\n  managedSettings: [cloudCopyEnabled]\n", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _, cfgPath := newTestServer(t)
+			writePlayerConfig(t, srv, cfgPath, tc.settings)
+
+			var settings map[string]any
+			if code := doJSON(t, srv.Handler(), http.MethodGet, "/api/settings", nil, &settings); code != http.StatusOK {
+				t.Fatalf("GET /api/settings = %d", code)
+			}
+			for field := range settings {
+				if strings.Contains(strings.ToLower(field), "cloud") {
+					t.Errorf("the settings have %q", field)
+				}
+			}
+			managed, _ := settings["managedSettings"].([]any)
+			if got := slices.Contains(managed, any("cloudCopyEnabled")); got != tc.named {
+				t.Errorf("a control plane decides the switch by the settings %t, want %t: %v", got, tc.named, managed)
+			}
+
+			main := railFind(parsedPage(t, srv, "/settings", false), func(n *html.Node) bool { return n.Data == "main" })
+			if at := railFind(main, func(n *html.Node) bool {
+				return strings.Contains(strings.ToLower(railAttr(n, "name")+" "+railAttr(n, "id")+" "+railAttr(n, "href")), "cloud")
+			}); at != nil || strings.Contains(htmlText(main), "1-bit Cloud") {
+				t.Errorf("the Settings page has something of the copy to 1-bit Cloud: %v", at)
+			}
+			if button := htmlByID(main, "restart-btn"); button != nil && !htmlHasAttr(button, "hidden") {
+				t.Error("the Settings page says that something waits for a restart")
+			}
+
+			// As the console writes the file, which every save after this one is compared with.
+			if code := doJSON(t, srv.Handler(), http.MethodPatch, "/api/settings", map[string]any{"libraryName": "Before"}, nil); code != http.StatusOK {
+				t.Fatalf("a save of the library's name = %d", code)
+			}
+			before, inEffect := mustRead(t, cfgPath), srv.deps.CfgHolder.Load().CloudCopy
+			for _, on := range []bool{true, false} {
+				var answer settingsPatchResponse
+				if code := doJSON(t, srv.Handler(), http.MethodPatch, "/api/settings",
+					map[string]any{"cloudCopyEnabled": on, "libraryName": "After"}, &answer); code != http.StatusOK {
+					t.Errorf("a save of the library's name with the switch at %t beside it = %d, want 200", on, code)
+				}
+				if _, there := answer.Fields["cloudCopyEnabled"]; there || answer.RestartRequired {
+					t.Errorf("the answer to the switch at %t says something of it: %+v", on, answer)
+				}
+				live := srv.deps.CfgHolder.Load()
+				if live.LibraryName != "After" || !reflect.DeepEqual(live.CloudCopy, inEffect) {
+					t.Errorf("with the switch at %t the library is called %q and the switch in effect is %+v, want After and %+v",
+						on, live.LibraryName, live.CloudCopy, inEffect)
+				}
+				if got, want := mustRead(t, cfgPath), bytes.Replace(before, []byte("Before"), []byte("After"), 1); !bytes.Equal(got, want) {
+					t.Errorf("with the switch at %t the save wrote:\n%s\nwant:\n%s", on, got, want)
+				}
+			}
+		})
 	}
 }
 
@@ -304,7 +376,7 @@ func TestTheCloudPageWantsASessionOfAPublicConsole(t *testing.T) {
 // TestTheCloudScriptStandsInTheLayout: every page loads it, once and right after app.js,
 // whose helpers it uses, and the part of the page that a move inside the console fetches
 // does not bring it: it would come only after dispatchPageInit has called for it. app.js
-// has that one line of it, and nothing else of the page.
+// has that one line of it, and nothing else of the page or of a switch for it.
 func TestTheCloudScriptStandsInTheLayout(t *testing.T) {
 	srv, _, _ := newTestServer(t)
 	srv.deps.CloudCopy = cloudcopy.WithoutLock()
@@ -340,13 +412,34 @@ func TestTheCloudScriptStandsInTheLayout(t *testing.T) {
 
 	var lines []string
 	for _, line := range strings.Split(stripJSComments(readFile(t, "static/app.js")), "\n") {
-		if strings.Contains(strings.ToLower(line), "initcloud") || strings.Contains(line, `"cloud"`) {
+		if lower := strings.ToLower(line); strings.Contains(lower, "initcloud") || strings.Contains(lower, "cloudcopy") || strings.Contains(line, `"cloud"`) {
 			lines = append(lines, strings.TrimSpace(line))
 		}
 	}
 	if !slices.Equal(lines, []string{`case "cloud": initCloud(); break;`}) {
 		t.Errorf("app.js has of the page: %q", lines)
 	}
+}
+
+// signedInJob is a bridge's sign-in to 1-bit Cloud, complete, as an earlier run left it on
+// the disk. Such a one is at rest: it asks nobody anything before the next press.
+func signedInJob(t *testing.T) *cloudcopy.Job {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, cloudcopy.FileName), []byte(`{"version": 1, "grantId": "g", "deviceSecret": "d",
+		"step": "active", "libraryURL": "https://library.example", "libraryName": "Attic", "uploadToken": "u"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	job := cloudcopy.Start(ctx, dir, func() { /* this folder has no lock to let go */ })
+	t.Cleanup(func() {
+		stop()
+		<-job.Done()
+	})
+	if got := job.Status().State; got != cloudcopy.StateSignedIn {
+		t.Fatalf("the sign-in is %q, want %q", got, cloudcopy.StateSignedIn)
+	}
+	return job
 }
 
 // TestTheCloudPageAsksNobodyAnything: rendering the page reads the settings and the

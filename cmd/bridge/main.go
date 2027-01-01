@@ -6999,10 +6999,7 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		// first, and is decided under it (backlog B761's round 3); its wait as
 		// checksOffWait says (backlog B831).
 		UpdateChecksOffSave: updateChecksOffSave(cfg.DataDir, binaryPath, *configPath, opts.backupProbeTimeout, checksOffWait),
-		// So does one that turns the copy to 1-bit Cloud on, which is refused while
-		// this version is on trial after its install (backlog B2023).
-		CloudCopyOnSave:    cloudCopyOnSave(cfg.DataDir, checksOffWait),
-		DuplicatesSweepRun: jobRunClosure(duplicatesSweepState),
+		DuplicatesSweepRun:  jobRunClosure(duplicatesSweepState),
 		// The orphan sweep's and the variant watcher's refusal latches, so
 		// the Jobs card says each is refusing rather than "on" (nil when the
 		// sweep does not run).

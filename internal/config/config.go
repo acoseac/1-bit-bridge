@@ -1513,12 +1513,11 @@ const (
 // path to them.
 //
 // cloudCopyEnabled, whether this bridge copies music to its owner's library in
-// 1-bit Cloud (backlog B2023), is the restart control's: it holds only after a
-// restart, and a bridge whose restarts are somebody else's can be such a library
-// itself, which would be copied into itself. A control plane that lists the
-// settings it owns by name was written before this one. serve asks more than
-// this as it starts (CloudCopyOffered), since a key in the file and a variable
-// reach no PATCH.
+// 1-bit Cloud (backlog B2023), is the restart control's, though no PATCH has
+// that field: it is read once, as serve starts, and a bridge whose restarts are
+// somebody else's can be such a library itself, which would be copied into
+// itself. What refuses it is the decision serve makes then (CloudCopyOffered),
+// which goes by more than this. A managedSettings entry can name it too.
 var managedControlSettings = map[string][]string{
 	ManagedControlUpdates: {
 		"updateAutoInstall",
