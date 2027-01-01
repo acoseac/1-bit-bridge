@@ -10335,6 +10335,16 @@ async function boostSwap(url, opts = {}) {
     // match it. (Operator scroll isn't tracked, so popstate lands at the
     // top too — an acceptable default.)
     window.scrollTo({ top: 0 });
+    // An address that names a place on the page goes there, as a full load
+    // does, and the focus goes with it: left on the heading, the next Tab
+    // would scroll back to the top. #main is the skip link's, and the page's
+    // top.
+    const place = location.hash && document.getElementById(location.hash.slice(1));
+    if (place && place !== main) {
+      place.scrollIntoView({ block: "center" });
+      if (place.tabIndex < 0) place.tabIndex = -1; // a row that takes no focus by itself
+      place.focus({ preventScroll: true });
+    }
   }
 
   recycleEventStream();

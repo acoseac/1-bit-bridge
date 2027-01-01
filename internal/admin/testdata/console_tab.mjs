@@ -14,7 +14,7 @@ process.on("unhandledRejection", fault);
 // ---- HTML ----
 
 const VOID = new Set("area base br col embed hr img input link meta source track wbr".split(" "));
-const NAMED = { amp: "&", lt: "<", gt: ">", quot: '"', mdash: "—" };
+const NAMED = { amp: "&", lt: "<", gt: ">", quot: '"', mdash: "—", nbsp: "\u00a0", rsquo: "’", ldquo: "“", rdquo: "”" };
 const TOKEN = /<!--[\s\S]*?-->|<!doctype[^>]*>|<\/([a-z][^\s>]*)[^>]*>|<([a-z][^\s/>]*)((?:"[^"]*"|'[^']*'|[^"'>])*)>|[^<]+|</gi;
 const ATTRIBUTE = /([^\s=/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g;
 
@@ -276,6 +276,9 @@ class Tag extends Item {
     this.dispatchEvent(new Ev("focusin", { bubbles: true }));
   }
 
+  // scrollIntoView has the window stand at this element, if there is anything of it to see.
+  scrollIntoView() { if (rendered(this)) this.tab.stands = this.id || this.localName; }
+
   // click is a click and what the browser does for one that nobody prevents.
   click(how = {}) {
     if (CONTROLS.includes(this.localName) && this.disabled) return;
@@ -347,7 +350,7 @@ class Doc extends Tag {
 
 // ---- selectors ----
 
-const COMPOUND = /^([a-z][\w-]*)?((?:#[\w-]+|\.[\w-]+|\[[\w-]+(?:="[^"]*")?\]|:not\(\[[\w-]+\]\)|:checked|:scope)*)$/i;
+const COMPOUND = /^([a-z][\w-]*)?((?:#[\w-]+|\.[\w-]+|\[[\w-]+(?:=(?:"[^"]*"|[\w-]+))?\]|:not\(\[[\w-]+\]\)|:checked|:scope)*)$/i;
 const known = new Map();
 
 // read takes a list of selectors apart: tags, ids, classes, attributes, :not([x]),
@@ -372,7 +375,7 @@ function fits(el, steps, scope = null, at = steps.length - 1) {
     if (part === ":checked") return Boolean(el.checked);
     if (part === ":scope") return el === scope;
     if (part.startsWith(":not(")) return !has(part.slice(5, -1));
-    const [, name, , value] = /^\[([\w-]+)(="([^"]*)")?\]$/.exec(part);
+    const [, name, quoted, value = quoted] = /^\[([\w-]+)(?:=(?:"([^"]*)"|([\w-]+)))?\]$/.exec(part);
     return el.attrs.has(name) && (value === undefined || el.attrs.get(name) === value);
   };
   if ((tag && el.localName !== tag) || !parts.every(has)) return false;
@@ -464,6 +467,7 @@ export class Tab {
   asked = []; // the questions of confirm
   yes = true; // and the answer to them
   left = []; // where the browser itself was sent
+  stands = "top"; // where a script had the window go last: an element's id
   streams = [];
   live = new Map();
 
@@ -522,7 +526,7 @@ export class Tab {
       confirm: (text) => { tab.asked.push(text); return tab.yes; },
       alert: (text) => fault(`alert: ${text}`),
       matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
-      scrollTo() {},
+      scrollTo({ top }) { tab.stands = top === 0 ? "top" : top; },
       sessionStorage: storage(),
       localStorage: storage(),
       history: {

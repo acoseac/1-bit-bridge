@@ -250,11 +250,11 @@ class World {
   queries(path, from = 0) { return this.log.slice(from).filter((r) => r.path === path).map((r) => Object.fromEntries(r.query)); }
 }
 
-// What app.js and the other page ask for themselves.
+// What app.js and the other pages ask for themselves, which nothing here looks at.
 const ELSEWHERE = {
   "GET /api/library/space": '{"probed": false}',
   "GET /api/pairing": "[]",
-  "GET /api/settings": "{}",
+  ...Object.fromEntries(["settings", "jobs", "doctor", "cert", "backups", "upscale/stats", "upscale/target", "autocert/status"].map((of) => [`GET /api/${of}`, "{}"])),
 };
 
 // ---- what stands on the page ----
@@ -1737,6 +1737,49 @@ S.TestLeavingTheCloudPageAndComingBack = async () => {
   same("a start button that has just come up is held", buttons(tab)[1], "Copy 312 files (held)");
   await go(input.other);
   same("nor does that wait on another page", clocks(tab), own[1]);
+};
+
+// The links between the page and the Settings are the console's own to follow: a page that
+// the browser loads anew ends what it plays.
+S.TestTheLinksBetweenTheCloudPageAndTheSettings = async () => {
+  const world = new World();
+  // where somebody is: the address, what the window stands at, what has the focus, and what
+  // the browser was sent to load.
+  const is = (tab) => [tab.location.pathname + tab.location.hash, tab.stands, focus(tab), tab.left];
+  const follow = async (tab, inside, words) => {
+    tab.press(tab.$(inside).querySelectorAll("a").find((a) => a.textContent.trim() === words));
+    await world.settle();
+  };
+  const back = async (tab) => {
+    tab.back();
+    await world.settle();
+  };
+  const SWITCH = ["/settings#settings-cloud-copy", "settings-cloud-copy", "settings-cloud-copy", []];
+
+  const tab = await world.open("/cloud", "off");
+  await follow(tab, "main", '"Copy music to 1-bit Cloud" in Settings');
+  same("from the page that is turned off to its switch", is(tab), SWITCH);
+  same("which is there", tab.$("#settings-cloud-copy").querySelectorAll("input").map((box) => [box.name, rendered(box)]), [["cloudCopyEnabled", true]]);
+  check("and the tab has that page's name", tab.document.title.startsWith("Settings"), tab.document.title);
+  await follow(tab, "main", "1-bit Cloud page");
+  same("from there to the page, at its top", is(tab), ["/cloud", "top", "1-bit Cloud", []]);
+  await back(tab);
+  same("back by the browser's own button, to the switch", is(tab), SWITCH);
+
+  const waiting = await world.open("/cloud", "restart");
+  await follow(waiting, "main", "Settings");
+  same("from the page that waits for a restart to where one restarts", is(waiting), ["/settings#restart-actions", "restart-actions", "restart-actions", []]);
+
+  // Every address that names no place on the page begins at its top, as before.
+  await follow(tab, "#primary-nav", "Add music");
+  await follow(tab, "#primary-nav", "Settings");
+  same("by the menu", is(tab), ["/settings", "top", "Settings", []]);
+  for (const place of ["#main", "#nothing-of-this-name", "#%"]) {
+    tab.context.history.replaceState(null, "", place);
+    await follow(tab, "#primary-nav", "Add music");
+    await back(tab);
+    same(`back to ${place}`, is(tab), [`/settings${place}`, "top", "Settings", []]);
+  }
 };
 
 // ---- what goes otherwise ----

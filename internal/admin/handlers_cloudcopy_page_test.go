@@ -113,7 +113,9 @@ func TestTheCloudPageAndItsEntry(t *testing.T) {
 }
 
 // TestWhereTheCloudPageSendsToInTheSettings: each link of the page into Settings names a
-// place that the Settings page has, or it would land on the top of a long page.
+// place that the Settings page has, or it would land on the top of a long page. It and the one
+// that leads from there to the page are the console's own to follow, which ends nothing that
+// this browser plays (TestTheLinksBetweenTheCloudPageAndTheSettings follows them).
 func TestWhereTheCloudPageSendsToInTheSettings(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
 		srv, _, _ := newTestServer(t)
@@ -125,13 +127,17 @@ func TestWhereTheCloudPageSendsToInTheSettings(t *testing.T) {
 		if len(links) != 1 {
 			t.Fatalf("switched on %t: the page has %d links, want one", enabled, len(links))
 		}
+		settings := parsedPage(t, srv, "/settings", false)
 		path, place, _ := strings.Cut(railAttr(links[0], "href"), "#")
-		if path != "/settings" || place == "" || htmlByID(parsedPage(t, srv, "/settings", false), place) == nil {
+		if path != "/settings" || place == "" || htmlByID(settings, place) == nil {
 			t.Errorf("switched on %t: the link leads to %s#%s, which is no place on the Settings page", enabled, path, place)
 		}
-		// A move inside the console keeps the scroll at the top: these are full loads.
-		if htmlHasAttr(links[0], "data-boost") {
-			t.Errorf("switched on %t: the link is swapped in, and would not land on its place", enabled)
+		if !htmlHasAttr(links[0], "data-boost") {
+			t.Errorf("switched on %t: the browser loads the Settings page anew, which ends what it plays", enabled)
+		}
+		back := railFind(htmlByID(settings, "settings-cloud-copy"), func(n *html.Node) bool { return n.Data == "a" })
+		if back == nil || railAttr(back, "href") != "/cloud" || !htmlHasAttr(back, "data-boost") {
+			t.Errorf("switched on %t: beside the switch there is no link to the page that the console follows itself", enabled)
 		}
 	}
 }
