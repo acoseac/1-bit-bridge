@@ -73,8 +73,11 @@ The library of the tests is the real receiver over TLS, with a script in front o
 itself. One scene has every outcome that needs no fault of the library: a song that is sent in several chunks, one that
 is stored late, compared files that are the same, another one or gone, one that changed and one that is away for good. A
 copy of it takes 114 steps: the moments before and after each write and each request. The tests end the bridge at each of
-them, once more a few steps later, and pause, cancel and sign out at each. Every time the copy has to come to the same
-end: no byte sent twice, and no file called copied by another word or at another time than the disk had.
+them, once more a few steps later, and pause, cancel and sign out at each. After an end of the bridge and after a pause
+the same copy goes on, and has to come to the same end with no byte sent twice; after an end of the bridge no file may be
+called copied by another word or at another time than the disk had. After a cancel or a sign-out the next copy begins
+anew, and may send a part again that had arrived. There the tests hold that the library hears nothing more of the first
+copy than the end of its session, and that the next one brings in what is missing.
 
 With the race detector they take every 17th of these cases, and on Windows every 7th, and besides the first of each kind
 of step that this passes over. All of them together had cost 857 seconds of processor time with the race detector,
@@ -205,12 +208,57 @@ The small program broke each changed line of this round too. Of the 94 breaks th
 test: a write that is spared where another press was faster, a guard beside the end of the reading, and a comparison of
 two plans that cannot differ there.
 
+### Round 3: three more that the review found
+
+- **A pause or a cancel that came while the session of the copy before was being ended did not stop the new copy.** A
+  cancelled copy can leave the record of its session on the disk, and the start of the next one ends that session first.
+  No press cuts that request off, and nobody asked after it whether one had come. So the new copy was written down as
+  `running`, and files went out while the console said `pausing` or `cancelling`. It is asked now (`copying.run`), under
+  the lock and once a press ends the context again. An order that was replaced writes nothing more, asks the library for
+  nothing and waits for nothing, also where the disk is full.
+- **A file that the library had lost, and has again, was no step forward after a restart.** Two commits in a row that
+  settle nothing make what is left of a batch `failed`. A file with an outcome in the record never counted as settled,
+  also where a commit of this run had failed it and a later one stored it. So another file of its batch was given up one
+  commit too early. It counts now, and no file counts more than once in a run: a library that loses a file and has it
+  again by turns keeps no run going (`source.stands`, `source.settled`).
+- **A library folder that was taken out of the bridge, and whose disk had gone too, paused the copy for that disk.** The
+  plan does not hold any more then, so no resume helps, and the copy has to end as `stopped`. Where a disk of the music
+  fails the copy, it is asked first now whether the plan holds (`copying.blames`): in the copy's own looks at a library
+  folder, and where a file is looked at, opened, read or closed. What was settled by then is written down all the same.
+  Where the bridge cannot say whether the plan holds, the disk stays the reason.
+
+The tests are `TestAPressWhileTheSessionBeforeIsEnded`, `TestAFileThatTheLibraryLostAndHasAgain`,
+`TestALibraryThatLosesAndStoresByTurns` and `TestAFolderThatWasTakenOutWithItsDisk`. An older one needed more than it had:
+`TestAFileIsClosedBesideACallThatHangs` makes its copy by hand, and where a disk hangs there the bridge is asked now
+whether the plan holds. What it requires is the same.
+
+The breaks of this round, each alone, on a copy as before and with the whole package run on it:
+
+| Break | Test |
+|---|---|
+| nobody asks whether a press came | `TestAPressWhileTheSessionBeforeIsEnded`, seven of its ten cases |
+| it is asked before the session is ended, and not after it | the same seven |
+| the order that was replaced says the last word once more | two of them, where a write fails |
+| a press cuts the end of the session off | the other three, `TestAPlanRightAfterACancel` and `TestASessionThatACancelLeavesBehind` |
+| a file of the record never counts | `TestAFileThatTheLibraryLostAndHasAgain` and `TestALibraryThatLosesAndStoresByTurns` |
+| a file counts each time | `TestALibraryThatLosesAndStoresByTurns` |
+| a commit that repeats the record is a step | `TestALibraryThatLosesAndStoresByTurns` and `TestARestartWithAFileStillToSettle` |
+| the plan is not asked about where a disk hangs, where a file's library folder is away, or in the copy's own looks at one (each alone) | `TestAFolderThatWasTakenOutWithItsDisk` |
+| a bridge that cannot say whether the plan holds pauses the copy for that | the same |
+| every disk that fails is a folder that was taken out | the same and eight more |
+| the plan is asked about after a look that succeeds too | `TestLibraryFoldersChangedInACopy` |
+
+One thing no test of the package can show: that it is asked for a press once a press ends the context again, and not just
+before. Nothing lies between the two at which a test could press. With a step put there for a trial, the press was lost
+in each of 50 runs where the question came before, and in none where it came after.
+
 ### Left open
 
 - What is exchanged before a file is first opened, and keeps its size and its time, goes unseen.
 - The day without a step forward is counted from the first wait, and begins anew with a restart.
 - Files that are under way at a cancel get no outcome. They count as left, and another copy of the same plan takes them.
 - A session can stay at the library: where the answer to its create never came, where the one request that ends it did not
-  arrive, and after a sign-out. The library removes it itself once it took no chunk for a day.
+  arrive, where its record could not be taken off the disk before the copy of another plan was written there, and after a
+  sign-out. The library removes it itself once it took no chunk for a day.
 - Not tried: a library across the internet, or one on remote storage. For Windows and macOS the code was built and vetted
   here, and not run.
