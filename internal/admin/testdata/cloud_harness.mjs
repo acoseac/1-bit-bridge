@@ -10,6 +10,7 @@
 // The bridge's words are made up here, so that whatever the page shows of them it can only
 // have from the answer. Every race is made by holding a request, never by a timer.
 
+import { getEventListeners } from "node:events";
 import { readFileSync } from "node:fs";
 import { Clock, Tab, faults, rendered, seen, tree } from "./console_tab.mjs";
 
@@ -395,6 +396,21 @@ S.TestTheCloudPageDrawsEveryStateOfThePlan = async () => {
   const tab = await world.open();
   same("a plan that is not all of what was chosen says so before anything else", at(tab, "plan").children.filter(rendered).slice(0, 3).map(seen),
     ["The plan", "The bridge on a plan that is «ready».", `312 files, ${big}. Your library has room for them.`]);
+
+  const names = Array.from({ length: 1_200 }, (_, i) => `Album ${i}`);
+  world.plan = ready("b", SEND, { choice: choice("albums", names) });
+  await anew(world, tab);
+  const chosen = () => seen(at(tab, "plan-choice")).split("\n");
+  const MORE = `and ${(1_195).toLocaleString()} more`;
+  same("of many names the first five", chosen(), ["What was chosen:", ...names.slice(0, 5), MORE, "The bridge on a choice of albums."]);
+  await unfold(world, tab, MORE);
+  const all = ["What was chosen:", ...names.slice(0, 5), MORE, ...names.slice(5), "The bridge on a choice of albums."];
+  same("and the others for whoever asks", chosen(), all);
+  for (let i = 0; i < 2; i++) await unfold(world, tab, MORE);
+  same("each of them once, however often", chosen(), all);
+  world.plan = ready("c", SEND, { choice: choice("albums", names.slice(0, 5)) });
+  await anew(world, tab);
+  same("where there are no others nothing says so", chosen(), ["What was chosen:", ...names.slice(0, 5), "The bridge on a choice of albums."]);
 };
 
 S.TestTheCloudPageDrawsEveryStateOfTheCopy = async () => {
@@ -424,6 +440,8 @@ S.TestTheCloudPageDrawsEveryStateOfTheCopy = async () => {
     { name: "finished", ...there, buttons: ENDED, without: ["bar at", "what is left"],
       says: { plan: ready("a"), copy: over("finished", "a", { copied: { count: 312, bytes: 2048 } }, [0, 0], { notPartOfIt: counted(14, 4096, "what is not part of it") }) },
       shows: [...told("finished"), "The bridge on copied: 312 files, 2.0 KB", "The bridge on what is not part of it: 14 files, 4.0 KB", `${begun} Ended ${spelled(T0 + 20 * MINUTE)}.`] },
+    { name: "cancelled, with files on their way", ...there, says: { copy: over("cancelled", "a", { ...going, received: { count: 12, bytes: 1024 } }, left) }, buttons: ENDED,
+      shows: ["The bridge on received: 12 files, 1.0 KB"] },
     { name: "stopped", ...there, says: { plan: plan("stopped", "a", { reason: "other-folders" }), copy: over("stopped", "a", going, left, { reason: "other-folders" }) },
       shows: told("stopped"), without: ["a plan that is"], buttons: ENDED },
     { name: "finished, beside the next plan", parts: ["account", "copy", "plan"], says: { plan: ready("b"), copy: over("finished", "a", { copied: { count: 9, bytes: 4096 } }) },
@@ -445,12 +463,17 @@ S.TestTheCloudPageDrawsEveryStateOfTheCopy = async () => {
   same("two minutes without a step are nothing to speak of", text(tab, "copy-times"), begun);
   await world.pass(3 * MINUTE);
   same("after some minutes the page says since when", text(tab, "copy-times"), `${begun} The last step forward was 5m ago (${spelled(since)}).`);
+  world.copy = copy("paused", "a", going, left, { movedAt: since });
+  await anew(world, tab);
+  same("but not of one that is paused, which nobody expects to move", text(tab, "copy-times"), begun);
 };
 
 S.TestTheWholeWayOnTheCloudPage = async () => {
   const world = new World();
   const tab = await world.open();
+  const first = []; // what stands out as the thing to do, at each step
   const stands = async (what, lines) => {
+    first.push(...pressable(tab).filter((b) => b.classList.contains("primary")).map((b) => b.textContent));
     same(what, screen(tab).split("\n").slice(2), lines); // below the page's name and its one sentence
     await reloaded(world, tab, what);
   };
@@ -485,9 +508,10 @@ S.TestTheWholeWayOnTheCloudPage = async () => {
     "The bridge after a plan that is «making».", ...chosen, "[Cancel]"]);
   world.plan = ready("p1", { ...SEND, "there-not-compared": { count: 40, bytes: 4096 }, empty: { count: 2, bytes: 0 } });
   await world.pass(3 * SECOND);
-  same("the plan", screen(tab).split("\n").slice(2), [...library, "The plan", `312 files, ${size(tab, 9_000_000_000)}. Your library has room for them.`,
-    "40 files are there already. They are compared, not sent.", "The bridge on a plan that is «ready».", ...chosen, "What isn't copied (2)",
-    "[Copy 312 files]", "[Choose something else]"]);
+  const figures = [...library, "The plan", `312 files, ${size(tab, 9_000_000_000)}. Your library has room for them.`,
+    "40 files are there already. They are compared, not sent.", "The bridge on a plan that is «ready».", ...chosen, "What isn't copied (2)"];
+  same("the plan", screen(tab).split("\n").slice(2), [...figures, "[Copy 312 files]", "[Choose something else]"]);
+  first.push(...pressable(tab).filter((b) => b.classList.contains("primary")).map((b) => b.textContent));
 
   world.on["POST copy"] = () => (world.copy = copy("running", "p1", {}, [352, 4096]));
   await press(world, tab, "Copy 312 files");
@@ -515,6 +539,7 @@ S.TestTheWholeWayOnTheCloudPage = async () => {
   same("then the choice again", screen(tab).split("\n").slice(-shape.length), shape);
   same("below the last copy, which can still be read", parts(tab), ["account", "copy", "choice"]);
   same("one request for each press, and none besides", world.sent(), [["sign-in", {}], ["plan", { sources: ["Music"] }], ["copy", { plan: "p1" }]]);
+  same("one thing to do stands out, where there is one", first, ["Sign in", "Make a plan", "Copy 312 files"]);
 };
 
 // ---- the start ----
@@ -547,13 +572,32 @@ S.TestTheStartSendsThePlanThatIsDrawn = async () => {
   await later.pass(SECOND);
   later.plan = ready("b");
   await anew(later, page);
+  await later.pass(SECOND / 2);
   page.press(at(page, "start"));
   await later.settle();
   same("a press in the moment after the exchange starts neither", later.sent(), []);
+  later.plan = ready("c");
+  await anew(later, page);
+  await later.pass(300);
+  same("each exchange has a moment of its own", buttons(page)[1], "Copy 312 files (held)");
+  later.plan = ready("b");
+  await anew(later, page);
   later.on["POST copy"] = ({ body }) => (later.copy = copy("running", body.plan));
   await later.pass(SECOND);
   await press(later, page, "Copy 312 files");
   same("one after it starts the one whose figures stand there", later.sent(), [["copy", { plan: "b" }]]);
+
+  // The click that brings somebody back to the page is no press on what comes up with it.
+  const back = new World({ sign: inside(), plan: ready("a") });
+  const again = await back.open();
+  await back.pass(SECOND);
+  back.on["GET status"] = () => refuse(401, "unauthenticated", "session required");
+  await anew(back, again);
+  delete back.on["GET status"];
+  await anew(back, again);
+  same("the same plan is held for a moment too where it comes up again", buttons(again)[1], "Copy 312 files (held)");
+  await back.pass(SECOND);
+  same("and then no longer", buttons(again)[1], "Copy 312 files");
 };
 
 S.TestAPlanThatChangedStartsNothing = async () => {
@@ -628,6 +672,9 @@ S.TestTwoFastPressesSendOneRequest = async () => {
   same("nor does an Enter that is held down", world.sent().length, 1);
   await enter(world, tab, "Cancel");
   same("a press of its own does", world.sent().map(([path]) => path), ["plan", "plan/cancel"]);
+  await press(world, tab, "Make a new plan");
+  await press(world, tab, "Make a plan", { detail: 2 });
+  same("nor does a second click send the form", world.sent().length, 2);
 };
 
 S.TestAPressWithoutAnAnswerIsFollowedByARead = async () => {
@@ -652,6 +699,25 @@ S.TestAPressWithoutAnAnswerIsFollowedByARead = async () => {
     same(`${what}: the page says it, and shows how things stand`, [text(tab, "fault"), parts(tab)], [LINE, then]);
     await world.pass(5 * MINUTE);
     same(`${what}: nothing is pressed again by itself`, world.sent().length, 1);
+  }
+
+  // A list that answers between such a press and its read gives no button back.
+  {
+    const world = new World({ sign: inside() });
+    world.albums = [album(1)];
+    const tab = await world.open();
+    await pickKind(world, tab, "albums");
+    tick(tab, "list", "Album 1");
+    const list = world.hold("GET /api/player/albums");
+    tab.type("#cloud-search", "a");
+    await world.pass(SECOND);
+    world.on["POST plan"] = () => LOST;
+    const read = world.hold("GET status");
+    await press(world, tab, "Make a plan");
+    await list.go();
+    check("a list that answers meanwhile gives no button back", pressable(tab).length === 2 && pressable(tab).every((b) => b.disabled), buttons(tab));
+    await read.go();
+    same("the read does", [buttons(tab), text(tab, "fault")], [["Sign out", "Make a plan"], LINE]);
   }
 
   // An answer that does not come is given up after a minute, and read after.
@@ -690,6 +756,8 @@ S.TestAListOfFilesNamesItsPlan = async () => {
   {
     const [world, tab] = await open();
     const line = () => seen(box(tab, LIST)).split("\n").slice(-2);
+    for (let i = 0; i < 2; i++) tab.press(box(tab, LIST).children[0]); // opened, and closed again at once
+    await world.settle();
     same("nothing is read before somebody opens a list", world.queries(PLAN), []);
     await unfold(world, tab, LIST);
     same("the first request names the plan", world.queries(PLAN), [{ plan: "a", group: "empty" }]);
@@ -894,9 +962,10 @@ S.TestNamesOnTheCloudPageAreText = async () => {
 S.TestWhatTheCloudPageDoesNotKnow = async () => {
   const world = new World();
   await every(world, [
-    { name: "a state of the sign-in", parts: ["account"], says: { sign: sign("dreaming", { code: CODE }) }, shows: ["The bridge on «dreaming».", "The bridge after «dreaming»."],
-      without: [CODE], buttons: ["Sign out"], polls: 4 },
-    { name: "a state of the plan", parts: ["account", "plan"], says: { plan: plan("simmering", "a") }, buttons: ["Sign out", "Cancel"], polls: 4,
+    { name: "a state of the sign-in", parts: ["account"], says: { sign: sign("dreaming", { code: CODE, codeExpiresAt: when(MINUTE) }) }, shows: ["The bridge on «dreaming».", "The bridge after «dreaming»."],
+      without: [CODE, "runs out"], buttons: ["Sign out"], polls: 4 },
+    { name: "a state of the plan", parts: ["account", "plan"], buttons: ["Sign out", "Cancel"], polls: 4,
+      says: { plan: plan("simmering", "a", { groups: listed(input.groups, { ...SEND, empty: { count: 3, bytes: 1 } }, "group"), room: room() }) }, without: ["312", "What isn't copied"],
       shows: ["The bridge on a plan that is «simmering».", "The bridge after a plan that is «simmering»."] },
     { name: "a state of the copy", parts: ["account", "copy"], says: { copy: copy("dozing", "a") }, buttons: ["Sign out", "Cancel"], polls: 4, without: ["done,", "bar at"],
       shows: ["The bridge on a copy that is «dozing».", "The bridge after a copy that is «dozing»."] },
@@ -931,6 +1000,11 @@ S.TestWhatTheCloudPageDoesNotKnow = async () => {
   same("one without its room is not said to fit", text(tab, "plan-sum"), `312 files, ${size(tab, 9_000_000_000)}.`);
   await draw({ plan: plan("making", "a", { choice: { kind: "sources", names: null, message: "" }, next: undefined }) });
   same("one that is being made, without its count", [text(tab, "plan-progress"), buttons(tab)], ["", ["Sign out", "Cancel"]]);
+  await draw({ plan: ready("a", { "not-on-disk": { count: 1, bytes: 0 } }, { complete: false }) });
+  world.on["GET plan/files"] = () => ({ plan: "a", group: "not-on-disk", files: [{ path: "Album/gone.flac", bytes: 0 }] });
+  await unfold(world, tab, "What isn't copied (1)");
+  await unfold(world, tab, "The bridge on not-on-disk:");
+  same("a file that is not here has no library folder before its name", rows(tab, "The bridge on not-on-disk:").map(seen), ["Album/gone.flac\n0 B"]);
   await draw({ copy: { state: "running", message: "Running." } });
   same("a copy without its figures", seen(at(tab, "copy")), "The copy\nRunning.\n[Pause]\n[Cancel]");
   await draw({ sign: sign("waiting", { code: CODE }) });
@@ -1006,6 +1080,10 @@ S.TestChoosingOnTheCloudPage = async () => {
   tick(tab, "chosen-list", "Album 5");
   same("in the list beside it too", ticks(tab, "list")[0], "☐ Album 5");
   tick(tab, "chosen-list", "Album 5");
+  const stood = () => [stands(), ticks(tab, "list"), ticks(tab, "chosen-list"), at(tab, "search").value, world.queries(ALBUMS).length];
+  const before = stood();
+  await anew(world, tab);
+  same("a look at how things stand leaves the search, the list and every tick alone", stood(), before);
 
   await pickKind(world, tab, "playlists");
   same("the playlists come whole, with a choice and a search of their own", [stands(), at(tab, "search").value], [[130, "130 playlists", "None chosen"], ""]);
@@ -1018,6 +1096,25 @@ S.TestChoosingOnTheCloudPage = async () => {
   await press(world, tab, "Make a plan");
   same("a plan is asked for of what is chosen, by its ids", world.sent(), [["plan", { albums: [3, 149, 5].map((n) => album(n).id) }]]);
 
+  // What was chosen stays so until a copy of it has begun.
+  world.plan = ready("a");
+  await world.pass(3 * SECOND);
+  world.on["POST copy"] = () => refuse(409, "cloud_copy_no_room");
+  await press(world, tab, "Copy 312 files");
+  await press(world, tab, "Choose something else");
+  same("a start that is refused leaves the choice as it was", at(tab, "chosen-title").textContent, "3 chosen");
+  await press(world, tab, "Make a plan");
+  world.plan = ready("b");
+  await world.pass(3 * SECOND);
+  world.on["POST copy"] = () => (world.copy = copy("running", "b"));
+  await press(world, tab, "Copy 312 files");
+  world.copy = over("finished", "b", {});
+  await world.pass(2 * SECOND);
+  await press(world, tab, "Copy something else");
+  const left = [at(tab, "chosen-title").textContent];
+  await pickKind(world, tab, "playlists");
+  same("one that is taken ends it", [...left, at(tab, "chosen-title").textContent], ["None chosen", "None chosen"]);
+
   // One library folder, and several.
   const other = new World({ sign: inside() });
   other.on["POST plan"] = () => (other.plan = making("a"));
@@ -1027,6 +1124,9 @@ S.TestChoosingOnTheCloudPage = async () => {
   other.plan = plan("none");
   const two = await other.open("/cloud", "two");
   same("several are listed, each ticked", seen(at(two, "folders")), "Library folders\n☑ Music\n☑ Archive");
+  await pickKind(other, two, "albums");
+  same("but not beside the albums", rendered(at(two, "folders")), false);
+  await pickKind(other, two, "sources");
   two.press('input[value="Music"]');
   await press(other, two, "Make a plan");
   same("what stays ticked is copied", other.sent().map(([, body]) => body), [{ sources: ["Music"] }, { sources: ["Archive"] }]);
@@ -1035,6 +1135,111 @@ S.TestChoosingOnTheCloudPage = async () => {
   for (const it of at(neither, "folders").querySelectorAll("input")) neither.press(it);
   await press(other, neither, "Make a plan");
   same("none of them is no choice", [other.sent().length, text(neither, "fault")], [2, "Choose at least one library folder."]);
+  other.on["POST plan"] = () => (other.plan = plan("stopped", "b", { reason: "source-away" }));
+  const away = await other.open();
+  await press(other, away, "Make a plan");
+  const shows = [["account", "plan"], ["Sign out", "Make a new plan"]];
+  same("a plan that stops at once is shown", [parts(away), buttons(away)], shows);
+  await press(other, away, "Make a new plan");
+  await press(other, away, "Make a plan");
+  same("and so is the next that does", [parts(away), buttons(away), other.sent().length], [...shows, 4]);
+};
+
+S.TestTheListsToChooseFrom = async () => {
+  const world = new World({ sign: inside() });
+  world.albums = Array.from({ length: 150 }, (_, i) => album(i));
+  world.albums[1] = album(1, { title: "", albumArtist: "", year: 0, trackCount: 1 });
+  world.playlists = [playlist(1), playlist(2, { name: "" })];
+  const tab = await world.open();
+  const names = () => [text(tab, "picker-title"), text(tab, "search-title"), text(tab, "list-line"), ticks(tab, "list").length];
+  const stands = () => [ticks(tab, "list").length, text(tab, "list-line"), buttons(tab)];
+  const search = async (words, ms = SECOND) => { tab.type("#cloud-search", words); await world.pass(ms); };
+  const DONE = ["Sign out", "Make a plan"];
+
+  await pickKind(world, tab, "albums");
+  same("an album's row, and one of which nothing is known", seen(at(tab, "list")).split("\n").slice(0, 4), ["☐ Album 0", "Artist 0 · 1990 · 10 songs", "☐ Unknown album", "1 song"]);
+  const hangs = world.hold("GET /api/player/playlists");
+  await pickKind(world, tab, "playlists");
+  same("a list that is being read says so, and shows none of the one before", names(), ["Playlists", "Search by name", "Reading…", 0]);
+  await hangs.go();
+  same("a playlist's row, and one without a name", seen(at(tab, "list")).split("\n"), ["☐ Playlist 1", "1 song", "☐ list-2", "2 songs"]);
+  await pickKind(world, tab, "albums");
+  same("each list under its own name", names(), ["Albums", "Search by title or artist", "60 of 150 albums", 60]);
+
+  // The button for the next part is held while that is on its way, and keeps the focus as
+  // long as it is needed.
+  const part = world.hold(`GET ${ALBUMS}`);
+  await enter(world, tab, "Show more");
+  check("the button for more is held while its part is on its way", button(tab, "Show more").disabled, buttons(tab));
+  await part.go();
+  same("and keeps the focus while there is more", [focus(tab), ticks(tab, "list").length], ["cloud-list-more", 120]);
+  await enter(world, tab, "Show more");
+  check("the last part takes it to its first album", tab.focused === at(tab, "list").querySelectorAll("input")[120], focus(tab));
+
+  // Between two parts a scan can move an album into the next one, or take the rest away.
+  await search("");
+  world.albums.unshift(album(900));
+  await press(world, tab, "Show more");
+  same("an album that moved between two parts is there once", [stands()[1], new Set(ticks(tab, "list")).size, ticks(tab, "list").length], ["119 of 151 albums", 119, 119]);
+  world.albums.length = 100;
+  await enter(world, tab, "Show more");
+  same("a next part that is gone by now ends the list", stands(), [119, "119 albums", DONE]);
+  check("with the focus on its last album", tab.focused === at(tab, "list").lastElementChild.querySelector("input"), focus(tab));
+
+  world.on[`GET ${ALBUMS}`] = () => LOST;
+  await search("album 7");
+  const AGAIN = ["The bridge doesn't answer.", ["Sign out", "Try again", "Make a plan"]];
+  same("a list that could not be read says so", stands().slice(1), AGAIN);
+  delete world.on[`GET ${ALBUMS}`];
+  await press(world, tab, "Try again");
+  same("and is there with the next try, in place of the one before", stands(), [11, "11 albums", DONE]);
+  tab.type("#cloud-search", "");
+  tab.key("a");
+  await world.settle();
+  same("whoever types on", [world.queries(ALBUMS).at(-1).q, focus(tab)], ["album 7", "cloud-search"]);
+  const never = world.hold(`GET ${ALBUMS}`);
+  await world.pass(15 * SECOND);
+  same("is not waiting for a list for ever", [never.request.end, ...stands().slice(1)], [undefined, "Reading…", DONE]);
+  await world.pass(SECOND);
+  same("but reads that it did not come", [never.request.end, ...stands().slice(1)], ["ended", ...AGAIN]);
+  await search("album 7");
+  same("and keeps the focus where it is as the next one comes", [stands(), focus(tab)], [[11, "11 albums", DONE], "cloud-search"]);
+  await search("");
+  world.on[`GET ${ALBUMS}`] = () => LOST;
+  await press(world, tab, "Show more");
+  same("where only the next part could not be read, the first ones stay", stands(), [60, ...AGAIN]);
+  delete world.on[`GET ${ALBUMS}`];
+  await press(world, tab, "Try again");
+  same("and it goes on after them", stands(), [100, "100 albums", DONE]);
+
+  // Somebody types on while the next part is asked for, or takes another kind meanwhile.
+  await search("");
+  let from = world.log.length;
+  tab.type("#cloud-search", "album 9");
+  await press(world, tab, "Show more");
+  same("a next part is one of the list that stands there", world.queries(ALBUMS, from).map((q) => [q.q, q.offset]), [["", "60"]]);
+  await world.pass(SECOND);
+  same("until the new one is there", stands(), [11, "11 albums", DONE]);
+  tab.type("#cloud-search", "x");
+  from = world.log.length;
+  await pickKind(world, tab, "playlists");
+  await world.pass(SECOND);
+  same("another kind is read once, also in the middle of a word", world.routes(from), ["GET /api/player/playlists"]);
+
+  tab.type("#cloud-search", "list");
+  from = world.log.length;
+  tab.key("Enter", { isComposing: true });
+  await world.settle();
+  same("an Enter that an input method takes searches nothing", world.routes(from), []);
+  tab.key("Enter");
+  await world.pass(SECOND);
+  same("one of its own searches, and once", world.queries("/api/player/playlists", from), [{ q: "list" }]);
+  at(tab, "search").dispatchEvent(new tab.context.Event("change", { bubbles: true }));
+  same("leaving the field changes nothing", [at(tab, "chosen-title").textContent, world.routes(from).length], ["None chosen", 1]);
+  const row = at(tab, "list").querySelector("input");
+  tab.press(row);
+  tab.press(row, { detail: 2 });
+  same("a second click on a tick is one of its own", row.checked, false);
 };
 
 S.TestAnAddressThatNamesAnAlbum = async () => {
@@ -1046,13 +1251,30 @@ S.TestAnAddressThatNamesAnAlbum = async () => {
   const tab = await world.open(`/cloud?album=${last.id}`);
   same("one on a later page is chosen", [at(tab, "chosen-title").textContent, ticks(tab, "chosen-list"), text(tab, "wanted")], ["1 chosen", ["☑ Album 149"], ""]);
   same("among the albums, whose first part is listed", [tab.$('input[value="albums"]').checked, ticks(tab, "list").length], [true, 60]);
+  check("for everybody to see", rendered(at(tab, "chosen-list")), "the box is closed");
+  const stays = { of: "the console" }; // what the console's own way to another page keeps there
+  tab.context.history.replaceState(stays, "", tab.location.href);
+  const makes = world.on["POST plan"];
+  world.on["POST plan"] = () => refuse(409, "cloud_copy_not_signed_in");
   await press(world, tab, "Make a plan");
-  same("and planned", world.sent(), [["plan", { albums: [last.id] }]]);
-  same("the address has done its part then", tab.location.href, "http://127.0.0.1:7789/cloud");
+  same("a plan that is refused leaves the address", tab.location.search, `?album=${last.id}`);
+  world.on["POST plan"] = makes;
+  await press(world, tab, "Make a plan");
+  same("it is planned", world.sent().at(-1), ["plan", { albums: [last.id] }]);
+  same("and the address has done its part then", [tab.location.href, tab.context.history.state], ["http://127.0.0.1:7789/cloud", stays]);
 
   world.plan = plan("none");
   const gone = await world.open("/cloud?album=00000000000000ff");
-  same("one that is not there is said, and nothing is chosen", [text(gone, "wanted"), at(gone, "chosen-title").textContent], ["The album that this page's address names isn't here.", "None chosen"]);
+  same("one that is not there is said, and nothing is chosen", [text(gone, "wanted"), at(gone, "chosen-title").textContent, rendered(at(gone, "chosen-list"))],
+    ["The album that this page's address names isn't here.", "None chosen", false]);
+  await pickKind(world, gone, "playlists");
+  same("until another kind is chosen", text(gone, "wanted"), "");
+  world.on[`GET ${ALBUMS}/nonsense`] = () => refuse(400, "bad_request", "invalid album id");
+  same("nor is one that is no album's name", text(await world.open("/cloud?album=nonsense"), "wanted"), "The album that this page's address names isn't here.");
+  const once = await world.open(`/cloud?album=${last.id}`);
+  tick(once, "chosen-list", "Album 149");
+  for (const kind of ["playlists", "albums"]) await pickKind(world, once, kind);
+  same("an address chooses once, and not again after somebody has taken the tick away", [at(once, "chosen-title").textContent, world.log.filter((r) => r.tab === once && r.path === `${ALBUMS}/${last.id}`).length], ["None chosen", 1]);
   const list = await world.open("/cloud?playlist=list-2");
   same("a playlist", [at(list, "chosen-title").textContent, ticks(list, "chosen-list")], ["1 chosen", ["☑ Playlist 2"]]);
   const from = world.log.length;
@@ -1067,18 +1289,24 @@ S.TestAnAddressThatNamesAnAlbum = async () => {
   delete world.on[`GET ${ALBUMS}/${last.id}`];
 
   // An answer that comes once another kind was chosen says nothing there.
-  const slow = world.hold(`GET ${ALBUMS}/${last.id}`);
-  const late = await world.open(`/cloud?album=${last.id}`);
-  await pickKind(world, late, "playlists");
-  await slow.go();
-  same("one that is found too late says nothing under another choice", [at(late, "chosen-title").textContent, text(late, "wanted")], ["None chosen", ""]);
+  for (const [id, chosen] of [[last.id, "1 chosen"], ["00000000000000ff", "None chosen"]]) {
+    const slow = world.hold(`GET ${ALBUMS}/${id}`);
+    const late = await world.open(`/cloud?album=${id}`);
+    await pickKind(world, late, "playlists");
+    await slow.go();
+    same(`${id}, which is answered too late, says nothing under another choice`, [at(late, "chosen-title").textContent, text(late, "wanted")], ["None chosen", ""]);
+    await pickKind(world, late, "albums");
+    same(`${id} under its own`, at(late, "chosen-title").textContent, chosen);
+  }
 
-  // Beside a plan that is ready an address means another choice. Beside a copy that goes on
-  // it has to wait, and is forgotten.
+  // Beside a plan that is ready an address means another choice. Beside a plan that is being
+  // made and a copy that goes on it has to wait, and is forgotten.
   world.plan = ready("a");
   const beside = await world.open(`/cloud?album=${last.id}`);
   same("beside a plan", [parts(beside), at(beside, "chosen-title").textContent], [["account", "choice"], "1 chosen"]);
-  world.copy = copy("running", "a");
+  world.plan = making("a");
+  same("beside a plan that is being made", parts(await world.open(`/cloud?album=${last.id}`)), ["account", "plan"]);
+  Object.assign(world, { plan: ready("a"), copy: copy("running", "a") });
   const busy = await world.open(`/cloud?album=${last.id}`);
   same("beside a copy that goes on", parts(busy), ["account", "copy"]);
   world.copy = over("finished", "a", {});
@@ -1146,27 +1374,47 @@ S.TestTheCloudPageAsksAgainByItself = async () => {
   tab.look(false);
   await world.settle();
 
-  // And while a press is out.
-  world.on["POST copy/pause"] = () => (world.copy = copy("pausing", "a"));
-  const press_ = world.hold("POST copy/pause");
-  await press(world, tab, "Pause");
-  tab.look(true);
-  await press_.go();
-  same("nor does a press's", await minute(), [0, true]);
-  tab.look(false);
-  await world.settle();
+  // And while a press is out, whatever becomes of it.
+  for (const [what, answer] of [["refused", () => refuse(409, "cloud_copy_no_copy")], ["taken", () => (world.copy = copy("pausing", "a"))]]) {
+    world.on["POST copy/pause"] = answer;
+    const out = world.hold("POST copy/pause");
+    await press(world, tab, "Pause");
+    tab.look(true);
+    await out.go();
+    same(`nor does a press's that is ${what}`, await minute(), [0, true]);
+    tab.look(false);
+    await world.settle();
+  }
 
-  // A page that the browser brings back from its store, as it does for its Back button.
-  const before = world.log.length;
-  tab.place.dispatchEvent({ type: "pageshow", persisted: true });
-  await world.settle();
-  same("a page that the browser kept is read anew at once", world.asked("GET status", before), 1);
+  // A page that the browser brings back from its store, as it does for its Back button, is
+  // read at once, and its pace begins anew with that.
+  const kept = async (ms) => {
+    const before = world.log.length;
+    if (!ms) tab.place.dispatchEvent({ type: "pageshow", persisted: true });
+    await world.pass(ms);
+    return world.asked("GET status", before);
+  };
+  await world.pass(SECOND);
+  const slower = world.hold("GET status");
+  same("a page that the browser kept is read anew at once, and once", [await kept(0), await kept(1_500)], [1, 0]);
+  await slower.go();
+  same("and then at its pace", [await kept(1_900), await kept(100)], [0, 1]);
+  tab.place.dispatchEvent({ type: "pageshow", persisted: false });
+  same("one that was only loaded is not read twice", await kept(0.5), 0);
+
+  // A press that brings the page to rest leaves no clock behind.
+  Object.assign(world, { plan: making("a"), copy: copy("none") });
+  await anew(world, tab);
+  await world.pass(SECOND);
+  world.on["POST plan/cancel"] = () => (world.plan = plan("cancelled", "a"));
+  await press(world, tab, "Cancel");
+  same("nor does a press that brings it to rest", await minute(), [0, true]);
 };
 
 S.TestLeavingTheCloudPageAndComingBack = async () => {
   const world = new World({ sign: inside(), plan: ready("a"), copy: copy("running", "a") });
   const tab = await world.open();
-  const ears = (of) => [of.document, of.place].map((place) => place.listening().length);
+  const ears = (of) => [...[of.document, of.place].map((place) => place.listening().length), getEventListeners(of.context.pageSignal(), "abort").length];
   const clocks = (of) => world.clock.of(of);
   const go = async (path) => {
     tab.press(tab.$("#primary-nav").querySelectorAll("a").find((a) => a.getAttribute("href") === path));
@@ -1182,6 +1430,7 @@ S.TestLeavingTheCloudPageAndComingBack = async () => {
   const [there, ticking] = [ears(tab), clocks(tab)];
   check("the page has listeners and a clock of its own", there.some((n, i) => n > own[0][i]) && ticking > own[1], { there, ticking, own });
   same("and asks at its pace", await looks(), 10);
+  same("with no more listeners for it", ears(tab), there);
 
   const slow = world.hold("GET status"); // the last of a look's three
   await world.pass(2 * SECOND);
@@ -1221,9 +1470,24 @@ S.TestLeavingTheCloudPageAndComingBack = async () => {
   const search = world.hold("GET /api/player/playlists");
   tab.type("#cloud-search", "x");
   await world.pass(SECOND);
+  const since = world.log.length;
   await go(input.other);
   await search.go();
-  same("nor does a list", [screen(tab), clocks(tab)], [screen(other), own[1]]);
+  same("nor does a list, and nothing is asked for it", [screen(tab), clocks(tab), world.asked("GET plan", since)], [screen(other), own[1], 0]);
+
+  // Two clocks that run for a moment only: of a search that waits for the next letter, and
+  // of a start button that has just come up.
+  await go("/cloud");
+  await pickKind(world, tab, "playlists");
+  tab.type("#cloud-search", "x");
+  check("a search waits for the next letter", clocks(tab) > own[1], clocks(tab));
+  await go(input.other);
+  same("but not on another page", clocks(tab), own[1]);
+  world.plan = ready("b");
+  await go("/cloud");
+  same("a start button that has just come up is held", buttons(tab)[1], "Copy 312 files (held)");
+  await go(input.other);
+  same("nor does that wait on another page", clocks(tab), own[1]);
 };
 
 // ---- what goes otherwise ----
@@ -1288,7 +1552,7 @@ S.TestACopyThatIsBeingPaused = async () => {
     const [world, tab] = await begin(says);
     world.on["POST sign-out"] = () => (world.sign = sign("ending"));
     await press(world, tab, "Sign out");
-    same(`beside ${what} it asks nothing`, [tab.asked, world.sent().length], [[], 1]);
+    same(`beside ${what} it asks nothing, and leaves the sign-in alone there`, [tab.asked, world.sent().length, parts(tab)], [[], 1, ["account"]]);
   }
   {
     const world = new World({ sign: sign("ending", { mayForget: true }) });
@@ -1302,6 +1566,7 @@ S.TestACopyThatIsBeingPaused = async () => {
 S.TestTheCloudPageWithoutItsBridge = async () => {
   const world = new World({ sign: inside(), plan: ready("a"), copy: copy("running", "a", { copied: { count: 5, bytes: 4096 } }) });
   const tab = await world.open();
+  await world.pass(10 * SECOND);
   const before = screen(tab);
   const since = world.clock.at;
   const from = world.log.length;
@@ -1315,6 +1580,10 @@ S.TestTheCloudPageWithoutItsBridge = async () => {
   same("it is tried again, after waits that grow to a limit", world.log.slice(from).filter((r) => r.path === ROOT + "plan").map((r) => (r.at - since) / SECOND),
     [2, 4, 8, 14, 22, 32, 44, 58, 73, 88, 103, 118]);
   same("and the line stays the one line", text(tab, "line"), line);
+  at(tab, "pause").disabled = false;
+  at(tab, "pause").click();
+  await world.settle();
+  same("nothing is pressed on what is old, not by an event that no held button stops either", world.sent(), []);
   world.away = false;
   await world.pass(15 * SECOND);
   same("until the bridge is back", [screen(tab), old()], [before, false]);
@@ -1383,13 +1652,20 @@ S.TestTheCloudPageOnceTheSessionOrTheSwitchIsGone = async () => {
       for (const route of ROUTES) delete world.on[route];
       await anew(world, tab);
       same(`${where}: back, the page is as it was`, [parts(tab), text(tab, "line"), rendered(at(tab, "signed-out"))], [["account", "copy"], "", false]);
+      check(`${where}: and says that the press was not done`, text(tab, "fault").startsWith("Not done. The bridge says: ") === (how === "a press"), text(tab, "fault"));
     }
   }
+
+  // Where the bridge has nothing to offer its page says so, and there is nothing to ask.
+  const off = new World();
+  await off.open("/cloud", "off");
+  await off.pass(MINUTE);
+  same("a page with nothing to offer asks nothing", off.routes().filter((route) => !(route in ELSEWHERE)), []);
 };
 
 S.TestEveryRefusalOfAPressIsSaid = async () => {
   for (const [route, part, words, says, codes] of [
-    ["sign-in", "account", "Sign in", {}, [[409, "cloud_copy_taken"], [503, "cloud_copy_unavailable"]]],
+    ["sign-in", "account", "Sign in", {}, [[409, "cloud_copy_taken"], [503, "cloud_copy_unavailable", "It is off. Restart the bridge."]]],
     ["sign-out", "account", "Sign out", { sign: inside() }, [[503, "cloud_copy_unavailable"], [500, "internal"]]],
     ["sign-out", "account", "Forget this sign-in", { sign: sign("ending", { mayForget: true }) }, [[409, "cloud_copy_not_ending"]]],
     ["plan", "choice", "Make a plan", { sign: inside() }, [[409, "cloud_copy_not_signed_in"], [409, "cloud_copy_planning"], [409, "cloud_copy_copying"],
@@ -1401,14 +1677,14 @@ S.TestEveryRefusalOfAPressIsSaid = async () => {
     ["copy/resume", "copy", "Resume", { sign: inside(), copy: copy("paused", "a") }, [[409, "cloud_copy_not_paused"], [409, "cloud_copy_no_copy"]]],
     ["copy/cancel", "copy", "Cancel", { sign: inside(), copy: copy("running", "a") }, [[409, "cloud_copy_no_copy"]]],
   ]) {
-    for (const [status, code] of codes) {
+    for (const [status, code, message = `the bridge on ${code}`] of codes) {
       const world = new World(says);
       const tab = await world.open();
       await world.pass(SECOND);
-      world.on[`POST ${route}`] = () => refuse(status, code);
+      world.on[`POST ${route}`] = () => refuse(status, code, message);
       const from = world.log.length;
       await press(world, tab, words);
-      const line = `Not done. The bridge says: the bridge on ${code}.`;
+      const line = `Not done. The bridge says: ${message.replace(/\.$/, "")}.`;
       const what = `${words}, ${code}`;
       same(`${what}: said in the bridge's words, in its part`, [text(tab, "fault"), at(tab, "fault").closest("section").id], [line, `cloud-${part}`]);
       same(`${what}: read aloud`, tab.spoken, [line]);
@@ -1416,10 +1692,31 @@ S.TestEveryRefusalOfAPressIsSaid = async () => {
       await world.pass(5 * SECOND);
       same(`${what}: it stays while nothing changes`, text(tab, "fault"), line);
       check(`${what}: the button can be pressed again, and has the focus`, !button(tab, words).disabled && tab.focused === button(tab, words), [buttons(tab), focus(tab)]);
+      const out = world.hold(`POST ${route}`);
       await press(world, tab, words);
-      same(`${what}: the next press says it again`, [text(tab, "fault"), tab.spoken], [line, [line, line]]);
+      same(`${what}: the next press takes it away at first`, [text(tab, "fault"), at(tab, "says").textContent], ["", ""]);
+      await out.go();
+      same(`${what}: and says it again`, [text(tab, "fault"), tab.spoken], [line, [line, line]]);
     }
   }
+
+  // What the read after it brings belongs to it, also where that read comes late; and once
+  // something has changed since, it goes.
+  const world = new World({ sign: inside(), copy: copy("running", "a") });
+  const tab = await world.open();
+  world.on["POST copy/pause"] = () => { world.away = true; return refuse(409, "cloud_copy_no_copy"); };
+  await press(world, tab, "Pause");
+  Object.assign(world, { away: false, copy: over("finished", "a", {}) });
+  await world.pass(2 * SECOND);
+  same("it stands beside what the read after it shows", [text(tab, "fault"), buttons(tab)], ["Not done. The bridge says: the bridge on cloud_copy_no_copy.", ["Sign out", "Copy something else"]]);
+  world.plan = ready("b");
+  await anew(world, tab);
+  same("until something changes", [text(tab, "fault"), parts(tab)], ["", ["account", "copy", "plan"]]);
+  await world.pass(SECOND);
+  world.on["POST copy"] = () => refuse(409, "cloud_copy_no_room");
+  await press(world, tab, "Copy 312 files");
+  await press(world, tab, "Choose something else");
+  same("or somebody goes on to something else", [text(tab, "fault"), parts(tab)], ["", ["account", "copy", "choice"]]);
 };
 
 // ---- for everybody ----
@@ -1432,12 +1729,13 @@ S.TestTheFocusOnTheCloudPage = async () => {
   // stood on the page stands there still.
   const stays = async (what, ms = 2 * SECOND) => {
     const had = tab.focused;
-    const stood = tab.$("#cloud").querySelectorAll("p");
+    const stood = tab.$("#cloud").querySelectorAll("p").map((p) => [p, p.textContent, p.childNodes[0]]);
     const from = world.log.length;
     await world.pass(ms);
     if (world.routes(from).length === 0) await anew(world, tab);
     const stand = tab.$("#cloud").querySelectorAll("p");
-    check(`${what}: the focus stays, and so does what stood there`, had && tab.focused === had && stood.length === stand.length && stood.every((p, i) => stand[i] === p), focus(tab));
+    check(`${what}: the focus stays`, had && tab.focused === had, focus(tab));
+    same(`${what}: and so does every word that stood there and stands there still`, stood.filter(([p, words, first], i) => stand[i] !== p || (p.textContent === words && p.childNodes[0] !== first)).map(([, words]) => words), []);
   };
   button(tab, "Cancel").focus();
   await stays("the code");
@@ -1501,6 +1799,14 @@ S.TestTheFocusOnTheCloudPage = async () => {
   world.plan = ready("c", SEND, { room: room({ shortBytes: 4096 }) });
   await anew(world, other);
   same("a start that is held by now hands it to the heading", focus(other), "cloud-plan-title");
+  for (const id of ["d", "e"]) {
+    world.plan = ready(id, { ...SEND, empty: { count: 3, bytes: 4096 } });
+    await anew(world, other);
+    if (id === "e") continue;
+    await unfold(world, other, "What isn't copied");
+    box(other, "The bridge on empty:").children[0].focus();
+  }
+  same("a line that went with its plan hands it there too", focus(other), "cloud-plan-title");
   button(other, "Sign out").focus();
   world.away = true;
   await anew(world, other);
@@ -1528,8 +1834,14 @@ S.TestWhatTheCloudPageReadsAloud = async () => {
   world.sign = coded();
   await says("the code, letter by letter", 2 * SECOND, ["The bridge on «waiting». The code, letter by letter: N, 4, K, B, dash, X, Y, T, X. The bridge after «waiting»."]);
   await says("not again while it runs out", 5 * MINUTE, []);
+  world.sign = coded({ code: "M2PQ-RSTU" });
+  await says("another code", 2 * SECOND, ["The bridge on «waiting». The code, letter by letter: M, 2, P, Q, dash, R, S, T, U. The bridge after «waiting»."]);
   world.sign = sign("waiting", { reason: "code-expired", message: "It has run out." });
   await says("that it has", 2 * SECOND, ["It has run out. The bridge after «waiting»."]);
+  world.sign = sign("fetching");
+  await says("the approval", 2 * SECOND, both("«fetching»"));
+  world.sign = sign("fetching", { reason: "unreachable", message: "It is out of reach." });
+  await says("what is in its way", 2 * SECOND, ["It is out of reach. The bridge after «fetching»."]);
   world.sign = inside();
   await says("the end of the sign-in", 2 * SECOND, ["The bridge on «signed-in»."]);
 
@@ -1546,6 +1858,14 @@ S.TestWhatTheCloudPageReadsAloud = async () => {
   await says("its figures, once they stand", 3 * SECOND, [`312 files, ${size(tab, 9_000_000_000)}. Your library has room for them. 2 files are there already. They are compared, not sent.`]);
   await anew(world, tab);
   same("and once only", aloud(), []);
+  const figures = `312 files, ${size(tab, 9_000_000_000)}. Your library has room for them.`;
+  world.plan = ready("b");
+  await anew(world, tab);
+  same("those of another plan", aloud(), [figures]);
+  world.plan = ready("a", SEND, { complete: false });
+  await anew(world, tab);
+  same("and that one is not all of what was chosen", aloud(), [`The bridge on a plan that is «ready». ${figures}`]);
+  await world.pass(SECOND);
 
   world.on["POST copy"] = () => (world.copy = copy("running", "a"));
   await press(world, tab, "Copy 312 files");
@@ -1560,10 +1880,20 @@ S.TestWhatTheCloudPageReadsAloud = async () => {
   await says("that it waits", 2 * SECOND, both("a copy that is «waiting»"));
   world.copy = copy("waiting", "a", {}, undefined, { reason: "busy", message: "Another reason." });
   await says("and for another reason", 15 * SECOND, ["Another reason. The bridge after a copy that is «waiting»."]);
+  world.copy = copy("pausing", "a");
+  await says("that it is being paused", 15 * SECOND, both("a copy that is «pausing»"));
+  world.copy = copy("paused", "a");
+  await says("and that it is", 2 * SECOND, both("a copy that is «paused»"));
   world.copy = over("finished", "a", { copied: { count: 312, bytes: 4096 } });
   await says("its end", 15 * SECOND, both("a copy that is «finished»"));
   await press(world, tab, "Copy something else");
   await says("nothing of what one does oneself", MINUTE, []);
+
+  const other = new World();
+  const late = await other.open();
+  Object.assign(other, { sign: inside(), copy: copy("running", "a") });
+  await anew(other, late);
+  same("two that changed at once, in the page's order", late.spoken, [`The bridge on «signed-in». ${both("a copy that is «running»")}`]);
 };
 
 // ---- the run ----

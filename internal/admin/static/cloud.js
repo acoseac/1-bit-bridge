@@ -24,7 +24,6 @@ function initCloud() {
   const FEW = 5; // so many of the chosen names are shown at once
 
   const PARTS = ["account", "copy", "choice", "plan"];
-  const REST = ["none", "unavailable"]; // a plan or a copy that there is nothing to show of
   const OVER = ["cancelled", "finished", "stopped"];
   const GOES = ["running", "waiting"];
   const MOVES = [...GOES, "pausing", "paused", "cancelling"];
@@ -127,11 +126,6 @@ function initCloud() {
     return answer;
   }
 
-  function again(ms) {
-    clearTimeout(timer);
-    if (ms && !signal.aborted && !document.hidden) timer = setTimeout(look, ms);
-  }
-
   // pace is when to ask again: soon where something ends by itself, and not at all where
   // only a press can change something.
   function pace() {
@@ -139,16 +133,19 @@ function initCloud() {
     if (["asking", "waiting", "fetching", "ending"].includes(sign.state)) return FAST;
     if (["signed-out", "unavailable"].includes(sign.state)) return 0;
     if (plan.state === "making" || ["running", "pausing", "cancelling"].includes(copy.state)) return FAST;
-    const rests = sign.state === "signed-in" && [...REST, ...OVER].includes(copy.state) &&
-      [...REST, "ready", "cancelled", "stopped"].includes(plan.state);
+    const rests = sign.state === "signed-in" && ["none", ...OVER].includes(copy.state) &&
+      ["none", "ready", "cancelled", "stopped"].includes(plan.state);
     return rests ? 0 : SLOW;
   }
 
-  // look reads the three again. The sign-in comes last: a sign-out takes the plan and the
-  // copy with it, so whoever finds them gone finds it gone too.
+  const again = (ms) => { if (ms) timer = setTimeout(look, ms); };
+
+  // look reads the three again, but not while nobody sees the page or a press is out. The
+  // sign-in comes last: a sign-out takes the plan and the copy with it, so whoever finds
+  // them gone finds it gone too.
   async function look() {
     clearTimeout(timer);
-    if (pressing || signal.aborted || document.hidden) return;
+    if (pressing || document.hidden) return;
     const mine = ++newest;
     const read = async (what) => stated(await within(READ, (s) => API.get("/api/cloud-copy/" + what, s), signal));
     let all;
@@ -209,12 +206,10 @@ function initCloud() {
     }
     // Refused, or nobody knows: how things stand is read, and nothing is pressed again.
     stale = true;
-    if (err.status !== 401) {
-      let text = "That press got no answer. See how things stand here before you press again.";
-      if (typeof err.code === "string") text = `Not done. ${said(err)}`;
-      if (err.code === "not_found") text += " Load this page again to see what is here now.";
-      fault = { text, at: button.closest("section") };
-    }
+    let text = "That press got no answer. See how things stand here before you press again.";
+    if (typeof err.code === "string") text = `Not done. ${said(err)}`;
+    if (err.code === "not_found") text += " Load this page again to see what is here now.";
+    fault = { text, at: button.closest("section") };
     look();
     return false;
   }
@@ -242,9 +237,9 @@ function initCloud() {
     const had = root.contains(document.activeElement) ? document.activeElement : root.querySelector("[data-refocus]");
     const inside = sign?.state === "signed-in";
     const over = inside && OVER.includes(copy.state);
-    const busy = inside && !over && !REST.includes(copy.state);
+    const busy = inside && !over && copy.state !== "none";
     if (inside && (busy || plan.state === "making")) choosing = false;
-    const planned = inside && !busy && !choosing && !REST.includes(plan.state) && !(over && plan.id === copy.planId);
+    const planned = inside && !busy && !choosing && plan.state !== "none" && !(over && plan.id === copy.planId);
     const before = shown;
     shown = shut || !sign ? {} : {
       account: true,
@@ -255,7 +250,7 @@ function initCloud() {
     for (const part of PARTS) el(part).hidden = !shown[part];
     const at = !inside ? "account" : busy ? "copy" : ["choice", "plan", "copy"].find((part) => shown[part]);
 
-    let line = sign ? "" : "Asking this bridge how things stand…";
+    let line = "";
     if (misses) {
       line = asOf ? `${why} This page shows how things stood at ${date(asOf)}, and tries again by itself.`
         : `${why} This page tries again by itself.`;
@@ -272,7 +267,7 @@ function initCloud() {
       aloud.push(shut === OUT ? el("signed-out").textContent : line || "The bridge answers again.");
     }
     told.away = away;
-    if (!shown.plan) start.dataset.plan = ""; // a button that isn't there starts nothing
+    if (!shown.plan) start.dataset.plan = ""; // it comes up anew, also with the same plan
     if (sign) {
       const paint = {
         account: () => drawAccount(sign),
@@ -316,9 +311,8 @@ function initCloud() {
   function drawAccount(sign) {
     const code = (sign.state === "waiting" && sign.code) || "";
     const letters = code && `The code, letter by letter: ${[...code].map((c) => (c === "-" ? "dash" : c)).join(", ")}.`;
-    say("name", sign.state === "signed-in" && sign.libraryName);
+    say("name", sign.libraryName);
     say("account-message", sign.message);
-    el("code").hidden = !code;
     say("code-shown", code);
     say("code-spoken", letters);
     say("account-next", sign.next);
@@ -368,7 +362,7 @@ function initCloud() {
     const both = plan.mayNotBothFit;
     fill("plan-notes", [plan.id, plan.notes, both], () => [
       ...(plan.notes || []).map((note) => make("p", "hint", note)),
-      ...(both?.count ? [make("div", "hint warn", files(both))] : []),
+      ...(both ? [make("div", "hint warn", files(both))] : []),
     ]);
     const stay = groups.filter((g) => g.count > 0 && g !== send && g !== there);
     el("stays").hidden = !stay.length;
@@ -458,7 +452,7 @@ function initCloud() {
         make("p", "", "What was chosen:"),
         list(names.slice(0, FEW)),
         ...(names.length > FEW ? [rest] : []),
-        make("p", "hint", choice.message || ""),
+        make("p", "hint", choice.message),
       ];
     });
   }
@@ -493,7 +487,6 @@ function initCloud() {
         line.textContent = err.another || said(err);
         more.textContent = "Try again";
         more.hidden = false;
-        hold();
         look(); // whatever it failed for, this page may be behind
         return;
       }
@@ -532,15 +525,14 @@ function initCloud() {
       const names = new URLSearchParams(asked);
       if (after) names.set("after", after);
       const part = await API.get(`/api/cloud-copy/${route}/files?${names}`, s);
-      if (Object.keys(asked).some((k) => part[k] !== asked[k])) {
-        throw Object.assign(new Error(), { another: "That list is of another plan by now." });
-      }
-      return { items: part.files || [], next: part.next, total: some.count, of: "file" };
+      if (part.plan !== asked.plan) throw Object.assign(new Error(), { another: "That list is of another plan by now." });
+      return { items: part.files, next: part.next, total: some.count, of: "file" };
     }, fileRow);
-    let opened = false;
+    let unread = true;
     on(box, "toggle", () => {
-      if (box.open && !opened) ask(true);
-      opened = true;
+      if (!box.open || !unread) return;
+      unread = false;
+      ask(true);
     });
     return box;
   }
@@ -574,7 +566,7 @@ function initCloud() {
 
   // list reads the albums or the playlists that the search finds, the albums a part at a time.
   const list = lister(el("list"), el("list-line"), el("list-more"), async (from = 0, s) => {
-    if (!from) query = search.value.trim();
+    if (!from) query = search.value;
     const albums = kind === "albums";
     const names = new URLSearchParams(albums ? { q: query, sort: "artist", limit: 60, offset: from } : { q: query });
     const part = await API.get(`/api/player/${kind}?${names}`, s);
@@ -582,7 +574,7 @@ function initCloud() {
     const next = from + found.length;
     return {
       items: found.map(albums ? album : playlist),
-      next: albums && found.length && next < part.total ? next : undefined,
+      next: next < part.total ? next : undefined,
       total: part.total,
       of: albums ? ONE.albums : ONE.playlists,
     };
@@ -662,8 +654,6 @@ function initCloud() {
   on(el("form"), "change", clearFault);
   on(el("form"), "submit", async (e) => {
     e.preventDefault();
-    if (pressing || stale) return;
-    clearFault();
     const names = kind === "sources" ? folders.filter((f) => f.checked).map((f) => f.value) : [...chosen[kind].keys()];
     if (!names.length) {
       fault = { text: `Choose at least one ${ONE[kind]}.`, at: el("choice") };
@@ -672,7 +662,7 @@ function initCloud() {
     }
     const taken = await press(el("make"), "plan", "plan", { [kind]: names });
     // The address has done its part: a reload shows the plan.
-    if (taken && location.search) history.replaceState(history.state, "", location.pathname);
+    if (taken) history.replaceState(history.state, "", location.pathname);
   });
 
   // ---- the buttons ----
@@ -714,13 +704,10 @@ function initCloud() {
     e.stopPropagation();
   }, true);
   on(root, "keydown", (e) => {
-    if (e.repeat && e.key === "Enter" && e.target.closest("button")) e.preventDefault();
+    if (e.repeat && e.key === "Enter") e.preventDefault();
   }, true);
 
-  on(document, "visibilitychange", () => {
-    if (document.hidden) clearTimeout(timer);
-    else look();
-  });
+  on(document, "visibilitychange", look);
   on(window, "pageshow", (e) => {
     if (e.persisted) look();
   });

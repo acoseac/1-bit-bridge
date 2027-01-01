@@ -412,14 +412,14 @@ export function seen(el) {
     const block = (!INLINE.includes(at.localName) || at.classList.contains("hint")) && !mark;
     if (block) lines.push("");
     if (at.localName === "button") lines.push(`[${at.textContent}${at.disabled ? "|held" : ""}]`);
-    else if (mark) lines[lines.length - 1] += mark[Number(at.checked)];
+    else if (mark) lines[lines.length - 1] += mark[Number(at.checked)] + " ";
     else if (at.localName === "input") lines[lines.length - 1] += `<${at.value}>`;
     else if (at.localName === "progress") lines[lines.length - 1] += `bar at ${at.value.toFixed(3)}: ${at.getAttribute("aria-valuetext")}`;
     else at.childNodes.forEach(walk);
     if (block) lines.push("");
   };
   walk(el);
-  return lines.map((line) => line.trim()).filter(Boolean).join("\n");
+  return lines.map((line) => line.replace(/ +/g, " ").trim()).filter(Boolean).join("\n");
 }
 
 // ---- the clock ----
@@ -571,13 +571,14 @@ export class Tab {
   }
 
   // render is the browser's turn: the focus leaves what is no longer there to be seen, and
-  // a live region whose words have changed is read aloud.
+  // a live region that was written again is read aloud, with the same words too, where it is
+  // not hidden.
   render() {
     if (this.focused && !takesFocus(this.focused)) this.focused = null;
     for (const at of this.document.querySelectorAll("[aria-live]")) {
-      const text = at.textContent;
-      if (text && this.live.has(at) && this.live.get(at) !== text) this.spoken.push(text);
-      this.live.set(at, text);
+      const written = at.childNodes[0];
+      if (at.textContent && this.live.has(at) && this.live.get(at) !== written && rendered(at)) this.spoken.push(at.textContent);
+      this.live.set(at, written);
     }
   }
 
@@ -601,10 +602,11 @@ export class Tab {
     el.click({ detail: 1, ...how });
   }
 
-  // key is a key on whatever has the focus.
+  // key is a key on whatever has the focus. One that an input method takes for a word that
+  // is being put together does nothing more than to be heard.
   key(key, how = {}) {
     const at = this.document.activeElement;
-    if (!at.dispatchEvent(new Ev("keydown", { bubbles: true, key, ...how })) || key !== "Enter") return;
+    if (!at.dispatchEvent(new Ev("keydown", { bubbles: true, key, ...how })) || key !== "Enter" || how.isComposing) return;
     if (at.localName === "button" || at.localName === "summary" || at.localName === "a") at.click();
     else if (at.localName === "input") at.closest("form")?.querySelectorAll("button").find((b) => b.type === "submit")?.click();
   }
