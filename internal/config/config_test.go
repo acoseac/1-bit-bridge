@@ -906,6 +906,24 @@ func TestConfigCloneIsDeep(t *testing.T) {
 	if clone.envUnparsed[0] == "mutated" {
 		t.Fatal("the clone shares the record of the leaves that cannot run")
 	}
+	// The cloudCopy block as the file wrote it (backlog B2059) is unexported
+	// too, and holds a pointer as the block in effect does. Each is set to on,
+	// which neither a zero value nor fillNonZero makes of it.
+	on, filedOn := true, true
+	cfg.CloudCopy.Enabled, cfg.filedCloudCopy.Enabled = &on, &filedOn
+	clone = Clone(cfg)
+	for _, c := range []struct {
+		name string
+		got  *bool
+	}{{"CloudCopy", clone.CloudCopy.Enabled}, {"filedCloudCopy", clone.filedCloudCopy.Enabled}} {
+		if c.got == nil || !*c.got {
+			t.Fatalf("the clone's %s.Enabled is not the on it was cloned from", c.name)
+		}
+	}
+	*cfg.CloudCopy.Enabled, *cfg.filedCloudCopy.Enabled = false, false
+	if !*clone.CloudCopy.Enabled || !*clone.filedCloudCopy.Enabled {
+		t.Fatal("the clone shares a pointer of the cloudCopy block")
+	}
 }
 
 func assertNoSharedPointers(t *testing.T, a, b reflect.Value, path string, seen map[uintptr]string) {

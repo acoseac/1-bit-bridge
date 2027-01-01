@@ -1046,6 +1046,7 @@ func initCmd(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if prior != nil {
 		warnEnrichNotKept(stderr, prior.Enrich)
 		warnUpdateNotKept(stderr, prior.Update)
+		warnCloudCopyNotKept(stderr, prior.CloudCopy)
 	}
 	// The layout the run wrote (backlog B884): the roots it saved, a public
 	// install's kept ones included, which the preflight does not grade

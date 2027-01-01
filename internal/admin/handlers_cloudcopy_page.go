@@ -59,6 +59,8 @@ func cloudShutWords(why config.CloudCopyShut) string {
 		return "This bridge's library is a copy of another bridge's, and it copies no music to 1-bit Cloud."
 	case config.CloudCopyReceiver:
 		return "This bridge takes music from other bridges, and it copies no music to 1-bit Cloud."
+	case config.CloudCopyUnasked:
+		return "Some settings of this bridge are decided elsewhere, so it copies no music to 1-bit Cloud unless cloudCopy.enabled in its settings file, or the variable BRIDGE_CLOUD_COPY_ENABLED, turns that on."
 	case config.CloudCopyOff:
 		return "Copying to 1-bit Cloud is turned off on this bridge, by cloudCopy.enabled in its settings file or by the variable BRIDGE_CLOUD_COPY_ENABLED."
 	}

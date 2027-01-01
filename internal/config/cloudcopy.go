@@ -14,6 +14,7 @@ const (
 	CloudCopyDirect     CloudCopyShut = "this bridge hands out direct media (directMedia.enabled)"
 	CloudCopyMirror     CloudCopyShut = "its library is a copy of another bridge's (mirror.enabled)"
 	CloudCopyReceiver   CloudCopyShut = "this bridge takes music from other bridges (upload.receiver)"
+	CloudCopyUnasked    CloudCopyShut = "a control plane decides settings of this bridge (deployment.managedSettings), and nobody has turned this on (cloudCopy.enabled)"
 	CloudCopyOff        CloudCopyShut = "it is turned off (cloudCopy.enabled)"
 )
 
@@ -37,10 +38,14 @@ var cloudCopyNever = []struct {
 }
 
 // CloudCopyOffered says whether this bridge offers to copy its music to 1-bit Cloud, and, where
-// it does not, why. It goes by the settings alone and opens no file. serve asks it once, of the
-// settings it starts with, and hands the console what came of it: the job, or the reason there
-// is none. The console asks neither this nor the live settings, so that an edit of the file
-// while the bridge runs cannot make the page, the menu and the routes disagree.
+// it does not, why. It does where nobody said otherwise (backlog B2059), but not on a bridge
+// that is one of cloudCopyNever, and on one some of whose settings are a control plane's only
+// where somebody wrote an on.
+//
+// It goes by the settings alone and opens no file. serve asks it once, of the settings it
+// starts with, and hands the console what came of it: the job, or the reason there is none.
+// The console asks neither this nor the live settings, so that an edit of the file while the
+// bridge runs cannot make the page, the menu and the routes disagree.
 //
 // Its one yes is its last line, and its zero answer is a no.
 func (c *Config) CloudCopyOffered() (offered bool, why CloudCopyShut) {
@@ -49,12 +54,25 @@ func (c *Config) CloudCopyOffered() (offered bool, why CloudCopyShut) {
 			return false, never.why
 		}
 	}
-	if !c.CloudCopy.Enabled {
+	switch on := c.CloudCopy.Enabled; {
+	case on == nil && len(c.Deployment.ManagedSettings) > 0:
+		return false, CloudCopyUnasked
+	case on != nil && !*on:
 		return false, CloudCopyOff
 	}
 	return true, ""
 }
 
 // CloudCopyAsked reports whether somebody turned the copying on, in the file or by the
-// variable. Where it does not run all the same, serve's log says why.
-func (c *Config) CloudCopyAsked() bool { return c.CloudCopy.Enabled }
+// variable; nobody did where it is on because nothing was written. Where somebody did and it
+// does not run all the same, serve's log says why.
+func (c *Config) CloudCopyAsked() bool { return c.CloudCopy.Enabled != nil && *c.CloudCopy.Enabled }
+
+// clone is a copy of c that shares no pointer with it.
+func (c CloudCopyConfig) clone() CloudCopyConfig {
+	if c.Enabled != nil {
+		on := *c.Enabled
+		c.Enabled = &on
+	}
+	return c
+}

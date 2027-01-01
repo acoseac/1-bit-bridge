@@ -114,25 +114,32 @@ const (
 	cloudTurnedOff = "Copying to 1-bit Cloud is turned off on this bridge, by cloudCopy.enabled in its settings file or by the variable BRIDGE_CLOUD_COPY_ENABLED."
 	cloudHosted    = "The service that runs this bridge decides this, and it copies no music to 1-bit Cloud."
 	cloudMirror    = "This bridge's library is a copy of another bridge's, and it copies no music to 1-bit Cloud."
+	cloudUnasked   = "Some settings of this bridge are decided elsewhere, so it copies no music to 1-bit Cloud unless cloudCopy.enabled in its settings file, or the variable BRIDGE_CLOUD_COPY_ENABLED, turns that on."
 )
 
 // TestWhereCloudCopyIsShown: in the menu, right after "Add music", on its page and on all its
-// routes, or in none of them, as serve decided from the settings. A bridge that never runs the
-// feature shows it nowhere and says why, though its file and the variable both turn it on, and
-// so does one where it is turned off. Somebody who is not signed in to a public console, or who
-// presses from another site's page, is refused before any of that.
+// routes, or in none of them, as serve decided from the settings. An ordinary bridge has it with
+// nothing written. A bridge that never runs the feature shows it nowhere and says why, though its
+// file and the variable both turn it on, and so does one where it is turned off, and one with a
+// setting that a control plane decides until it is turned on. Somebody who is not signed in to a
+// public console, or who presses from another site's page, is refused before any of that.
 func TestWhereCloudCopyIsShown(t *testing.T) {
-	const variable, on = "BRIDGE_CLOUD_COPY_ENABLED", "cloudCopy:\n  enabled: true\n"
+	const variable, on, off = "BRIDGE_CLOUD_COPY_ENABLED", "cloudCopy:\n  enabled: true\n", "cloudCopy:\n  enabled: false\n"
+	const anothers = "deployment:\n  managedSettings: [libraryName]\n" // another setting is a control plane's
 	type bridge struct {
 		name, settings string
 		variables      []string // each of them, and what it is set to, in turn
 		says           string   // "" where it has the feature
 	}
 	bridges := []bridge{
+		{name: "nothing written"},
 		{name: "turned on in its file", settings: on},
 		{name: "turned on by the variable", variables: []string{variable, "true"}},
-		{name: "turned off in its file", settings: "cloudCopy:\n  enabled: false\n", says: cloudTurnedOff},
+		{name: "turned off in its file", settings: off, says: cloudTurnedOff},
 		{name: "turned off by the variable, on in its file", settings: on, variables: []string{variable, "false"}, says: cloudTurnedOff},
+		{name: "another setting is managed, nothing written", settings: anothers, says: cloudUnasked},
+		{name: "another setting is managed, turned on", settings: anothers + on},
+		{name: "another setting is managed, turned off", settings: anothers + off, says: cloudTurnedOff},
 	}
 	for _, never := range []bridge{
 		{name: "a demo bridge", settings: "demo:\n  enabled: true\n", says: "This is a demo bridge, and it copies no music to 1-bit Cloud."},
@@ -205,8 +212,8 @@ func TestTheCloudPageGoesByTheBridgesStart(t *testing.T) {
 		name string
 		now  func(*config.Config)
 	}{
-		{"turned on", func(c *config.Config) { c.CloudCopy.Enabled = true }},
-		{"turned off", func(c *config.Config) { c.CloudCopy.Enabled = false }},
+		{"turned on", func(c *config.Config) { c.CloudCopy.Enabled = boolPtrT(true) }},
+		{"turned off", func(c *config.Config) { c.CloudCopy.Enabled = boolPtrT(false) }},
 		{"a control plane's", func(c *config.Config) { c.Deployment.ManagedControls = []string{config.ManagedControlRestart} }},
 		{"a control plane's, by the setting's name", func(c *config.Config) { c.Deployment.ManagedSettings = []string{"cloudCopyEnabled"} }},
 		{"a demo bridge", func(c *config.Config) { c.Demo.Enabled = true }},
@@ -285,9 +292,8 @@ func TestNoCloudCopySetting(t *testing.T) {
 					t.Errorf("the answer to the switch at %t says something of it: %+v", on, answer)
 				}
 				live := srv.deps.CfgHolder.Load()
-				if live.LibraryName != "After" || !reflect.DeepEqual(live.CloudCopy, inEffect) {
-					t.Errorf("with the switch at %t the library is called %q and the switch in effect is %+v, want After and %+v",
-						on, live.LibraryName, live.CloudCopy, inEffect)
+				if same := reflect.DeepEqual(live.CloudCopy, inEffect); live.LibraryName != "After" || !same {
+					t.Errorf("with the switch at %t the library is called %q, want After, and the switch in effect is as it was: %t", on, live.LibraryName, same)
 				}
 				if got, want := mustRead(t, cfgPath), bytes.Replace(before, []byte("Before"), []byte("After"), 1); !bytes.Equal(got, want) {
 					t.Errorf("with the switch at %t the save wrote:\n%s\nwant:\n%s", on, got, want)

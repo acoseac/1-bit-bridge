@@ -1,45 +1,74 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/acoseac/1-bit-bridge/internal/logging/loggingtest"
 )
 
-// cloudCopy.enabled (backlog B2023): where its value comes from, what a save
-// writes of it, and where the copying is offered.
+// cloudCopy.enabled (backlog B2023; on without it since B2059): where its value
+// comes from, what a save writes of it, and where the copying is offered.
 
-const cloudCopyVar = "BRIDGE_CLOUD_COPY_ENABLED"
+const (
+	cloudCopyVar   = "BRIDGE_CLOUD_COPY_ENABLED"
+	cloudCopyOn    = "cloudCopy:\n  enabled: true\n"
+	cloudCopyIsOff = "cloudCopy:\n  enabled: false\n"
+)
 
-// TestTheCloudCopySwitchComesFromTheConfig: it is off unless somebody turns it
-// on, in the file or in the environment, and a config saved without it does not
-// name it, so that an older bridge can still read the file.
+// TestTheCloudCopySwitchComesFromTheConfig: it is on unless the file or the variable turns it
+// off. The variable wins for the run, and reads as those of the opt-outs do: each spelling of on
+// and off that the file takes, white space alone as nothing, and a word that is neither as off,
+// with one warning that names the variable and not the word, since a typing mistake would turn on
+// what somebody meant to turn off. The load adds nothing of its own to the settings: a config
+// without the switch is saved without it, and an older bridge can still read the file.
 func TestTheCloudCopySwitchComesFromTheConfig(t *testing.T) {
-	const on = "cloudCopy:\n  enabled: true\n"
-	for _, tc := range []struct {
-		name, line, env string
-		want            bool
-	}{
-		{"not set", "", "", false},
-		{"in the file", on, "", true},
-		{"in the environment", "", "true", true},
-		{"the environment over the file", on, "false", false},
-		{"a variable that is neither", "", "yes", false},
-	} {
+	type given struct {
+		name, file, variable string
+		on, unread           bool
+	}
+	cases := []given{
+		{name: "nothing written", on: true},
+		{name: "on in the file", file: cloudCopyOn, on: true},
+		{name: "off in the file", file: cloudCopyIsOff},
+		{name: "No in the file", file: "cloudCopy:\n  enabled: No\n"},
+		{name: "an empty block in the file", file: "cloudCopy: {}\n", on: true},
+		{name: "a switch without a value in the file", file: "cloudCopy:\n  enabled:\n", on: true},
+		{name: "a blank variable, nothing written", variable: " \t", on: true},
+		{name: "a blank variable, off in the file", file: cloudCopyIsOff, variable: " \t"},
+	}
+	for _, word := range switchEnvOn {
+		cases = append(cases, given{name: fmt.Sprintf("the variable %q, off in the file", word), file: cloudCopyIsOff, variable: word, on: true})
+	}
+	for _, word := range slices.Concat(switchEnvOff, switchEnvUnread) {
+		unread := slices.Contains(switchEnvUnread, word)
+		cases = append(cases,
+			given{name: fmt.Sprintf("the variable %q, nothing written", word), variable: word, unread: unread},
+			given{name: fmt.Sprintf("the variable %q, on in the file", word), file: cloudCopyOn, variable: word, unread: unread})
+	}
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			path, _ := writeConfig(t, "libraryRoots:\n  - {{LIBRARY_ROOT}}\n"+tc.line)
-			if tc.env != "" {
-				t.Setenv(cloudCopyVar, tc.env)
-			}
+			t.Setenv(cloudCopyVar, tc.variable)
+			rec := loggingtest.Record(t)
+			path, _ := writeConfig(t, "libraryRoots:\n  - {{LIBRARY_ROOT}}\n"+tc.file)
 			cfg, err := Load(path)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if cfg.CloudCopy.Enabled != tc.want {
-				t.Errorf("cloudCopy.enabled is %v, want %v", cfg.CloudCopy.Enabled, tc.want)
+			if offered, why := cfg.CloudCopyOffered(); offered != tc.on {
+				t.Errorf("the copying is offered: %t (%s), want %t", offered, why, tc.on)
 			}
-			if tc.line != "" || tc.want {
+			lines := rec.Lines(unreadableSwitchEnv)
+			if len(lines) > 1 || (len(lines) == 1) != tc.unread || tc.unread && !strings.Contains(lines[0], "var="+cloudCopyVar) {
+				t.Errorf("the log says %q of the variable, want a line that names it: %t", lines, tc.unread)
+			}
+			if carrying := rec.Carrying(tc.variable); tc.unread && len(carrying) != 0 {
+				t.Errorf("the log has what the variable holds: %q", carrying)
+			}
+			if tc.file != "" || tc.variable != "" {
 				return
 			}
 			if err := saveAt(cfg, path); err != nil {
@@ -61,7 +90,9 @@ func requireFilesOwnCloudCopy(t *testing.T, save func(t *testing.T, path string,
 		want       any // what the file has of it, nil for nothing
 	}{
 		{"nothing written", "", nil},
-		{"on", "cloudCopy:\n  enabled: true\n", true},
+		{"an empty block", "cloudCopy: {}\n", nil},
+		{"on", cloudCopyOn, true},
+		{"off", cloudCopyIsOff, false},
 	} {
 		for _, variable := range []string{"", "true", "false"} {
 			t.Run(tc.name+", the variable "+variable, func(t *testing.T) {
@@ -114,10 +145,11 @@ func TestACLIWritersSaveKeepsTheFilesOwnCloudCopySwitch(t *testing.T) {
 }
 
 // TestWhereCloudCopyIsOffered: on no bridge of cloudCopyNever, each of them by itself here and
-// with the feature turned on in the file and by the variable, and on any other where it is on.
-// An entry of that list without a bridge here turns the test red too.
+// with the feature turned on in the file and by the variable. On any other unless it is turned
+// off, and, where a control plane decides another setting, only where it is turned on. An entry
+// of that list without a bridge here turns the test red too.
 func TestWhereCloudCopyIsOffered(t *testing.T) {
-	const on, off = "cloudCopy:\n  enabled: true\n", "cloudCopy:\n  enabled: false\n"
+	const on, off = cloudCopyOn, cloudCopyIsOff
 	met := map[CloudCopyShut]bool{}
 	for _, tc := range []struct {
 		name, file string
@@ -135,13 +167,18 @@ func TestWhereCloudCopyIsOffered(t *testing.T) {
 		{"a receiver", "upload:\n  receiver: true\n" + on, []string{cloudCopyVar}, CloudCopyReceiver},
 		{"a receiver by its variable", on, []string{cloudCopyVar, "BRIDGE_UPLOAD_RECEIVER"}, CloudCopyReceiver},
 
+		{"nothing written", "", nil, ""},
 		{"on in the file", on, nil, ""},
 		{"on by the variable", "", []string{cloudCopyVar}, ""},
 		{"off in the file", off, nil, CloudCopyOff},
-		{"with another setting that is a control plane's", "deployment:\n  managedSettings: [libraryName]\n" + on, nil, ""},
-		{"with uploads in the console", "upload:\n  enabled: true\n" + on, nil, ""},
+		{"off in the file, on by the variable", off, []string{cloudCopyVar}, ""},
+		{"with uploads in the console", "upload:\n  enabled: true\n", nil, ""},
 		{"with a console for the internet", "deployment:\n  mode: public\n  adminTLSTerminatedByProxy: true\n" +
-			"adminAddress: 127.0.0.1:7789\nautocert:\n  domain: bridge.example.com\n" + on, nil, ""},
+			"adminAddress: 127.0.0.1:7789\nautocert:\n  domain: bridge.example.com\n", nil, ""},
+		{"with another setting that is a control plane's, nothing written", "deployment:\n  managedSettings: [libraryName]\n", nil, CloudCopyUnasked},
+		{"with another setting that is a control plane's, on in the file", "deployment:\n  managedSettings: [libraryName]\n" + on, nil, ""},
+		{"with another setting that is a control plane's, on by the variable", "deployment:\n  managedSettings: [libraryName]\n", []string{cloudCopyVar}, ""},
+		{"with another setting that is a control plane's, off in the file", "deployment:\n  managedSettings: [libraryName]\n" + off, nil, CloudCopyOff},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path, _ := writeConfig(t, "libraryRoots:\n  - {{LIBRARY_ROOT}}\n"+tc.file)
@@ -155,8 +192,9 @@ func TestWhereCloudCopyIsOffered(t *testing.T) {
 			if offered, why := cfg.CloudCopyOffered(); offered != (tc.want == "") || why != tc.want {
 				t.Errorf("it is offered: %t, because %q, want %q", offered, why, tc.want)
 			}
-			if asked := cfg.CloudCopyAsked(); asked != (tc.want != CloudCopyOff) {
-				t.Errorf("somebody turned it on: %t", asked)
+			wroteOn := strings.HasSuffix(tc.file, on) || slices.Contains(tc.variables, cloudCopyVar)
+			if asked := cfg.CloudCopyAsked(); asked != wroteOn {
+				t.Errorf("somebody turned it on: %t, want %t", asked, wroteOn)
 			}
 			met[tc.want] = true
 		})

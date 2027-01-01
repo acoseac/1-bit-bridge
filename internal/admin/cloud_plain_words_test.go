@@ -79,7 +79,7 @@ func TestTheCloudPagesTemplateSaysNoPlan(t *testing.T) {
 	}
 	pages := []shown{{job: true}, {job: true, onLAN: true}}
 	for _, why := range []config.CloudCopyShut{config.CloudCopyDemo, config.CloudCopyControlled, config.CloudCopyOwned, config.CloudCopyHosted,
-		config.CloudCopyDirect, config.CloudCopyMirror, config.CloudCopyReceiver, config.CloudCopyOff, "a reason of a later release"} {
+		config.CloudCopyDirect, config.CloudCopyMirror, config.CloudCopyReceiver, config.CloudCopyUnasked, config.CloudCopyOff, "a reason of a later release"} {
 		pages = append(pages, shown{why: why})
 	}
 	for _, tc := range pages {

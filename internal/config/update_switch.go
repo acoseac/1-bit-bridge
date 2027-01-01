@@ -2,6 +2,7 @@ package config
 
 import (
 	"errors"
+	"reflect"
 
 	"gopkg.in/yaml.v3"
 )
@@ -132,7 +133,9 @@ func (c *Config) KeepFiledSwitches(before *Config, file []byte) {
 	if c.Upload.ReceiverMaxBacklogBytes == before.Upload.ReceiverMaxBacklogBytes {
 		c.Upload.ReceiverMaxBacklogBytes = c.filedReceiverBacklog
 	}
-	if c.CloudCopy == before.CloudCopy {
-		c.CloudCopy = c.filedCloudCopy
+	// By presence and value, never by the pointer's address, which no clone
+	// shares: nothing written, on and off are three things a file can say.
+	if reflect.DeepEqual(c.CloudCopy, before.CloudCopy) {
+		c.CloudCopy = c.filedCloudCopy.clone()
 	}
 }

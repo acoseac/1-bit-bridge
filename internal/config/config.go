@@ -297,10 +297,13 @@ type MetricsConfig struct {
 // in 1-bit Cloud (internal/cloudcopy, backlog B2023): the sign-in there, the plan
 // of a copy, and the copy. Read at the start, so a change takes a restart.
 type CloudCopyConfig struct {
-	// Enabled offers all of it on the console. Off, the default, nothing of it
-	// runs; on, the bridge still asks 1-bit Cloud nothing before somebody has
-	// pressed a button there.
-	Enabled bool `yaml:"enabled,omitempty"`
+	// Enabled offers all of it on the console, where the bridge is one that may
+	// (CloudCopyOffered). Absent, it is on (backlog B2059), and no load fills
+	// that in, so that a save writes no cloudCopy block into a file without one:
+	// 0.2.4 and older refuse to start with a key they do not know. Off, nothing
+	// of it runs; on, the bridge still asks 1-bit Cloud nothing before somebody
+	// has pressed a button there.
+	Enabled *bool `yaml:"enabled,omitempty"`
 }
 
 // DemoConfig configures the read-only public demo posture (the
@@ -3348,7 +3351,7 @@ func loadData(path string, data []byte) (*Config, error) {
 	}
 	cfg.filedStagingDir = cfg.Upload.StagingDir
 	cfg.filedLibraryLimitFile = cfg.Upload.LibraryLimitFile
-	cfg.filedCloudCopy = cfg.CloudCopy
+	cfg.filedCloudCopy = cfg.CloudCopy.clone()
 	cfg.filedReceiver = cfg.Upload.Receiver
 	cfg.filedReceiverProof = cfg.Upload.ReceiverProofFile
 	cfg.filedReceiverBacklog = cfg.Upload.ReceiverMaxBacklogBytes
