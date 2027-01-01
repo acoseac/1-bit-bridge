@@ -319,6 +319,21 @@ type Snapshot struct {
 	HoldTrail HoldTrail
 }
 
+// HoldNotAsked reports whether s's library hold is missing and no new
+// request asks it, so its absence is nobody's fault to report: neither the
+// mirror nor the hosted-tenant hold is on (byCutoffAlone,
+// Config.HoldByCutoffAlone), and a policy is taken that has no legacy
+// cutoff, one that starts later counting as one. Everything else counts as
+// asked: no policy taken, which leaves nobody able to tell, and a hold that
+// is there and is not taken, whatever the policy. It says nothing of a body
+// admitted under an earlier policy's cutoff, which asks the hold to its end,
+// and decides no request (Classify).
+func (s *Snapshot) HoldNotAsked(byCutoffAlone bool) bool {
+	p := s.Policy.Taken
+	return byCutoffAlone && s.Hold.State == HoldUnknown && s.Hold.Reason == ReasonMissing &&
+		p != nil && p.LegacyCutoff == nil
+}
+
 // Facts is the pinned fact interface (backlog B1004 PR 3a) that the byte
 // routes' classifier and writers (PR 3b), the resolver (PR 3c) and the copy
 // route (B1) consume; none of them changes it without a new review. Every
@@ -398,6 +413,12 @@ type Config struct {
 	// Quiet says nothing of the states in the log: bridge doctor's one
 	// reading, whose line says what it found.
 	Quiet bool
+	// HoldByCutoffAlone says that neither mirror.enabled nor
+	// directMedia.hostedTenant is on, so that a policy's legacy cutoff alone
+	// makes a new request ask the library hold: the log then says a hold no
+	// new request asks at Info (Snapshot.HoldNotAsked). False warns of every
+	// hold that is missing, whatever the policy says.
+	HoldByCutoffAlone bool
 	// MetricsServing, where set, is asked at each poll whether the metrics
 	// socket serves (PR 3b): where it does not, the snapshot's CannotRun
 	// names directMedia.metricsSocket, so no policy is current beside it
@@ -654,7 +675,9 @@ func samePolicyButTimes(a, b *Policy) bool {
 }
 
 // say logs each change of the marker's, the policy's and the hold's state
-// once, by its state, reason and element, never a value.
+// once, by its state, reason, element and level, never a value: a missing
+// hold is at Info while no new request asks it (Snapshot.HoldNotAsked), and
+// is said again, as a warning, once one does.
 func (r *Reader) say(s *Snapshot) {
 	if r.cfg.Quiet {
 		return
@@ -664,15 +687,16 @@ func (r *Reader) say(s *Snapshot) {
 		{"policy", string(s.Policy.State), s.Policy.Reason, s.Policy.Element},
 		{"library hold", string(s.Hold.State), s.Hold.Reason, s.Hold.Element},
 	} {
-		key := l.state + "/" + l.reason + "/" + l.element
+		level := slog.LevelInfo
+		if l.reason != "" && l.reason != ReasonMissing || l.state == string(StateUntrusted) ||
+			l.state == string(HoldUnknown) && !s.HoldNotAsked(r.cfg.HoldByCutoffAlone) {
+			level = slog.LevelWarn
+		}
+		key := level.String() + "/" + l.state + "/" + l.reason + "/" + l.element
 		if r.said[l.what] == key {
 			continue
 		}
 		r.said[l.what] = key
-		level := slog.LevelInfo
-		if l.reason != "" && l.reason != ReasonMissing || l.state == string(StateUntrusted) || l.state == string(HoldUnknown) {
-			level = slog.LevelWarn
-		}
 		r.log.Log(context.Background(), level, "direct-media state", "file", l.what, "state", l.state, "reason", l.reason, "element", l.element)
 	}
 }
