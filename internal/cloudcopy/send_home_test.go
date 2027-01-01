@@ -1,12 +1,15 @@
 package cloudcopy_test
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
 	"os"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -356,4 +359,124 @@ func nth(step string, n int, f func()) func(string) {
 			}
 		}
 	}
+}
+
+// TestNoFileIsOpenedPastTheCallersWord: the caller is asked before a file is opened to be read
+// for its digest, and before it is opened to be sent, and where it says no the run ends with
+// what it says. Nothing of that file is read then, and none has an outcome. The next run goes
+// on with the session there is, and sends no byte twice.
+func TestNoFileIsOpenedPastTheCallersWord(t *testing.T) {
+	no := errors.New("no more of these")
+	for n, asks := range []string{"", "", "create", "create a@0 a@1"} { // a's digest, b's, a, b
+		t.Run(fmt.Sprintf("the word before opening %d", n+1), func(t *testing.T) {
+			a, l, h := pair(t)
+			h.write("a.flac", music("a", aChunk+1))
+			h.write("b.flac", "b")
+			batch, asked, refused := h.batch("a.flac", "b.flac"), 0, false
+			for i := range batch {
+				open := batch[i].Open
+				batch[i].Open = func() (cloudcopy.Handle, error) {
+					if refused {
+						t.Errorf("%s is opened all the same", batch[i].Name)
+					}
+					return open()
+				}
+			}
+			h.next = func() error {
+				if asked++; asked == n+1 {
+					refused = true
+					return no
+				}
+				return nil
+			}
+			if results, err := h.send(t.Context(), batch); err != no || outcomes(results) != "unknown unknown" {
+				t.Errorf("the run ended with %v and %+v", err, results)
+			}
+			if got := l.requests(); got != asks {
+				t.Errorf("the bridge asked %q, want %q", got, asks)
+			}
+			h.next, refused = nil, false
+			h.becomes("copied copied", batch)
+			for chunk, times := range l.sent() {
+				if times != 1 {
+					t.Errorf("%s was sent %d times", chunk, times)
+				}
+			}
+			if left := a.sessions(); len(left) != 0 || strings.Count(l.requests(), "create") != 1 {
+				t.Errorf("%d sessions are left: %s", len(left), l.requests())
+			}
+		})
+	}
+}
+
+// TestAStopWhileAFileIsSent, as it is opened for that, read, or looked at once it is sent: that
+// nothing of it can be read any more is no outcome of it. The next run goes on with the session
+// there is, and sends nothing twice.
+func TestAStopWhileAFileIsSent(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		open  int // the first two are for its digest and for the look after that
+		reads bool
+		asks  string
+	}{
+		{"as it is opened", 3, false, "create status a@0 commit"},
+		{"as it is read", 3, true, "create status a@0 commit"},
+		{"as it is looked at", 4, false, "create a@0 status commit"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, l, h := pair(t)
+			h.write("a.flac", "a")
+			batch := h.batch("a.flac")
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+			opens, open := 0, batch[0].Open
+			batch[0].Open = func() (cloudcopy.Handle, error) {
+				if opens++; opens != c.open {
+					return open()
+				}
+				if !c.reads {
+					stop()
+					return nil, ctx.Err()
+				}
+				is, err := open()
+				return through{is, func([]byte, func() (int, error)) (int, error) { stop(); return 0, ctx.Err() }}, err
+			}
+			if results, err := h.send(ctx, batch); err != context.Canceled || outcomes(results) != "unknown" {
+				t.Errorf("the stopped run ended with %v and %+v", err, results)
+			}
+			batch[0].Open = open
+			h.becomes("copied", batch)
+			l.asks(c.asks)
+		})
+	}
+}
+
+// TestAStopInTheLastLook is the caller's, as anywhere else: that the file could not be looked at
+// any more is no outcome of it. The disk keeps what it had before the commit, and the next run
+// hears of the file by asking for that again.
+func TestAStopInTheLastLook(t *testing.T) {
+	_, l, h := pair(t)
+	h.write("a.flac", "a")
+	batch := h.batch("a.flac")
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	var committed atomic.Bool
+	l.on("commit", meanwhile(func() { committed.Store(true) }))
+	open := batch[0].Open
+	batch[0].Open = func() (cloudcopy.Handle, error) {
+		if committed.Load() {
+			stop()
+			return nil, ctx.Err()
+		}
+		return open()
+	}
+	if _, err := h.send(ctx, batch); err != context.Canceled {
+		t.Errorf("the stopped run ended with %v", err)
+	}
+	if f := h.record.Files[0]; !h.record.Commit || f.Outcome != "" || !f.At.IsZero() {
+		t.Errorf("the disk has %+v", h.record)
+	}
+	batch[0].Open = open
+	h.becomes("copied", batch)
+	l.asks("create a@0 commit commit")
 }

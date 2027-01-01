@@ -32,19 +32,19 @@ var errNoAnswer = errors.New("the disk did not answer in time")
 // where nothing ends it (internal/doctor/rootprobes.go), so it runs on a
 // goroutine that nobody waits for past the end of ctx or the bound, one for a
 // source at a time. What look answers later goes nowhere: so it changes nothing
-// itself, and reads nothing that changes after the call, neither of m nor of its
+// itself, and reads nothing that changes after the call, neither of t nor of its
 // caller's variables.
-func touch[T any](ctx context.Context, m *making, i int, look func() (T, error)) (none T, err error) {
+func touch[T any](ctx context.Context, t *task, i int, look func() (T, error)) (none T, err error) {
 	type answer struct {
 		v   T
 		err error
 	}
-	root := m.head.Roots[i].Path
-	if m.busy[root] == nil {
-		m.busy[root] = make(chan struct{}, 1)
+	root := t.head.Roots[i].Path
+	if t.busy[root] == nil {
+		t.busy[root] = make(chan struct{}, 1)
 	}
-	busy, came := m.busy[root], make(chan answer, 1)
-	bound := time.NewTimer(m.seams.look) // what bounds a call, where the job's clock counts the waits between two
+	busy, first, came := t.busy[root], t.seams.touch, make(chan answer, 1)
+	bound := time.NewTimer(t.seams.look) // what bounds a call, where the job's clock counts the waits between two
 	defer bound.Stop()
 	select {
 	case busy <- struct{}{}:
@@ -54,6 +54,7 @@ func touch[T any](ctx context.Context, m *making, i int, look func() (T, error))
 		return none, ctx.Err()
 	}
 	go func() {
+		first(root)
 		v, err := look()
 		<-busy
 		came <- answer{v, err}
@@ -68,11 +69,14 @@ func touch[T any](ctx context.Context, m *making, i int, look func() (T, error))
 	}
 }
 
-// yield comes before each folder and each request: it waits while somebody
-// listens, and after its longest wait lets one more step go all the same.
-func (m *making) yield(ctx context.Context) error {
-	for left := m.seams.yield; left > 0 && m.here.Playing != nil && m.here.Playing() > 0; left -= m.seams.listen {
-		if err := m.wait(ctx, m.seams.listen); err != nil {
+// yield comes before each folder and each request (giveWay).
+func (t *task) yield(ctx context.Context) error { return t.giveWay(ctx, t.seams.yield) }
+
+// giveWay waits while somebody listens, and after its longest wait, most, lets one
+// more step go all the same.
+func (t *task) giveWay(ctx context.Context, most time.Duration) error {
+	for left := most; left > 0 && t.here.Playing != nil && t.here.Playing() > 0; left -= t.seams.listen {
+		if err := t.wait(ctx, min(left, t.seams.listen)); err != nil {
 			return err
 		}
 	}
@@ -142,9 +146,9 @@ func (m *making) list(ctx context.Context) error {
 // look requires that source i is there, holds something and, from the second
 // look on, is the folder that it was at the first. The scanner's own guard
 // permits a folder that is not there yet, for a first upload; this does not.
-func (m *making) look(ctx context.Context, i int) error {
-	root, start, scanner := m.head.Roots[i].Path, m.before[i], m.here.Scanner
-	now, err := touch(ctx, m, i, func() (now fs.FileInfo, err error) {
+func (t *task) look(ctx context.Context, i int) error {
+	root, start, scanner := t.head.Roots[i].Path, t.before[i], t.here.Scanner
+	now, err := touch(ctx, t, i, func() (now fs.FileInfo, err error) {
 		if start == nil {
 			now, err = fsutil.DirIdentity(root)
 		} else {
@@ -176,16 +180,16 @@ func (m *making) look(ctx context.Context, i int) error {
 		return now, nil
 	})
 	if err != nil {
-		return m.stopAt(ctx, i, root, err)
+		return t.stopAt(ctx, i, root, err)
 	}
 	if start == nil {
-		m.before[i] = now
+		t.before[i] = now
 	}
 	return nil
 }
 
 // stopAt is the stop for err, met in the folder dir of source i.
-func (m *making) stopAt(ctx context.Context, i int, dir string, err error) error {
+func (t *task) stopAt(ctx context.Context, i int, dir string, err error) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -193,24 +197,24 @@ func (m *making) stopAt(ctx context.Context, i int, dir string, err error) error
 	if !errors.As(err, &why) && errors.Is(err, errNoAnswer) {
 		why.reason = reasonNoAnswer
 	}
-	why.folder = path.Join(m.head.Roots[i].Name, m.at(i, dir).name)
+	why.folder = path.Join(t.head.Roots[i].Name, t.at(i, dir).name)
 	return why
 }
 
 // failed is stopAt for a folder of the walk: where the source itself is away, or
 // another by now, that is the reason.
-func (m *making) failed(ctx context.Context, i int, dir string, err error) error {
+func (t *task) failed(ctx context.Context, i int, dir string, err error) error {
 	if ctx.Err() == nil && !errors.Is(err, errNoAnswer) {
-		if own := m.look(ctx, i); own != nil {
+		if own := t.look(ctx, i); own != nil {
 			return own
 		}
 	}
-	return m.stopAt(ctx, i, dir, err)
+	return t.stopAt(ctx, i, dir, err)
 }
 
 // at is the file at abs, below source i, under the name that a copy gives it.
-func (m *making) at(i int, abs string) file {
-	rel, _ := filepath.Rel(m.head.Roots[i].Path, abs)
+func (t *task) at(i int, abs string) file {
+	rel, _ := filepath.Rel(t.head.Roots[i].Path, abs)
 	return file{root: i, disk: abs, name: manifest.NFCCompose(filepath.ToSlash(rel))}
 }
 
@@ -329,7 +333,7 @@ func (f *file) judge(largest int64) error {
 func (m *making) take(ctx context.Context, i int, dir string, files []file) (music int, err error) {
 	largest := m.max
 	for part := range slices.Chunk(files, lookAtOnce) {
-		found, err := touch(ctx, m, i, func() ([]file, error) { return judge(part, largest) })
+		found, err := touch(ctx, &m.task, i, func() ([]file, error) { return judge(part, largest) })
 		if err != nil {
 			return music, m.failed(ctx, i, dir, err)
 		}
@@ -359,7 +363,7 @@ func (m *making) walk(ctx context.Context, i int) error {
 		return err
 	}
 	root, music := m.head.Roots[i].Path, 0
-	start, err := touch(ctx, m, i, func() (string, error) { return fsutil.WalkableRoot(root) })
+	start, err := touch(ctx, &m.task, i, func() (string, error) { return fsutil.WalkableRoot(root) })
 	if err != nil {
 		return m.failed(ctx, i, root, err)
 	}
@@ -368,7 +372,7 @@ func (m *making) walk(ctx context.Context, i int) error {
 		if err := m.yield(ctx); err != nil {
 			return err
 		}
-		l, err := touch(ctx, m, i, func() (listing, error) { return m.read(root, dir) })
+		l, err := touch(ctx, &m.task, i, func() (listing, error) { return m.read(root, dir) })
 		if err != nil {
 			return m.failed(ctx, i, dir, err)
 		}
@@ -489,7 +493,7 @@ func (m *making) missing(ctx context.Context, i int) error {
 		if err != nil || len(left) == 0 {
 			return err
 		}
-		found, err := touch(ctx, m, i, func() ([]file, error) {
+		found, err := touch(ctx, &m.task, i, func() ([]file, error) {
 			m.seams.search()
 			return m.lookFor(root, left)
 		})
@@ -507,7 +511,7 @@ func (m *making) missing(ctx context.Context, i int) error {
 				if err != nil {
 					return err
 				}
-				same, err := touch(ctx, m, i, func() (bool, error) { return isOneOf(f, listed) })
+				same, err := touch(ctx, &m.task, i, func() (bool, error) { return isOneOf(f, listed) })
 				if err != nil {
 					return m.failed(ctx, i, filepath.Dir(f.disk), err)
 				}
@@ -662,7 +666,7 @@ func (m *making) visit(ctx context.Context, d *folder) error {
 		return err
 	}
 	root := m.head.Roots[d.source].Path
-	linked, err := touch(ctx, m, d.source, func() (bool, error) { return behindLink(root, d.path) })
+	linked, err := touch(ctx, &m.task, d.source, func() (bool, error) { return behindLink(root, d.path) })
 	if err != nil {
 		return m.failed(ctx, d.source, d.path, err)
 	}
@@ -675,7 +679,7 @@ func (m *making) visit(ctx context.Context, d *folder) error {
 	if _, err := m.take(ctx, d.source, d.path, d.songs); err != nil {
 		return err
 	}
-	along, err := touch(ctx, m, d.source, func() ([]string, error) { return m.along(root, d) })
+	along, err := touch(ctx, &m.task, d.source, func() ([]string, error) { return m.along(root, d) })
 	if err != nil {
 		return m.failed(ctx, d.source, d.path, err)
 	}

@@ -49,6 +49,7 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/atomicwrite"
 	"github.com/acoseac/1-bit-bridge/internal/auth"
 	"github.com/acoseac/1-bit-bridge/internal/backup"
+	"github.com/acoseac/1-bit-bridge/internal/cloudcopy"
 	"github.com/acoseac/1-bit-bridge/internal/config"
 	"github.com/acoseac/1-bit-bridge/internal/ctxerr"
 	"github.com/acoseac/1-bit-bridge/internal/dlna"
@@ -4288,8 +4289,10 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 	// off.
 	directMediaState, directMediaGuard, stopDirectMedia := startDirectMedia(ctx, cfg, opts.directMedia, lockErr == nil)
 	defer stopDirectMedia()
-	// The sign-in to 1-bit Cloud (backlog B2023), for the console's routes:
-	// its file is read here, and its goroutine joined by the stop.
+	// The sign-in to 1-bit Cloud and the copy there (backlog B2023), for the
+	// console's routes: their files are read here, and the stop joins their
+	// goroutines. A copy that the last stop interrupted goes on below, once this
+	// start serves.
 	cloudCopy, stopCloudCopy := startCloudCopy(ctx, cfg, lockErr == nil, dataDirLock)
 	defer stopCloudCopy()
 	// bgWriters tracks the background goroutines that WRITE the manifest store
@@ -7612,6 +7615,7 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 	go func() {
 		serveErr <- httpSrv.ServeTLS(lis, "", "")
 	}()
+	cloudCopy.Ready(cloudcopy.Here{Store: manifestStore, Scanner: scanner, Resolver: apiSrv.Resolver(), Playing: sessions.Inflight})
 
 	// The confirmation of an install of this version (backlog B660), once
 	// ServeTLS is running and only where the marker awaits it: confirmed

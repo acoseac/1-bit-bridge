@@ -67,7 +67,7 @@ type stand struct {
 
 func (s *stand) RoundTrip(r *http.Request) (*http.Response, error) {
 	s.body, s.read, s.closed = r.Body, 0, false
-	return &http.Response{StatusCode: s.status, Header: http.Header{}, Body: s}, nil
+	return &http.Response{StatusCode: s.status, Header: http.Header{versionHeader: {"1"}}, Body: s}, nil
 }
 
 func (s *stand) Read(p []byte) (int, error) {

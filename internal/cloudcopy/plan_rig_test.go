@@ -118,6 +118,9 @@ func OpenIndex(t testing.TB, dir string) *manifest.Store {
 	return store
 }
 
+// PlanVersion is the version of the database that this release reads.
+const PlanVersion = planVersion
+
 // Setup is a Home before its sign-in.
 type Setup struct {
 	Token   string                // what lets it add music to its library
@@ -138,19 +141,25 @@ type Home struct {
 	Playing  atomic.Int64 // the streams under way
 
 	// Over, where the test has a console, reads the answer of one of its GETs
-	// for the plan into its second argument: the state and the pages below are
-	// then what the console says, not what the job does.
+	// for the plan or the copy into its second argument: the state and the pages
+	// below are then what the console says, not what the job does.
 	Over func(route string, into any)
 
 	data  fsutil.DataDir
-	seams []func(*seams) // what the planner has otherwise than production's
+	seams []func(*seams)                              // what the planner has otherwise than production's
+	steps atomic.Pointer[func(string)]                // On
+	disks atomic.Pointer[func(string)]                // Touches
+	opens atomic.Pointer[func(string, Handle) Handle] // Opens
+	fails atomic.Pointer[func() error]                // Fails
+	came  atomic.Pointer[string]                      // Came
 }
 
 // NewHome is a Home that has signed in, and has no music yet.
 func NewHome(t testing.TB, s Setup) *Home {
 	t.Helper()
 	h := &Home{Rig: NewRig(t), Music: t.TempDir()}
-	h.Reach = s.Reach
+	h.Reach, h.through = s.Reach, func(by http.RoundTripper) http.RoundTripper { return told{by, h} }
+	h.seams = append(h.seams, h.copies)
 	if s.DataDir != "" {
 		h.Dir = filepath.Join(h.Music, filepath.FromSlash(s.DataDir))
 	}
@@ -168,16 +177,23 @@ func NewHome(t testing.TB, s Setup) *Home {
 	h.Open()
 	h.Start()
 	h.Rests()
+	h.Enter(s.Token)
+	return h
+}
+
+// Enter signs h in, from no sign-in at all, with token for its library.
+func (h *Home) Enter(token string) {
+	h.t.Helper()
+	h.Script.Forget()
 	h.Script.Answer("ask", "ack")
 	redeemed := h.Script.need("redeem, approved")
-	h.Script.On(PathRedeem, Raw(redeemed.Status, redeemed.Headers, strings.Replace(redeemed.Response, RecordedToken, s.Token, 1)))
+	h.Script.On(PathRedeem, Raw(redeemed.Status, redeemed.Headers, strings.Replace(redeemed.Response, RecordedToken, token, 1)))
 	h.SignIn()
 	h.Waits(5 * time.Second)
 	h.Pass(5 * time.Second)
 	h.Rests()
 	h.Asks("upload-grants", "redeem", "ack")
 	h.Is(StateSignedIn, "")
-	return h
 }
 
 // Open opens the index and what reads it, as a bridge's start does.
@@ -426,8 +442,8 @@ func (h *Home) Ready() (PlanStatus, Files) {
 		h.t.Fatalf("the plan is %q for %q about %q, want ready: %+v", st.State, st.Reason, st.Folder, st)
 	}
 	groups := st.Groups
-	if len(groups) != len(planGroups) {
-		h.t.Errorf("the status names %d groups, want all %d", len(groups), len(planGroups))
+	if len(groups) != len(planGroups) || st.ID == "" {
+		h.t.Errorf("the status of the plan %q names %d groups, want all %d", st.ID, len(groups), len(planGroups))
 	}
 	if st.MayNotBothFit != nil {
 		groups = append(slices.Clone(groups), *st.MayNotBothFit)

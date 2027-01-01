@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 
 	_ "modernc.org/sqlite" // the driver sql.Open names
 
@@ -18,14 +19,14 @@ import (
 )
 
 // PlanFileName is the database, in the data directory, that holds the plan of a
-// copy, with no secret in it. The bridge's snapshot leaves it out as it does the
-// sign-in's file: a plan belongs to one sign-in and to one state of the library,
-// and is made again.
+// copy and the copy, with no secret in it. The bridge's snapshot leaves it out as
+// it does the sign-in's file: a plan belongs to one sign-in and to one state of the
+// library, and is made again.
 const PlanFileName = "cloud-copy.db"
 
 // planVersion is the version of planTables. A database of any other is another
-// release's, and is left as it is.
-const planVersion = 1
+// release's, and is left as it is; no release has had 1.
+const planVersion = 2
 
 const planTables = `
 	CREATE TABLE plans (
@@ -44,14 +45,38 @@ const planTables = `
 		grp   TEXT NOT NULL,               -- '' until the library has said
 		song  TEXT NOT NULL,               -- of a correction file, the song it belongs to
 		twin  INTEGER NOT NULL DEFAULT 0,  -- another to send differs from it in case alone
+		-- What became of it in the copy, which changes nothing of the plan's own.
+		outcome TEXT NOT NULL DEFAULT '',  -- '' for nothing yet
+		reason  TEXT NOT NULL DEFAULT '',
+		digest  TEXT NOT NULL DEFAULT '',  -- SHA-256 in hex, as this bridge read it
+		said    INTEGER NOT NULL DEFAULT 0, -- when, in nanoseconds
+		tries   INTEGER NOT NULL DEFAULT 0, -- how many batches gave it an outcome
 		UNIQUE (plan, disk)
+	);
+	CREATE TABLE copy (
+		id     INTEGER PRIMARY KEY CHECK (id = 1), -- the last copy alone
+		plan   INTEGER NOT NULL,                   -- whose files it copies
+		head   TEXT NOT NULL,                      -- the copy but for its files (copyHead)
+		batch  TEXT NOT NULL,                      -- the ids of the files under way
+		record TEXT NOT NULL                       -- how far they are (SessionRecord), '' for not begun
 	);
 	-- Each index ends with the id by itself, which is the row's own.
 	CREATE INDEX files_by_group ON files (plan, grp, name);
 	CREATE INDEX files_by_name ON files (plan, name);
 	CREATE INDEX files_by_fold ON files (plan, fold);
 	CREATE INDEX files_twins ON files (plan, name) WHERE twin = 1;
-	PRAGMA user_version = 1;`
+	CREATE INDEX files_of_songs ON files (plan, song) WHERE song <> '';
+	CREATE INDEX files_to_copy ON files (plan, name) WHERE ` + toCopy + `;
+	CREATE INDEX files_to_try ON files (plan, name) WHERE ` + toTry + `;
+	CREATE INDEX files_by_outcome ON files (plan, outcome, name) WHERE outcome <> '';
+	PRAGMA user_version = 2;`
+
+// The files that a copy has to see to: those it takes from the plan and nothing
+// became of yet, and those that get their one later try.
+const (
+	toCopy = `outcome = '' AND grp IN ('` + GroupToSend + `', '` + GroupThere + `')`
+	toTry  = `tries = 1 AND outcome IN ('` + string(OutcomeUnreadable) + `', '` + string(OutcomeUnknown) + `')`
+)
 
 // tidyPart is how many files of a plan that is over go in one transaction.
 const tidyPart = 5000
@@ -61,7 +86,7 @@ const tidyPart = 5000
 // No plan that is ready has one.
 const groupExpected = "expected"
 
-// file is one file of a plan.
+// file is one file of a plan, and of the copy what became of it.
 type file struct {
 	id    int64
 	root  int
@@ -71,12 +96,31 @@ type file struct {
 	mtime int64
 	group string
 	song  string
+
+	outcome Outcome
+	reason  string
+	digest  string
+	said    int64
+	tries   int
+	was     Outcome // outcome, as the database has it
+	word    checked // the library's for it, where a check asked
 }
 
-// planStore is the plan's database. The planner's goroutine alone writes it, and
-// no transaction of its is open while a disk of the music or the library is
-// asked.
-type planStore struct{ db *sql.DB }
+// planStore is the database of the plan and of its copy. The planner's goroutine
+// alone writes it, and no transaction of its is open while a disk of the music or
+// the library is asked.
+type planStore struct {
+	// db is for reading, and for the parts of a plan: a commit of it may be lost
+	// with the power, and the plan with it, which is made again. A sync with each
+	// takes longer than all the rest: for 200,000 files in 20,000 folders the writes
+	// came to 25 seconds with it and to 8 without, on an SSD.
+	db *sql.DB
+	// sure is for what cannot be made again: a commit of it is on the disk when it
+	// returns, and with it every one before it.
+	sure *sql.DB
+}
+
+func (s *planStore) close() error { return errors.Join(s.db.Close(), s.sure.Close()) }
 
 // planFiles are the database and what SQLite keeps beside it, in the order they
 // are removed: a log that outlived its database would be read into the next.
@@ -119,23 +163,27 @@ func openPlans(ctx context.Context, dir string, create bool) (_ *planStore, err 
 		}
 		_ = f.Close()
 	}
-	db, err := sql.Open("sqlite", dsn.File(filepath.Join(dir, PlanFileName),
-		"_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)"))
+	db, err := openDB(dir, "_pragma=synchronous(NORMAL)")
 	if err != nil {
 		return nil, err
 	}
+	sure, err := openDB(dir, "_pragma=synchronous(FULL)&_pragma=fullfsync(ON)")
+	if err != nil {
+		return nil, errors.Join(err, db.Close())
+	}
+	sure.SetMaxOpenConns(1)
+	s, version := &planStore{db, sure}, 0
 	defer func() {
 		if err != nil {
-			_ = db.Close()
+			_ = s.close()
 		}
 	}()
-	s, version := &planStore{db}, 0
 	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
 		return nil, err
 	}
 	if version == 0 {
 		version = planVersion
-		if err := s.write(ctx, func(tx *sql.Tx) error {
+		if err := write(ctx, db, func(tx *sql.Tx) error {
 			_, err := tx.ExecContext(ctx, planTables)
 			return err
 		}); err != nil {
@@ -148,9 +196,16 @@ func openPlans(ctx context.Context, dir string, create bool) (_ *planStore, err 
 	return s, nil
 }
 
-// write makes change in a transaction of its own.
-func (s *planStore) write(ctx context.Context, change func(*sql.Tx) error) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+// openDB opens the database in dir with these settings beside those that every
+// connection to it has.
+func openDB(dir, settings string) (*sql.DB, error) {
+	return sql.Open("sqlite", dsn.File(filepath.Join(dir, PlanFileName),
+		"_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=checkpoint_fullfsync(ON)&"+settings))
+}
+
+// write makes change in a transaction of its own, over a planStore's db or sure.
+func write(ctx context.Context, db *sql.DB, change func(*sql.Tx) error) error {
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -164,26 +219,32 @@ func (s *planStore) write(ctx context.Context, change func(*sql.Tx) error) error
 // each runs query in one transaction, once for each of files, with what args
 // gives for it, and answers how many rows that changed.
 func (s *planStore) each(ctx context.Context, query string, files []file, args func(file) []any) (changed int64, err error) {
-	err = s.write(ctx, func(tx *sql.Tx) error {
-		st, err := tx.PrepareContext(ctx, query)
-		if err != nil {
-			return err
-		}
-		defer st.Close()
-		for _, f := range files {
-			res, err := st.ExecContext(ctx, args(f)...)
-			if err != nil {
-				return err
-			}
-			n, err := res.RowsAffected()
-			if err != nil {
-				return err
-			}
-			changed += n
-		}
-		return nil
+	err = write(ctx, s.db, func(tx *sql.Tx) (err error) {
+		changed, err = eachIn(ctx, tx, query, files, args)
+		return err
 	})
 	return changed, err
+}
+
+// eachIn is each in a transaction of the caller's.
+func eachIn(ctx context.Context, tx *sql.Tx, query string, files []file, args func(file) []any) (changed int64, err error) {
+	st, err := tx.PrepareContext(ctx, query)
+	if err != nil {
+		return 0, err
+	}
+	defer st.Close()
+	for _, f := range files {
+		res, err := st.ExecContext(ctx, args(f)...)
+		if err != nil {
+			return 0, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return 0, err
+		}
+		changed += n
+	}
+	return changed, nil
 }
 
 // read is the rows of query, each as scan takes it.
@@ -206,14 +267,16 @@ func read[T any](ctx context.Context, s *planStore, scan func(*sql.Rows) (T, err
 
 // The files of a plan, in the order that scanFile takes a row apart.
 const (
-	filesOf      = `SELECT id, root, disk, name, size, mtime, grp, song FROM files WHERE plan = ? AND `
+	filesWhere   = `SELECT id, root, disk, name, size, mtime, grp, song, outcome, reason, digest, said, tries FROM files WHERE `
+	filesOf      = filesWhere + `plan = ? AND `
 	filesOfGroup = filesOf + `grp = ? AND (name, id) > (?, ?) ORDER BY name, id LIMIT ?`
 	filesOfTwins = filesOf + `twin = 1 AND (name, id) > (?, ?) ORDER BY name, id LIMIT ?`
 	filesAlike   = filesOf + `fold = unicode_lower(?) AND grp <> ?`
 )
 
 func scanFile(rows *sql.Rows) (f file, err error) {
-	err = rows.Scan(&f.id, &f.root, &f.disk, &f.name, &f.size, &f.mtime, &f.group, &f.song)
+	err = rows.Scan(&f.id, &f.root, &f.disk, &f.name, &f.size, &f.mtime, &f.group, &f.song, &f.outcome, &f.reason, &f.digest, &f.said, &f.tries)
+	f.was = f.outcome
 	return f, err
 }
 
@@ -231,13 +294,13 @@ func (s *planStore) begin(ctx context.Context, h *planHead) error {
 	return err
 }
 
-// finish writes down what became of h, which has begun.
+// finish writes down what became of h, which has begun, with every part of it.
 func (s *planStore) finish(ctx context.Context, h *planHead) error {
 	data, err := json.Marshal(h)
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `UPDATE plans SET head = ? WHERE id = ?`, string(data), h.id)
+	_, err = s.sure.ExecContext(ctx, `UPDATE plans SET head = ? WHERE id = ?`, string(data), h.id)
 	return err
 }
 
@@ -255,14 +318,19 @@ func (s *planStore) heads(ctx context.Context) ([]*planHead, error) {
 	}, `SELECT id, head FROM plans ORDER BY id`)
 }
 
-// tidy forgets every plan but last and ready, and some of the files of every one
-// but ready. more says that there may be others.
-func (s *planStore) tidy(ctx context.Context, last, ready int64) (more bool, err error) {
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM plans WHERE id NOT IN (?, ?)`, last, ready); err != nil {
+// tidy forgets every plan but the last, the one that is ready, the one whose copy is
+// shown and the one whose copy the disk has, and some of the files of every one but the
+// latter three. more says that there may be others.
+func (s *planStore) tidy(ctx context.Context, last, ready, shown, kept int64) (more bool, err error) {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM plans WHERE id NOT IN (?, ?, ?, ?)`, last, ready, shown, kept); err != nil {
 		return false, err
 	}
+	whole := []int64{ready, shown, kept}
+	slices.Sort(whole)
 	res, err := s.db.ExecContext(ctx, `DELETE FROM files WHERE id IN
-		(SELECT id FROM files WHERE plan < ?1 UNION ALL SELECT id FROM files WHERE plan > ?1 LIMIT ?2)`, ready, tidyPart)
+		(SELECT id FROM files WHERE plan < ?1 UNION ALL SELECT id FROM files WHERE plan > ?1 AND plan < ?2
+			UNION ALL SELECT id FROM files WHERE plan > ?2 AND plan < ?3
+			UNION ALL SELECT id FROM files WHERE plan > ?3 LIMIT ?4)`, whole[0], whole[1], whole[2], tidyPart)
 	if err != nil {
 		return false, err
 	}
@@ -320,19 +388,26 @@ func (s *planStore) page(ctx context.Context, plan int64, group, name string, id
 // after is page past the file id, 0 for the first; ok is false where the group
 // has no such file.
 func (s *planStore) after(ctx context.Context, plan int64, group string, id int64, n int) (files []file, ok bool, err error) {
-	name := ""
-	if id != 0 {
-		err := s.db.QueryRowContext(ctx, `SELECT name FROM files WHERE plan = ?1 AND id = ?2 AND (grp = ?3 OR twin = 1 AND ?3 = ?4)`,
-			plan, id, group, GroupMayNotFit).Scan(&name)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, false, nil
-		}
-		if err != nil {
-			return nil, false, err
-		}
+	name, ok, err := s.name(ctx, id, `SELECT name FROM files WHERE plan = ?1 AND id = ?2 AND (grp = ?3 OR twin = 1 AND ?3 = ?4)`,
+		plan, id, group, GroupMayNotFit)
+	if !ok {
+		return nil, false, err
 	}
 	files, err = s.page(ctx, plan, group, name, id, n)
 	return files, err == nil, err
+}
+
+// name is what query finds for the file id, "" for the id 0, which is before every
+// file; ok is false where it finds none.
+func (s *planStore) name(ctx context.Context, id int64, query string, args ...any) (name string, ok bool, err error) {
+	if id == 0 {
+		return "", true, nil
+	}
+	err = s.db.QueryRowContext(ctx, query, args...).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	return name, err == nil, err
 }
 
 // alike is what the walk has found for plan under name, whatever its case.
@@ -376,6 +451,10 @@ type tally struct {
 }
 
 func (t tally) and(o tally) tally { return tally{t.Count + o.Count, plus(t.Bytes, o.Bytes)} }
+
+func (t tally) without(o tally) tally {
+	return tally{t.Count - o.Count, max(0, t.Bytes-o.Bytes)}
+}
 
 // plus stops at the largest number there is, for numbers that are not negative.
 func plus(a, b int64) int64 {

@@ -289,9 +289,10 @@ func Within[T any](t testing.TB, c <-chan T, what string) T {
 type Hands struct {
 	waits chan time.Duration // each wait, as the goroutine comes to it
 
-	mu  sync.Mutex
-	now time.Time
-	due chan time.Time // the last wait's
+	mu   sync.Mutex
+	now  time.Time
+	due  chan time.Time      // the last wait's
+	free func(time.Duration) // told of each wait, which then passes at once; nil for waits that are held
 }
 
 // NewHands is ten minutes before the recorded code runs out.
@@ -313,9 +314,27 @@ func (h *Hands) Move(d time.Duration) {
 	h.now = h.now.Add(d)
 }
 
+// Free has every wait pass at once from now on, the hands moving by as much, but for
+// the wait for a press. each is told of it before that, on the goroutine that waits.
+// With nil the waits are held again.
+func (h *Hands) Free(each func(time.Duration)) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.free = each
+}
+
 func (h *Hands) clock() clock {
 	return clock{now: h.Now, after: func(d time.Duration) (<-chan time.Time, func() bool) {
 		due := make(chan time.Time, 1)
+		h.mu.Lock()
+		free := h.free
+		h.mu.Unlock()
+		if free != nil && d != idle {
+			free(d)
+			h.Move(d)
+			due <- h.Now()
+			return due, func() bool { return true }
+		}
 		h.mu.Lock()
 		h.due = due
 		h.mu.Unlock()
@@ -334,6 +353,8 @@ type Rig struct {
 	Reach  func(*http.Transport) // where given, has the job's transport find a library
 	Job    *Job
 	stop   func()
+
+	through func(http.RoundTripper) http.RoundTripper // where given, what the job's requests go through
 }
 
 // NewRig starts nothing yet.
@@ -357,7 +378,11 @@ func (r *Rig) Start() *Job {
 	if r.Reach != nil {
 		r.Reach(by)
 	}
-	job := start(ctx, r.Dir, func() { close(ended) }, newClient(r.Script.URL, by), r.Hands.clock())
+	asks := http.RoundTripper(by)
+	if r.through != nil {
+		asks = r.through(by)
+	}
+	job := start(ctx, r.Dir, func() { close(ended) }, newClient(r.Script.URL, asks), r.Hands.clock())
 	r.Job, r.stop = job, func() {
 		cancel()
 		Within(r.t, ended, "the word that the job has ended")

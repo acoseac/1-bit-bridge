@@ -159,21 +159,15 @@ func TestTheConsoleShowsWhatACopyWouldTake(t *testing.T) {
 	if now := under(t, filepath.Join(there.root, "A")); !slices.Equal(now, theirs) {
 		t.Errorf("the library holds %v, and held %v", now, theirs)
 	}
-	marks := []string{cloudcopy.RecordedSecret, there.token, cloudcopy.RecordedGrant, h.Music, h.Dir}
-	for _, place := range marks[3:] { // and as an answer spells it, which on Windows is otherwise
-		spelled, err := json.Marshal(place)
-		if err != nil {
-			t.Fatal(err)
-		}
-		marks = append(marks, strings.Trim(string(spelled), `"`))
-	}
-	c.saidNothingOf(log, marks...)
+	c.tellsNothing(log, h, there)
 }
 
 // TestThePagesOfAGroup are of one plan: the place behind one is none in the next
-// plan, and none at all in words of somebody's own.
+// plan, and none at all in words of somebody's own. That holds for the first plan
+// of a new sign-in too, whose database numbers its plans and files from the start.
 func TestThePagesOfAGroup(t *testing.T) {
-	h := newCloud(t).home()
+	there := newCloud(t)
+	h := there.home()
 	for n := range 401 {
 		h.Put(fmt.Sprintf("Music/%03d.flac", n), "a song")
 	}
@@ -191,6 +185,33 @@ func TestThePagesOfAGroup(t *testing.T) {
 	c.plans(cloudcopy.ChoiceSources, "Music")
 	h.Ready()
 	c.asks(http.MethodGet, "plan/files?group=to-send&after="+page.Next, "", http.StatusConflict, "cloud_copy_no_plan")
+
+	signOut(t, h)
+	h.Enter(there.token)
+	c.plans(cloudcopy.ChoiceSources, "Music")
+	h.Ready()
+	c.asks(http.MethodGet, "plan/files?group=to-send&after="+page.Next, "", http.StatusConflict, "cloud_copy_no_plan")
+}
+
+// TestEachPlanHasANameOfItsOwn, which the console tells: two of the same choice,
+// made at one reading of the clock, are two all the same.
+func TestEachPlanHasANameOfItsOwn(t *testing.T) {
+	h := newCloud(t).home()
+	h.Songs("Music/1.flac")
+	c := consoleOf(t, h)
+	c.plans(cloudcopy.ChoiceSources, "Music")
+	h.Ready()
+	one := c.asks(http.MethodGet, "plan", "", http.StatusOK, cloudcopy.PlanReady)
+	c.plans(cloudcopy.ChoiceSources, "Music")
+	h.Ready()
+	two := c.asks(http.MethodGet, "plan", "", http.StatusOK, cloudcopy.PlanReady)
+	if one["madeAt"] == nil || one["madeAt"] != two["madeAt"] {
+		t.Fatalf("the clock went on between %v and %v", one["madeAt"], two["madeAt"])
+	}
+	name, _ := one["id"].(string)
+	if another, _ := two["id"].(string); len(name) < 20 || len(another) < 20 || name == another {
+		t.Errorf("the plans are called %q and %q", name, another)
+	}
 }
 
 // TestAPlanOfAnAlbum takes the album's songs and, of a folder that is theirs
@@ -232,7 +253,9 @@ func TestAPlanOfAnAlbum(t *testing.T) {
 
 // TestAPlanOfAnAlbumFromElsewhere names the album's songs, and nothing here: no
 // folder is the album's own though it has the same path, neither that of a disc
-// nor the one above it. One song on this bridge's own disks makes them its folders.
+// nor the one above it. A folder is the album's own by the songs that lie in it
+// on this bridge's own disks, each asked for itself: a song of another device
+// makes none its own, and takes none away from an album that has songs there.
 func TestAPlanOfAnAlbumFromElsewhere(t *testing.T) {
 	beside := []string{"Music/Set/CD1/disc.jpg", "Music/Set/CD1/notes.pdf", "Music/Set/booklet.pdf", "Music/Set/cover.jpg"}
 	for _, album := range []struct {
@@ -241,27 +264,38 @@ func TestAPlanOfAnAlbumFromElsewhere(t *testing.T) {
 		holds       cloudcopy.Files
 		asked       []string
 	}{
-		{"every song", nil, []string{"01", "02"},
+		{"every song", nil, []string{"Set/CD1/01", "Set/CD1/02"},
 			cloudcopy.Files{cloudcopy.GroupElsewhere: {"The Band – 01", "The Band – 02"}}, []string{"capacity", "capacity"}},
-		{"one of two songs", []string{"01"}, []string{"02"},
+		{"one of two songs", []string{"Set/CD1/01"}, []string{"Set/CD1/02"},
 			cloudcopy.Files{cloudcopy.GroupElsewhere: {"The Band – 02"}, cloudcopy.GroupToSend: append([]string{"Music/Set/CD1/01.flac"}, beside...)},
+			[]string{"capacity", "check", "capacity"}},
+		{"one song, the others in folders that hold none of it here", []string{"Set/CD1/01"}, []string{"Set/CD2/02", "Scans/03", "Box/CD1/04"},
+			cloudcopy.Files{cloudcopy.GroupElsewhere: {"The Band – 02", "The Band – 03", "The Band – 04"},
+				cloudcopy.GroupToSend: append([]string{"Music/Set/CD1/01.flac"}, beside...)},
 			[]string{"capacity", "check", "capacity"}},
 	} {
 		t.Run(album.name, func(t *testing.T) {
 			library := newCloud(t)
 			h := library.home()
-			for _, name := range beside {
+			for _, name := range append([]string{"Music/Set/CD2/disc.jpg", "Music/Scans/passport.jpg", "Music/Box/letter.pdf", "Music/Box/CD1/disc.jpg"}, beside...) {
 				h.Put(name, picture)
 			}
-			for _, song := range slices.Concat(album.here, album.there) {
-				row := h.Row("Music/Set/CD1/" + song + ".flac")
-				row.Album = "Set"
+			from := func(row *manifest.Track, id string) {
 				h.Add(row)
-				if slices.Contains(album.here, song) {
-					h.Put("Music/Set/CD1/"+song+".flac", "a song")
-				} else if err := h.Store.UpsertUPnPRouting(t.Context(), &manifest.UPnPRouting{SourcePath: row.Path, ServerUDN: "uuid:tv", ObjectID: song,
-					ResURL: "http://192.0.2.1/" + song}); err != nil {
+				if err := h.Store.UpsertUPnPRouting(t.Context(), &manifest.UPnPRouting{SourcePath: row.Path, ServerUDN: "uuid:tv", ObjectID: id,
+					ResURL: "http://192.0.2.1/" + id}); err != nil {
 					t.Fatal(err)
+				}
+			}
+			from(h.Row("Music/Set/CD1/09.flac"), "another album's")
+			for _, song := range slices.Concat(album.here, album.there) {
+				row := h.Row("Music/" + song + ".flac")
+				row.Album = "Set"
+				if slices.Contains(album.here, song) {
+					h.Put("Music/"+song+".flac", "a song")
+					h.Add(row)
+				} else {
+					from(row, song)
 				}
 			}
 			c := consoleOf(t, h)

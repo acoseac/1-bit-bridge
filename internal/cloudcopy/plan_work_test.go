@@ -291,17 +291,17 @@ func TestAPlanOutlivesARestart(t *testing.T) {
 	h.Songs("Attic/1.flac", "Cellar/2.flac")
 	h.Plan("Attic")
 	want := cloudcopy.Files{cloudcopy.GroupToSend: {"Attic/1.flac"}}
-	made := h.Holds(want).MadeAt
+	made := h.Holds(want)
 	h.Start()
 	h.Rests()
-	if st := h.Holds(want); !st.MadeAt.Equal(*made) || st.Choice.Names[0] != "Attic" || st.Choice.Kind != cloudcopy.ChoiceSources {
+	if st := h.Holds(want); st.ID != made.ID || !st.MadeAt.Equal(*made.MadeAt) || st.Choice.Names[0] != "Attic" || st.Choice.Kind != cloudcopy.ChoiceSources {
 		t.Errorf("after a restart the plan says %+v of %+v", st, st.Choice)
 	}
 
 	gone := func(reason string) {
 		t.Helper()
 		st := h.Stopped(reason, "")
-		if st.Choice == nil || st.MadeAt == nil {
+		if st.Choice == nil || st.MadeAt == nil || st.ID != made.ID {
 			t.Errorf("a plan that holds no more does not say which it was: %+v", st)
 		}
 		if _, err := h.Job.PlanFiles(context.Background(), h.Here(), cloudcopy.GroupToSend, ""); !errors.Is(err, cloudcopy.ErrNoPlan) {

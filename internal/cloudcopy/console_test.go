@@ -26,23 +26,30 @@ import (
 
 // The console's routes for the sign-in over HTTP: the whole console before them,
 // with its Origin, body and session checks, and the scripted account service
-// behind. Those for the plan are in plan_console_test.go, but for what all of them
-// refuse alike.
+// behind. Those for the plan are in plan_console_test.go and those for the copy in
+// copy_console_test.go, but for what all of them refuse alike.
 
 const (
 	bridgeName = "Kitchen bridge"
 	pageOrigin = "http://127.0.0.1:7789"
 )
 
-// routes are the sign-in's three and the plan's four.
-var routes = []struct{ method, route string }{
-	{http.MethodGet, "status"},
-	{http.MethodPost, "sign-in"},
-	{http.MethodPost, "sign-out"},
-	{http.MethodGet, "plan"},
-	{http.MethodGet, "plan/files?group=to-send"},
-	{http.MethodPost, "plan"},
-	{http.MethodPost, "plan/cancel"},
+// routes are the sign-in's three, the plan's four and the copy's six, each with a body
+// that it takes.
+var routes = []struct{ method, route, body string }{
+	{http.MethodGet, "status", ""},
+	{http.MethodPost, "sign-in", ""},
+	{http.MethodPost, "sign-out", ""},
+	{http.MethodGet, "plan", ""},
+	{http.MethodGet, "plan/files?group=to-send", ""},
+	{http.MethodPost, "plan", `{"sources": ["Music"]}`},
+	{http.MethodPost, "plan/cancel", ""},
+	{http.MethodGet, "copy", ""},
+	{http.MethodGet, "copy/files?outcome=copied", ""},
+	{http.MethodPost, "copy", `{"plan": "any"}`},
+	{http.MethodPost, "copy/pause", ""},
+	{http.MethodPost, "copy/resume", ""},
+	{http.MethodPost, "copy/cancel", ""},
 }
 
 // console is a bridge's console on a port of its own.
@@ -178,6 +185,22 @@ func (c *console) saidNothingOf(log *loggingtest.Recorder, marks ...string) {
 	}
 }
 
+// tellsNothing is saidNothingOf for what no answer about h may name: a secret, the
+// grant's id and every place on the disk, also as JSON spells it, which on Windows is
+// otherwise.
+func (c *console) tellsNothing(log *loggingtest.Recorder, h *cloudcopy.Home, there *cloud) {
+	c.t.Helper()
+	marks := []string{cloudcopy.RecordedSecret, there.token, cloudcopy.RecordedGrant, h.Music, h.Dir}
+	for _, place := range marks[3:] {
+		spelled, err := json.Marshal(place)
+		if err != nil {
+			c.t.Fatal(err)
+		}
+		marks = append(marks, strings.Trim(string(spelled), `"`))
+	}
+	c.saidNothingOf(log, marks...)
+}
+
 // TestTheConsoleSignsInAndOut the whole way, by the console's routes alone. The
 // one place for a sign-in is taken from the first press on until the service
 // has said that a sign-out is done, and no answer and no line of the log names
@@ -276,14 +299,14 @@ func TestTheConsoleWithTheSwitchOff(t *testing.T) {
 	c := newConsole(t, nil, nil)
 	for _, r := range routes {
 		c.asks(r.method, r.route, "", http.StatusNotFound, "cloud_copy_disabled")
+		c.asks(r.method, r.route, r.body, http.StatusNotFound, "cloud_copy_disabled")
 	}
 	c.says("sign-out", `{"forget": true}`, http.StatusNotFound, "cloud_copy_disabled")
-	c.says("plan", `{"sources": ["Music"]}`, http.StatusNotFound, "cloud_copy_disabled")
 }
 
 // TestAPageElsewherePressesNothing: a press that another page sent, or one whose
-// body is not declared as JSON, is refused before it reaches the sign-in or the
-// plan.
+// body is not declared as JSON, is refused before it reaches the sign-in, the plan
+// or the copy.
 func TestAPageElsewherePressesNothing(t *testing.T) {
 	r := cloudcopy.NewRig(t)
 	r.ToActive()
@@ -294,7 +317,7 @@ func TestAPageElsewherePressesNothing(t *testing.T) {
 		}
 		for _, origin := range []string{"https://evil.example", "http://127.0.0.1:7790", "null"} {
 			c.origin = origin
-			for _, body := range []string{"", "{}", `{"sources": ["Music"]}`} {
+			for _, body := range []string{"", "{}", `{"sources": ["Music"]}`, press.body} {
 				c.says(press.route, body, http.StatusForbidden, "cross_origin")
 			}
 		}
@@ -305,6 +328,7 @@ func TestAPageElsewherePressesNothing(t *testing.T) {
 	}
 	c.says("status", "", http.StatusOK, cloudcopy.StateSignedIn)
 	c.asks(http.MethodGet, "plan", "", http.StatusOK, cloudcopy.PlanNone)
+	c.asks(http.MethodGet, "copy", "", http.StatusOK, cloudcopy.CopyNone)
 	r.Asks()
 }
 
@@ -317,8 +341,12 @@ func TestAPressTakesNoOtherBody(t *testing.T) {
 	c := newConsole(t, r.Job, nil)
 	sentences := map[string]bool{}
 	for route, bodies := range map[string][]string{
-		"sign-in":  {`[]`, `"x"`, `{"name":"x"}`, `{"forget":true}`, `{}{}`, `{} x`, `{`, ` `},
-		"sign-out": {`[true]`, `true`, `{"forget":"yes"}`, `{"forget":1}`, `{"forget":true,"other":1}`, `{"forget":true}{}`, `{"forget":true`, `{"forget":true}` + strings.Repeat(" ", 1<<20)},
+		"sign-in":     {`[]`, `"x"`, `{"name":"x"}`, `{"forget":true}`, `{}{}`, `{} x`, `{`, ` `},
+		"sign-out":    {`[true]`, `true`, `{"forget":"yes"}`, `{"forget":1}`, `{"forget":true,"other":1}`, `{"forget":true}{}`, `{"forget":true`, `{"forget":true}` + strings.Repeat(" ", 1<<20)},
+		"copy":        {`[]`, `"any"`, `{"plan":1}`, `{"plan":["any"]}`, `{"id":"any"}`, `{"plan":"any","sources":["Music"]}`, `{"plan":"any"}{}`, `{"plan":"any"`},
+		"copy/pause":  {`[]`, `{"plan":"any"}`, `{}{}`},
+		"copy/resume": {`[]`, `{"plan":"any"}`, `{}{}`},
+		"copy/cancel": {`[]`, `{"plan":"any"}`, `{}{}`},
 	} {
 		for _, body := range bodies {
 			got := c.says(route, body, http.StatusBadRequest, "bad-json")
@@ -333,8 +361,8 @@ func TestAPressTakesNoOtherBody(t *testing.T) {
 }
 
 // TestTheConsoleWantsItsSession where it has a password: without one none of its
-// routes answers anything of the sign-in or the plan, and no press does anything.
-// With it the same requests are taken.
+// routes answers anything of the sign-in, the plan or the copy, and no press does
+// anything. With it the same requests are taken.
 func TestTheConsoleWantsItsSession(t *testing.T) {
 	const password = "a password of this test"
 	adminauth.SetTestHashCost(bcrypt.MinCost)
@@ -360,9 +388,9 @@ func TestTheConsoleWantsItsSession(t *testing.T) {
 	})
 	c.origin = "https://bridge.example.com"
 	for _, one := range routes {
-		if code, _, data := c.send(one.method, "/api/cloud-copy/"+one.route, "", ""); code != http.StatusUnauthorized ||
-			strings.Contains(data, cloudcopy.RecordedLibrary) || strings.Contains(data, "plan") {
-			t.Errorf("%s %s with no session: %d %s, want 401 and nothing of the sign-in or the plan", one.method, one.route, code, data)
+		if code, _, data := c.send(one.method, "/api/cloud-copy/"+one.route, "application/json", one.body); code != http.StatusUnauthorized ||
+			strings.Contains(data, cloudcopy.RecordedLibrary) || strings.Contains(data, "plan") || strings.Contains(data, "copy") {
+			t.Errorf("%s %s with no session: %d %s, want 401 and nothing of the sign-in, the plan or the copy", one.method, one.route, code, data)
 		}
 	}
 	r.Is(cloudcopy.StateSignedIn, "")
@@ -376,6 +404,8 @@ func TestTheConsoleWantsItsSession(t *testing.T) {
 	c.says("sign-in", "", http.StatusConflict, "cloud_copy_taken")
 	c.asks(http.MethodGet, "plan", "", http.StatusOK, cloudcopy.PlanNone)
 	c.says("plan", `{"sources": ["no folder of this bridge"]}`, http.StatusNotFound, "not_found")
+	c.asks(http.MethodGet, "copy", "", http.StatusOK, cloudcopy.CopyNone)
+	c.says("copy", `{"plan": "any"}`, http.StatusConflict, "cloud_copy_no_plan")
 	r.Script.Answer("revoke")
 	if code, _, data := c.send(http.MethodPost, "/api/cloud-copy/sign-out", "", ""); code != http.StatusOK && code != http.StatusAccepted {
 		t.Errorf("the sign-out with a session: %d %s", code, data)
@@ -390,18 +420,14 @@ func TestTheConsoleWantsItsSession(t *testing.T) {
 func TestTheConsoleSaysWhyTheSignInIsOff(t *testing.T) {
 	c := newConsole(t, cloudcopy.WithoutLock(), nil)
 	st := c.says("status", "", http.StatusOK, cloudcopy.StateUnavailable)
-	if got := c.asks(http.MethodGet, "plan", "", http.StatusOK, cloudcopy.StateUnavailable); got["message"] != st["message"] || got["next"] != st["next"] {
-		t.Errorf("the plan says %v, want what the status says: %v", got, st)
-	}
 	for _, r := range routes {
 		if r.method == http.MethodGet && !strings.Contains(r.route, "files") {
+			if got := c.asks(r.method, r.route, "", http.StatusOK, cloudcopy.StateUnavailable); got["message"] != st["message"] || got["next"] != st["next"] {
+				t.Errorf("%s says %v, want what the status says: %v", r.route, got, st)
+			}
 			continue
 		}
-		body := ""
-		if r.route == "plan" {
-			body = `{"sources": ["Music"]}`
-		}
-		got := c.asks(r.method, r.route, body, http.StatusServiceUnavailable, "cloud_copy_unavailable")
+		got := c.asks(r.method, r.route, r.body, http.StatusServiceUnavailable, "cloud_copy_unavailable")
 		if got["message"] != st["message"].(string)+" "+st["next"].(string) {
 			t.Errorf("%s says %q, want what the status says: %v", r.route, got["message"], st)
 		}

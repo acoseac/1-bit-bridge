@@ -40,6 +40,9 @@ import (
 
 const aChunk = 64 << 10 // the library's, and the least this bridge sends at a time
 
+// versionHeader is on every answer of a bridge, whatever it says.
+const versionHeader = "X-Bridge-Protocol"
+
 // must ends the test over an error, which only the test's own goroutine can.
 func must(t testing.TB, err error) {
 	t.Helper()
@@ -221,10 +224,11 @@ type line struct {
 // leg is one request on that line, and a trick is what becomes of it.
 type leg struct {
 	*line
-	what string
-	w    http.ResponseWriter
-	r    *http.Request
-	body []byte
+	what     string
+	w        http.ResponseWriter
+	r        *http.Request
+	body     []byte
+	nameless bool // its answer loses versionHeader
 }
 
 type trick func(*leg)
@@ -257,10 +261,9 @@ func (l *line) on(what string, tricks ...trick) {
 }
 
 func (l *line) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/v1/uploads/sessions"), "/")
-	what := map[string]string{"POST1": "create", "GET1": "list", "GET2": "status", "PUT4": "chunk", "POST3": "commit", "DELETE2": "delete"}[r.Method+strconv.Itoa(len(parts))]
+	what := asking(r)
 	h := heard{what: what, size: r.ContentLength, proto: r.ProtoMajor}
-	if what == "" || r.Header.Get("Authorization") != "Bearer "+l.attic.token {
+	if what == "" || what == "capacity" || what == "check" || r.Header.Get("Authorization") != "Bearer "+l.attic.token {
 		l.t.Errorf("a request that is none of the session's, or without its token: %s %s", r.Method, r.URL.Path)
 	}
 	if strings.Contains(r.URL.String()+fmt.Sprint(r.Trailer), l.attic.token) {
@@ -272,7 +275,7 @@ func (l *line) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		l.t.Errorf("a %s calls its body %q and has the digest %q", what, kind, digest)
 	}
 	if what == "chunk" {
-		h.file = parts[3]
+		h.file = path.Base(r.URL.Path)
 		h.offset, _ = strconv.ParseInt(r.URL.Query().Get("offset"), 10, 64)
 	}
 	l.mu.Lock()
@@ -337,8 +340,8 @@ func (l *leg) learn(got reply) {
 // give answers the sender with the first n bytes of r, all of them where n is
 // negative; the length it says is always the whole one's.
 func (l *leg) give(r reply, n int) {
-	for _, k := range []string{"Content-Type", "Retry-After", "Location"} {
-		if v := r.header.Get(k); v != "" {
+	for _, k := range []string{"Content-Type", "Retry-After", "Location", versionHeader} {
+		if v := r.header.Get(k); v != "" && !(l.nameless && k == versionHeader) {
 			l.w.Header().Set(k, v)
 		}
 	}
@@ -421,13 +424,13 @@ func meanwhile(f func()) trick {
 // well is the status of each request that the library did as it was asked.
 var well = map[string]int{"create": 201, "list": 200, "status": 200, "chunk": 200, "commit": 200, "delete": 204}
 
-// said is somebody's answer in the library's place, status 0 being the one of
-// a request that went well.
+// said is an answer in the library's place, status 0 being the one of a request
+// that went well. It has a bridge's header, whatever else is wrong with it.
 func said(status int, body string, headers ...string) trick {
 	return func(l *leg) {
 		l.whole()
 		status := cmp.Or(status, well[l.what])
-		h := http.Header{"Content-Type": {"application/json"}}
+		h := http.Header{"Content-Type": {"application/json"}, versionHeader: {"1"}}
 		for i := 0; i+1 < len(headers); i += 2 {
 			h.Set(headers[i], headers[i+1])
 		}
@@ -439,6 +442,10 @@ func said(status int, body string, headers ...string) trick {
 func code(status int, word string, headers ...string) trick {
 	return said(status, `{"error":"`+word+`","message":"in words"}`, headers...)
 }
+
+// nameless is what do answers, without the header: somebody on the way wrote it,
+// or passed it on with parts of it left out.
+func nameless(do trick) trick { return func(l *leg) { l.nameless = true; do(l) } }
 
 // altered passes the library's answer on as change has left it: an object, or
 // the first one of a list.
@@ -477,6 +484,7 @@ func endless(start, more string) trick {
 	return func(l *leg) {
 		l.whole()
 		l.w.Header().Set("Content-Type", "application/json")
+		l.w.Header().Set(versionHeader, "1")
 		l.w.WriteHeader(well[l.what])
 		_, err := io.WriteString(l.w, start)
 		for part := strings.Repeat(more, 1+64<<10/len(more)); err == nil; {
@@ -531,7 +539,11 @@ type home struct {
 	saves   []cloudcopy.SessionRecord
 	refuses func(cloudcopy.SessionRecord) error // the disk, for a save that fails
 	waits   []time.Duration
+	whys    []string // of each wait, its kind and its cause
+	moved   int      // how often the engine said that something has
+	now     func() time.Time
 	at      func(step string) // told each step of the engine, on its goroutine, before it is taken
+	next    func() error      // what it is answered before it opens a file, where a test has something to say
 	trust   *tls.Config
 }
 
@@ -541,7 +553,7 @@ func newHome(t testing.TB, l *line) *home {
 	root, err := os.OpenRoot(dir)
 	must(t, err)
 	t.Cleanup(func() { _ = root.Close() })
-	return &home{t: t, dir: dir, root: root, line: l, signIn: "sign-in 1", at: func(string) {},
+	return &home{t: t, dir: dir, root: root, line: l, signIn: "sign-in 1", at: func(string) {}, now: time.Now,
 		library: cloudcopy.Library{URL: cloudcopy.Named(l.srv.URL), Token: cloudcopy.NewSecret(l.attic.token)},
 		trust:   l.srv.Client().Transport.(*http.Transport).TLSClientConfig}
 }
@@ -664,13 +676,23 @@ func (h *home) send(ctx context.Context, batch []cloudcopy.BatchFile) (results [
 			h.at("saved")
 			return nil
 		},
+		Next: func(context.Context) error {
+			h.at("next")
+			if h.next != nil {
+				return h.next()
+			}
+			return nil
+		},
 		Pause: func(context.Context) { h.at("pause") },
-		Sleep: func(_ context.Context, d time.Duration) {
+		Sleep: func(_ context.Context, d time.Duration, why cloudcopy.SessionError) {
 			if h.waits = append(h.waits, d); len(h.waits) > 1000 {
 				h.t.Fatalf("the run waits for ever; it asked %.300s …", h.line.requests())
 			}
+			h.whys = append(h.whys, string(why.Kind)+" "+why.Cause)
 			h.at("sleep")
 		},
+		Moved: func() { h.moved++ },
+		Now:   func() time.Time { return h.now() },
 	}.Tested(h.trust, h.within))
 }
 
@@ -684,8 +706,8 @@ func (h *home) holds(batch []cloudcopy.BatchFile, results []cloudcopy.Result, er
 	h.t.Helper()
 	if err == nil && len(saves) > 0 {
 		for i, f := range saves[len(saves)-1].Files {
-			if f.Outcome != results[i].Outcome || f.Reason != results[i].Reason {
-				h.t.Errorf("the last save says %q (%s) of %s, and the run %+v", f.Outcome, f.Reason, f.Name, results[i])
+			if f.Outcome != results[i].Outcome || f.Reason != results[i].Reason || !f.At.Equal(results[i].At) {
+				h.t.Errorf("the last save says %q (%s) of %s at %s, and the run %+v", f.Outcome, f.Reason, f.Name, f.At, results[i])
 			}
 		}
 	}
@@ -693,6 +715,11 @@ func (h *home) holds(batch []cloudcopy.BatchFile, results []cloudcopy.Result, er
 		h.t.Fatalf("%d results for %d files", len(results), len(batch))
 	}
 	for i, r := range results {
+		// A file without an outcome has no time either, which a run that is done
+		// leaves none of.
+		if r.At.IsZero() && (err == nil || r.Outcome != cloudcopy.OutcomeUnknown) || r.At.After(h.now()) {
+			h.t.Errorf("%s is %s at %s", batch[i].Name, r.Outcome, r.At)
+		}
 		if r.Outcome != cloudcopy.OutcomeCopied {
 			continue
 		}
@@ -716,7 +743,7 @@ func (h *home) holds(batch []cloudcopy.BatchFile, results []cloudcopy.Result, er
 		}
 	}
 	record, _ := json.Marshal(h.saves)
-	if said := fmt.Sprintf("%v %+v %#v %s", err, results, results, record); strings.Contains(said, h.line.attic.token) {
+	if said := fmt.Sprintf("%v %+v %#v %s %q", err, results, results, record, h.whys); strings.Contains(said, h.line.attic.token) {
 		h.t.Errorf("the token is in what the run leaves: %s", said)
 	}
 }

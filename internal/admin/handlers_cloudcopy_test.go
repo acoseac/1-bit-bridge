@@ -16,9 +16,9 @@ import (
 // whose package alone can name another service than the real one: no job here
 // ever asks anything.
 
-// cloudCopyRoutes are the sign-in's three and the plan's four, with the answers
-// each gives on the loopback socket where the feature is off and where the bridge
-// has no lock.
+// cloudCopyRoutes are the sign-in's three, the plan's four and the copy's six, with
+// the answers each gives on the loopback socket where the feature is off and where
+// the bridge has no lock.
 var cloudCopyRoutes = []struct {
 	method, path, body string
 	off, withoutALock  int
@@ -30,13 +30,19 @@ var cloudCopyRoutes = []struct {
 	{http.MethodGet, "/api/cloud-copy/plan/files?group=to-send", "", http.StatusNotFound, http.StatusServiceUnavailable},
 	{http.MethodPost, "/api/cloud-copy/plan", `{"sources": ["Music"]}`, http.StatusNotFound, http.StatusServiceUnavailable},
 	{http.MethodPost, "/api/cloud-copy/plan/cancel", "{}", http.StatusNotFound, http.StatusServiceUnavailable},
+	{http.MethodGet, "/api/cloud-copy/copy", "", http.StatusNotFound, http.StatusOK},
+	{http.MethodGet, "/api/cloud-copy/copy/files?outcome=copied", "", http.StatusNotFound, http.StatusServiceUnavailable},
+	{http.MethodPost, "/api/cloud-copy/copy", `{"plan": "any"}`, http.StatusNotFound, http.StatusServiceUnavailable},
+	{http.MethodPost, "/api/cloud-copy/copy/pause", "{}", http.StatusNotFound, http.StatusServiceUnavailable},
+	{http.MethodPost, "/api/cloud-copy/copy/resume", "{}", http.StatusNotFound, http.StatusServiceUnavailable},
+	{http.MethodPost, "/api/cloud-copy/copy/cancel", "{}", http.StatusNotFound, http.StatusServiceUnavailable},
 }
 
 // TestTheHomeNetworkIsOfferedNoCloudSignIn: the console asks for no password on
 // its home-network socket, so whoever is on that network could sign this bridge
-// in to an account of their own, or read in a plan what music is here. Every one
-// of the routes is refused there, before anything of the state is looked at, and
-// answers on the loopback socket.
+// in to an account of their own, read in a plan what music is here, or start or end
+// a copy of it. Every one of the routes is refused there, before anything of the
+// state is looked at, and answers on the loopback socket.
 func TestTheHomeNetworkIsOfferedNoCloudSignIn(t *testing.T) {
 	policy := testLANPolicy(t, testLANAddr, testLANNet, 7789, "")
 	for _, on := range []bool{false, true} {
