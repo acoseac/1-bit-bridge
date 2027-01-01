@@ -56,7 +56,8 @@ copy at home. And some of the words on the page come from another server, or fro
   the console's Roll back puts the older program in its place, and `bridge update` of that one installs this version again.
   So the question is asked under the install marker's lock, which is kept until the save is through, as for an off of the
   update checks. Where the filesystem keeps no locks, both saves go through unasked: on such a disk nothing puts a version
-  back by itself.
+  back by itself. One save that turns the update checks off and this switch on is asked about the trial there all the
+  same, which refuses more than is said here, and never less.
 - **How things stand in the page's own HTML.** It saves a request, and is a second source that is old once it is drawn.
 - **Showing the last ready plan beside a newer one that was stopped** (`before`). Somebody would start what they had just
   replaced.
@@ -71,7 +72,7 @@ far as this console needs one: a document, events, the focus, a clock that the t
 The console's pages and scripts run in it whole, as the console serves them. What its parser makes of the pages is compared
 with `golang.org/x/net/html`, and each scripted answer is held against the Go types that the routes encode, so no script
 answers with a member that the bridge does not have, or without one that it always sends.
-`internal/admin/testdata/cloud_harness.mjs` has 24 scenarios with 1,009 checks.
+`internal/admin/testdata/cloud_harness.mjs` has 30 scenarios with 1,131 checks, 24 with 1,009 before round 2.
 
 `TestThePageOnARunningBridge` has the page's own code press the buttons of a running console, with the real job behind it
 and the real receiver over TLS: a sign-out, a sign-in, a plan, and the copy of it to its end.
@@ -108,3 +109,83 @@ Each break below was made alone, on a copy built in through `go test -overlay`, 
 Then about 400 smaller breaks of the page's script were made, one at a time, and a test failed for each in the end. What
 none had noticed at first led to more checks, to lines that nothing needed, and to one fault: a list of files that was
 opened and closed again at once stayed empty for good.
+
+### Round 2: what the review found
+
+- **An old Settings window turned copying on again.** The form sent the switch with every save. One window turned it off,
+  a window from before that renamed the library, and with that save the switch was on again: after the restart, a copy
+  that had been interrupted went on. The switch goes out now only where its box is not as the page was given it or last
+  saved it.
+- **After a save of it that got no answer, the page asks the bridge how the switch stands.** The number of backups, in the
+  same form, is sent again then, whatever its box says. Here that would be the fault above once more: an on that was
+  written, and that another window has turned off since, would come back with the next save. So the page reads the
+  settings, and takes the answer for the box and for what the next save compares it with. Where that gets no answer
+  either, the box is held, which keeps it out of every save, and the page says to load it again.
+- **The line on going back to an older version stayed hidden after such a save.** The key may be in `bridge.yaml` by
+  then. So the line comes where the settings say on, and where nobody knows. A refusal wrote nothing, and leaves it alone.
+- **No press but the start said what it was for.** One window showed a copy that was paused. Another cancelled that one,
+  began the next and paused it, and "Resume" in the first resumed that. Pause, Resume and Cancel name the copy now, and
+  the plan's Cancel names the plan. The bridge compares the name under its lock, in the turn of the change. The plan does
+  not name a copy, since one that was cancelled can be begun again with the same plan, so its start goes with it. Two that
+  begin at one reading of the clock get two starts.
+- **A plan that came about after a lost answer stayed hidden.** The page went on showing the choice, and asked no more. A
+  plan with another id than the one from before the press ends the choice now. The bridge looks the albums up before it
+  begins the plan, so the page's next look can come before that: it goes on looking for two minutes. It does not press
+  again.
+- **"Everything" could leave a library folder out.** The page sent the folders that it was drawn with, and said
+  "Everything" also where one had been added since. It sends `"everything": true` now, and the bridge takes its folders as
+  they are at the press.
+- **A sentence of the bridge held a number of bytes**, "The bytes that it lacks room for: 2000000000." The page writes
+  that from `shortBytes`, as a size.
+- **The page said "plan" to somebody who had asked for a copy.** What the page shows does without the word now. Routes,
+  the JSON and the log keep it. One sentence had said too much as well: of a file that changed here it said "Not copied",
+  while the library can have taken it as it was before.
+- **The links between the page and Settings ended the music.** A full load ends what the console plays. The console's
+  router takes them now. Where an address names a place on the page, it goes there after the swap and gives that place
+  the focus, as a full load goes there. An address without one leads to the top as before.
+- **"Sign in to the console again" was too small for a finger** on a narrow screen, where it broke over two lines.
+
+Rejected:
+
+- **A look of its own at the library folders for "Everything".** The plan is kept by one look at them
+  (`Resolver.Snapshot`). A folder that came between that look and another would be among the plan's folders and not in its
+  choice, and the check for changed folders would pass it. So the names come from that same look. No test shows the
+  difference: nothing lies between the two at which one could add a folder.
+- **Another press by the page after a lost answer.** It could begin a second plan, for nobody knows that the first did not
+  arrive.
+
+The tests of this round were run over the code from before it as well. There they failed, but for those that hold what
+had to stay as it was, and for each of these a break shows that it can fail. The breaks, each alone and on a copy as
+before. Their tests were written down first:
+
+| Break | Test |
+|---|---|
+| the switch is sent with every save | 21 of the 25 cases of `TestTheCloudCopyRowFollowsASave` and `TestACloudCopySwitchWhoseSaveGotNoAnswer` |
+| nobody asks after a lost answer | 16 of the 17 cases of the second |
+| a refused save counts as a lost one | the two cases of the first in which a save is refused |
+| the line does not follow a lost answer | three cases of the second |
+| what was saved is not what the next save compares with | nine cases of the two |
+| a press on a copy is not compared by its plan | `TestAPressNamesWhatItIsFor`, `TestAPressOnACopyThatWasReplaced` and `TestTwoWindowsOnOneBridge` |
+| nor by its start | `TestAPressNamesWhatItIsFor` and two cases of `TestAPressOnACopyThatWasReplaced` |
+| two copies that begin at one reading of the clock have one name | one case of `TestAPressOnACopyThatWasReplaced` |
+| a cancel of a plan is not compared by its id | `TestAPressNamesWhatItIsFor` and `TestTwoWindowsOnOneBridge` |
+| a press that names nothing is taken | `TestAPressNamesWhatItIsFor` |
+| the page sends a copy's start as its own clock writes it | `TestEachPressNamesWhatIsDrawn` |
+| another plan after a lost answer does not end the choice | `TestAPlanWhosePressGotNoAnswer` |
+| the page does not go on looking, or the plan from before the press ends the choice, or a refused press is looked for too (each alone) | the same |
+| the address keeps its album once the plan is there | the same and `TestAnAddressThatNamesAnAlbum` |
+| "Everything" sends the names that were drawn | `TestEverythingOnAPageFromBeforeALibraryFolder`, `TestTheLibraryFoldersOnTheCloudPage` and `TestTheWholeWayOnTheCloudPage` |
+| `"everything": false` is taken, or `true` on a bridge without a library folder | `TestAChoiceThatNamesNothingIsRefused` |
+| changed library folders stop no plan | `TestLibraryFoldersChangedOnTheSettingsPage` and `TestEverythingIsTheLibraryFoldersOfThePress` |
+| a number stands in the plan's sentence again, or in the copy's | `TestARoomThatIsTooSmallIsNoNumberInASentence` |
+| the word is taken out of a name too | `TestWhatIsCalledAPlanStaysSo` |
+| a count is written without its separators | the same and `TestWhatTheCloudPageDoesNotKnow` |
+| a link between the page and Settings is the browser's again | `TestTheLinksBetweenTheCloudPageAndTheSettings` and `TestWhereTheCloudPageSendsToInTheSettings` |
+| the router stays at the top, leaves the focus there, or takes the skip link's address for a place (each alone) | the first of the two |
+| the sign-in link is no larger under a finger | `TestEveryControlTakesAFingerWhereACoarsePointerIs` |
+
+Five of them stayed green at first, and not for want of a test. What reads `static/app.js` from the disk, as the tests of
+the Settings form do, is not reached by `go test -overlay`. Those ran in a copy of the tree, with the broken file in it.
+
+`TestEverythingOnAPageFromBeforeALibraryFolder` and `TestTwoWindowsOnOneBridge` ask a running console, as
+`TestThePageOnARunningBridge` does. No browser ran in this round either.
