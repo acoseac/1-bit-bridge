@@ -434,7 +434,8 @@ func (r *reading) next(ctx context.Context) error {
 
 // disk is touch for a file in library folder i. Where it finds something wrong and the
 // folder itself is away, empty or another one, that ends the reading (blames): its files are
-// not judged then, and a session goes on where it is once the folder is back.
+// not judged then, and while the plan holds, a session goes on where it is once the folder
+// is back.
 func disk[T any](r *reading, i int, look func() (T, error)) (T, error) {
 	v, err := touch(r.ctx, &r.task, i, look)
 	switch {

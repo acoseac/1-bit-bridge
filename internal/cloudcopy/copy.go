@@ -230,7 +230,7 @@ func (c *copying) now() time.Time { return c.j.clock.now() }
 // until it has ended or the next press comes. The last word about the copy before comes
 // first, and no press ends that: so it is asked after it whether one has come meanwhile.
 // That one has this one's place then. Nothing more is written, asked or waited for here,
-// and its own run says that word where it is still to be said.
+// and where that word is still to be said, the next run of a copy says it.
 func (c *copying) run(ctx context.Context) {
 	c.leave(ctx)
 	newest := false
