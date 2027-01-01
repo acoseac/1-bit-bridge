@@ -3,6 +3,7 @@ package cloudcopy_test
 import (
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -174,6 +175,93 @@ func TestADiskThatHangsInTheMiddleOfACopy(t *testing.T) {
 			}
 			s.ends(nil)
 		})
+	}
+}
+
+// through is a file each reading of which, whose bytes go into into, goes through do.
+type through struct {
+	cloudcopy.Handle
+	do func(into []byte, read func() (int, error)) (int, error)
+}
+
+func (f through) ReadAt(into []byte, at int64) (int, error) {
+	return f.do(into, func() (int, error) { return f.Handle.ReadAt(into, at) })
+}
+
+// TestAReadingThatComesBackLate, after its disk was given up, by itself or by a press. The copy
+// goes on meanwhile with a file of another library folder, and has just read a part of that, for
+// its digest or to send it, and not taken it yet: what the late one brings goes nowhere that
+// anybody reads. The library gets the bytes of both files, and each goes out once.
+func TestAReadingThatComesBackLate(t *testing.T) {
+	const first, other = "A/1.flac", "B/2.flac"
+	for n, part := range []string{"all of it, for its digest", "its first chunk", "its second"} {
+		for _, pressed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("the other file's part is %s, a press gave the disk up: %v", part, pressed), func(t *testing.T) {
+				t.Parallel()
+				c := newCloud(t)
+				h := c.home("Music", "More")
+				s := &scene{cloud: c, home: h, had: c.files(), sent: map[string]string{first: music("first", aChunk), other: music("other", aChunk+1)},
+					want: cloudcopy.Fates{cloudcopy.OutcomeCopied: {"Music/" + first, "More/" + other}}}
+				h.Put("Music/"+first, s.sent[first])
+				h.Put("More/"+other, s.sent[other])
+				h.Index("Music/"+first, "More/"+other)
+				h.Plan("Music", "More")
+				h.Ready()
+				passing(h)
+				h.Batches(1, 1<<30)
+				resumes := func() { press(t, func() error { return h.Job.ResumeCopy(t.Context(), h.Here()) }) }
+
+				// The library has received the first file, and has no room for the other.
+				var stored atomic.Bool
+				c.late(func(string) bool { return !stored.Load() })
+				c.free.Store(aChunk)
+				h.Begin()
+				h.Pauses("library-full", "")
+				c.free.Store(1 << 40)
+
+				in, out, back := make(chan struct{}), make(chan struct{}), make(chan struct{})
+				release := sync.OnceFunc(func() { close(out) })
+				t.Cleanup(release)
+				var hung atomic.Bool
+				var reads atomic.Int64
+				h.Opens(func(name string, open cloudcopy.Handle) cloudcopy.Handle {
+					return through{open, func(into []byte, read func() (int, error)) (int, error) {
+						if name == first && !hung.Swap(true) { // the system writes what it reads, whether or not the file is closed by then
+							close(in)
+							<-out
+							defer close(back)
+							return copy(into, s.sent[first]), io.EOF
+						}
+						got, err := read()
+						if name == other && reads.Add(1) == int64(n+1) {
+							release()
+							<-back
+							stored.Store(true)
+						}
+						return got, err
+					}}
+				})
+				// It has stored that one, which is read at home once more, and the disk hangs in it.
+				stored.Store(true)
+				if !pressed {
+					h.Look(200 * time.Millisecond)
+				}
+				resumes()
+				cloudcopy.Within(t, in, "the reading of the first file")
+				if pressed {
+					press(t, func() error { return h.Job.PauseCopy(t.Context()) })
+					h.Pauses("", "")
+				} else {
+					h.Pauses("disk-not-answering", "Music")
+				}
+				// The library does not say so of it any more, so the copy goes on with the other.
+				stored.Store(false)
+				h.Look(time.Minute)
+				resumes()
+				s.ends(nil)
+				cloudcopy.Within(t, back, "the late end of the reading that was given up")
+			})
+		}
 	}
 }
 
