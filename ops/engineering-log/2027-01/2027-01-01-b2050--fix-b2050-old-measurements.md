@@ -108,7 +108,16 @@ header's not first.
 Red while the drop asked for the count and the versions alone: `TestARefusalForWantOfAToolKeepsTheOldMeasurements`,
 `TestToolsInstalledAfterTheRefusalChangeNothing`, `TestAFileThatCannotBeOpenedOrReadKeepsTheOldMeasurements` and
 `TestAFileReplacedAfterItsRefusalKeepsTheOldMeasurements`. Red while its stamp was read before the DELETE:
-`TestTheDropIsStampedAfterASyncThatBeganWhileItWaited` and `TestADeletedAnalysisIsStampedAfterItsDelete`.
+`TestTheDropIsStampedAfterASyncThatBeganWhileItWaited` and `TestADeletedAnalysisIsStampedAfterItsDelete`. Each went red
+again with one thing broken: sox's refusal as the last resort taken for a reader's, or the tools asked for again after
+it; the file not looked at, not opened, or its version not asked again after the read; the stamp taken from the strike's
+reading of the clock, or read just before the DELETE. `TestARefusalTheHostMayHaveCausedDropsNothing`, which came with
+the parameter it tests, went red with a store that drops whatever its caller says.
+
+Green in either form of the drop: `TestThreeVersionsAtOnceDropTheRowAtTheThirdRefusal` and
+`TestTheThirdRefusalDropsARowOfAThirdVersion`, which went red where the drop also wanted the track's version to be the
+refused one, and `TestAFileReallyCutShortLosesTheOldRecordingsMeasurements`, which went red where a file found too short
+counted as a refusal the host may have caused.
 
 The tests of whole and cut files skip where sox or ffmpeg is missing, and in CI only the job `dsd-measure` installs
 both. It now runs four of them, and fails unless all four pass.
