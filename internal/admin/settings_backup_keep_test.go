@@ -125,12 +125,15 @@ func labelOf(in *html.Node) string {
 // .field around an input, by its number, the one ancestor an input has here.
 // Each save's PATCH goes to the bridge, and what the page hears of it waits for
 // the step that settles that save. The page's lines that a save changes are
-// read with the inputs, by their ids.
+// read with the inputs, by their ids, and what the page says of a save is read
+// as that save's handler ends.
 const settingsFormRun = `
 const input = JSON.parse(await (await import("node:fs/promises")).readFile(process.argv[2], "utf8"));
 const fields = input.controls.map(() => ({ hidden: false }));
 class Control {
-  constructor(c) { Object.assign(this, { typed: null, hidden: false, labels: c.label ? [{ textContent: c.label }] : [] }, c); }
+  constructor(c) {
+    Object.assign(this, { typed: null, hidden: false, dataset: {}, defaultChecked: c.checked, labels: c.label ? [{ textContent: c.label }] : [] }, c);
+  }
   get value() { return this.typed ?? this.defaultValue; }
   set value(v) { this.typed = String(v); }
   getAttribute(key) { return key === "name" ? this.name : null; }
@@ -144,7 +147,9 @@ const control = (name) => controls.find((c) => c.name === name) ?? null;
 const lines = Object.fromEntries(input.lines.map((l) => [l.id, { value: l.id, hidden: l.hidden, gone: false, remove() { this.gone = true; } }]));
 const boxes = () => Object.fromEntries(controls.map((c) => [c.name, { value: c.value, placeholder: c.placeholder, hidden: c.hidden || c.closest("[hidden]") !== null }])
   .concat(Object.entries(lines).map(([id, l]) => [id, { value: l.value, hidden: l.hidden || l.gone }])));
-let submit = null, said = "", autocertPollTimer = null, opened;
+const ticks = () => Object.fromEntries(controls.filter((c) => c.type === "checkbox").map((c) => [c.name, { on: c.checked, held: c.disabled }]));
+const msg = { textContent: "", className: "", hidden: true };
+let submit = null, autocertPollTimer = null, opened;
 const open = new Promise((r) => { opened = r; });
 function collapseEmptySettingsSections() { opened(); }
 const form = {
@@ -153,7 +158,8 @@ const form = {
   querySelectorAll: (sel) => controls.filter((c) => sel === 'input[type="' + c.type + '"]'),
 };
 globalThis.document = {
-  getElementById: (id) => (id === "settings-form" ? form : lines[id]?.gone === false ? lines[id] : null),
+  activeElement: null,
+  getElementById: (id) => ({ "settings-form": form, "settings-msg": msg })[id] ?? (lines[id]?.gone === false ? lines[id] : null),
   querySelectorAll: (sel) => (sel === "[name]" ? controls : []),
 };
 globalThis.CSS = { escape: (s) => s };
@@ -161,38 +167,60 @@ globalThis.FormData = class {
   constructor() { this.held = new Map(controls.filter((c) => !c.disabled && (c.type !== "checkbox" || c.checked)).map((c) => [c.name, c.value])); }
   get(name) { return this.held.get(name) ?? null; }
 };
-const ENDS = { "ok: Saved.": "saved", "err: Save failed: Failed to fetch": "lost" };
-function showMsg(_, kind, text) {
-  const line = kind + ": " + text;
-  said = ENDS[line] ?? line.replace(/^err: Save failed: .*/s, "failed");
+const LOST = "Failed to fetch";
+function said() {
+  const line = msg.className.replace("status ", "") + ": " + msg.textContent;
+  if (line === "ok: Saved.") return "saved";
+  return line.startsWith("err: Save failed: " + LOST) ? "lost" : line.replace(/^err: Save failed: .*/s, "failed");
 }
 const bridge = globalThis.fetch, saves = [];
 const patch = (body) => bridge(input.bridge + "/api/settings", { method: "PATCH", headers: { "content-type": "application/json" }, body });
+let reads = "work", asked = 0, cut = false; // how the page's reads of the settings go, their number, and that the next save never reaches the bridge
+let ending = null; // the save whose handler goes on to its end: a read is asked there
+let held, waits = new Promise((r) => { held = r; }); // that the answer to the next read is held
+async function readSettings() {
+  const how = reads;
+  asked++;
+  if (how === "fail") throw new TypeError(LOST);
+  const answer = how === "odd" ? new Response("{}") : await bridge(input.bridge + "/api/settings");
+  if (how === "wait") {
+    const now = held;
+    waits = new Promise((r) => { held = r; });
+    await new Promise((r) => { ending.hear = r; now(); });
+  }
+  return answer;
+}
 globalThis.fetch = async (path, init) => {
-  if (init.method !== "PATCH") return path === "/api/settings" ? bridge(input.bridge + path) : new Response("{}");
-  const save = saves.at(-1);
+  if (init.method !== "PATCH") return path === "/api/settings" ? readSettings() : new Response("{}");
+  const save = saves.at(-1), lost = cut;
   save.sent = JSON.parse(init.body);
-  const real = await patch(init.body), body = await real.text();
+  cut = false;
+  const real = lost ? null : await patch(init.body), body = await real?.text();
   save.reached();
   const as = await save.answer;
-  if (as.lost) throw new TypeError("Failed to fetch");
+  if (as.lost) throw new TypeError(LOST);
   return new Response(as.body ?? body, { status: as.status ?? real.status });
 };
-const end = (n, as) => { saves[n - 1].settle(as); return saves[n - 1].ended; };
+const end = (n, as) => { ending = saves[n - 1]; ending.settle(as); return Promise.race([ending.ended, waits]); };
 const steps = {
   send: () => {
-    const save = { sent: null, how: "out" };
+    const save = { sent: null, how: "out" }, before = asked;
     const reached = new Promise((r) => { save.reached = r; });
     save.answer = new Promise((r) => { save.settle = r; });
     saves.push(save);
-    save.ended = submit({ preventDefault() {} }).then(() => { save.how = said; save.boxes = boxes(); });
+    save.ended = submit({ preventDefault() {} }).then(() => {
+      Object.assign(save, { how: said(), says: msg.textContent, boxes: boxes(), ticks: ticks(), reads: asked - before });
+    });
     return Promise.race([reached, save.ended]);
   },
   save: async () => { await steps.send(); await end(saves.length, {}); },
   answer: (n, status, body) => end(n, { status, body }),
   lose: (n) => end(n, { lost: true }),
-  elsewhere: (keep) => patch('{"backupKeep":' + keep + "}"),
+  cut: async () => { cut = true; await steps.send(); await end(saves.length, { lost: true }); },
+  elsewhere: (what) => patch(what.startsWith("{") ? what : '{"backupKeep":' + what + "}"),
   tick: (name) => { control(name).checked = !control(name).checked; },
+  reads: (how) => { reads = how; },
+  hear: (n) => { saves[n - 1].hear(); return saves[n - 1].ended; },
 };
 initSettings();
 await open;
@@ -202,7 +230,7 @@ for (const step of input.steps.split(", ")) {
   else await steps[name](...rest);
 }
 const did = saves.map(({ sent, how }) => (sent ? sent.backupKeep ?? "no count" : "nothing") + " " + how);
-process.stdout.write("\n" + JSON.stringify(saves.map(({ sent, how, boxes }) => ({ sent, how, boxes }))) + "\n" + did.join("; "), () => process.exit(0));
+process.stdout.write("\n" + JSON.stringify(saves) + "\n" + did.join("; "), () => process.exit(0));
 `
 
 // settingsForm takes the steps, in order, on the Settings page srv renders, by
@@ -216,8 +244,15 @@ process.stdout.write("\n" + JSON.stringify(saves.map(({ sent, how, boxes }) => (
 //	             body that follow in its place
 //	lose N       the Nth save hears nothing
 //	save         Save is clicked, and hears the bridge's answer
-//	elsewhere K  another page saves the count K
+//	cut          Save is clicked, its request never reaches the bridge, and it
+//	             hears nothing
+//	elsewhere K  another page saves the count K, or the JSON object given
 //	tick box     the box of that name is ticked, or is no longer
+//	reads HOW    the page's reads of the settings from here on fail, wait for
+//	             their answer, are answered with an object that names nothing
+//	             (odd), or work
+//	hear N       the Nth save hears what the bridge said as the save read the
+//	             settings, whose answer waited
 func settingsForm(t *testing.T, srv *Server, steps string) string {
 	t.Helper()
 	_, did := settingsFormSaves(t, srv, steps)
@@ -225,12 +260,19 @@ func settingsForm(t *testing.T, srv *Server, steps string) string {
 }
 
 // settingsFormSave is one save of the form: the whole body it sent, how it
-// ended, and every box as the end of the save left it.
+// ended, what the page then said, every box and every checkbox as the end of
+// the save left it, and how often the page read the settings meanwhile.
 type settingsFormSave struct {
-	Sent  map[string]any
-	How   string
-	Boxes map[string]settingsFormBox
+	Sent      map[string]any
+	How, Says string
+	Boxes     map[string]settingsFormBox
+	Ticks     map[string]settingsFormTick
+	Reads     int
 }
+
+// settingsFormTick is a checkbox of the form: ticked, and held, which is
+// disabled.
+type settingsFormTick struct{ On, Held bool }
 
 // settingsFormBox is an input of the form as the page shows it, or one of the
 // page's lines that a save changes.

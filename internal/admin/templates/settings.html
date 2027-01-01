@@ -161,11 +161,14 @@
            the key and an off writes none, since a release from before the key
            does not start with it. The line that says so goes by what
            bridge.yaml writes, never by the switch in effect, which a variable
-           can turn either way; app.js shows and hides it after a save. */}}
+           can turn either way; app.js shows and hides it after a save.
+           autocomplete="off" keeps a browser from putting back, as the page is
+           loaded again, how the box stood before (Firefox does, and a held box
+           stays held): a save compares the box with what the page was given. */}}
       {{if .Data.CloudCopy.Offered}}
       <div class="field" id="settings-cloud-copy">
         <label class="checkbox">
-          <input name="cloudCopyEnabled" type="checkbox" role="switch" {{if .Data.CloudCopyEnabled}}checked{{end}}>
+          <input name="cloudCopyEnabled" type="checkbox" role="switch" autocomplete="off" {{if .Data.CloudCopyEnabled}}checked{{end}}>
           Copy music to 1-bit Cloud <span class="badge warn">restart</span>
         </label>
         <small class="hint">

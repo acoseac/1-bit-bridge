@@ -96,10 +96,10 @@ func TestASaveOfTheCloudCopySwitch(t *testing.T) {
 	}
 }
 
-// TestWhatTheEnvironmentMadeOfTheCloudCopySwitchStaysOutOfTheFile: the form sends the
-// switch as it shows it, which BRIDGE_CLOUD_COPY_ENABLED set at the start. Such a save is
-// no change of the switch: it asks nothing and writes no key, and where the file writes
-// one, that stays.
+// TestWhatTheEnvironmentMadeOfTheCloudCopySwitchStaysOutOfTheFile: a save can carry the
+// switch as BRIDGE_CLOUD_COPY_ENABLED set it at the start, whoever sends it. That is no
+// change of the switch: it asks nothing and writes no key, and where the file writes one,
+// that stays.
 func TestWhatTheEnvironmentMadeOfTheCloudCopySwitchStaysOutOfTheFile(t *testing.T) {
 	for _, tc := range []struct {
 		variable string
@@ -355,6 +355,9 @@ func TestTheCloudCopyRowOnTheSettingsPage(t *testing.T) {
 			if got := htmlHasAttr(box, "checked"); got != tc.checked || railAttr(box, "role") != "switch" {
 				t.Errorf("the switch is on %t, want %t", got, tc.checked)
 			}
+			if railAttr(box, "autocomplete") != "off" {
+				t.Error("a browser may put back how the switch stood before the page was loaded again, and a save would send that")
+			}
 			for _, always := range []string{"Copy music to 1-bit Cloud restart", "Off by default", "A change takes effect after a restart.",
 				"BRIDGE_CLOUD_COPY_ENABLED environment variable is set, it sets this switch at every start"} {
 				if !strings.Contains(said, always) {
@@ -396,51 +399,163 @@ func TestAFileThatCannotBeUnderstoodMayHoldTheCloudCopyKey(t *testing.T) {
 	}
 }
 
-// TestTheCloudCopyRowFollowsASave: the page is not read again after a save, so the line on
-// going back to an older version comes with an on and goes with an off, and the advice to
-// take the key out of the file goes once a save has done that. A save that the bridge
-// refuses, or that changes something else, leaves the lines alone.
+// switchRow is what a save of the form sent of the switch, nil for nothing, and the row
+// as the end of that save left it: the box, which is held while the page doesn't know how
+// the switch stands, the line on going back to an older version and its advice to take the
+// key out of the file. asked is how often the page asked the bridge for the settings on
+// account of the save, and says what it then says of the switch.
+type switchRow struct {
+	sent         any
+	on, held     bool
+	line, advice bool
+	asked        int
+	says         string
+}
+
+// What the page says of the switch once it has asked the bridge, and where that failed too.
+const (
+	shownAsSaved = `"Copy music to 1-bit Cloud" shows what the bridge has saved.`
+	loadAgain    = `Load this page again to see whether "Copy music to 1-bit Cloud" is on.`
+)
+
+// switchCase is the steps somebody takes on the Settings page over a file, what the row
+// shows after each save, and whether the file names cloudCopy at the end.
+type switchCase struct {
+	name, file, variable, steps string
+	refuse                      error
+	want                        []switchRow
+	filed                       bool
+}
+
+const cloudCopyIsOn = "cloudCopy:\n  enabled: true\n"
+
+// run takes the steps on the shipped form, over the console's real handler. In them, "the
+// switch" is its box, and "off elsewhere" another window that turns it off.
+func (tc switchCase) run(t *testing.T) []settingsFormSave {
+	t.Helper()
+	if tc.variable != "" {
+		t.Setenv("BRIDGE_CLOUD_COPY_ENABLED", tc.variable)
+	}
+	srv, _, cfgPath := newTestServer(t)
+	writePlayerConfig(t, srv, cfgPath, tc.file)
+	srv.deps.CloudCopyOnSave = func(context.Context, bool) (func(), error) {
+		return func() { /* nothing is held here */ }, tc.refuse
+	}
+	saves, did := settingsFormSaves(t, srv, strings.NewReplacer(
+		"the switch", "tick cloudCopyEnabled", "off elsewhere", `elsewhere {"cloudCopyEnabled":false}`).Replace(tc.steps))
+	if len(saves) != len(tc.want) {
+		t.Fatalf("the page made the saves %q, want %d", did, len(tc.want))
+	}
+	for n, save := range saves {
+		line, advice := save.Boxes["cloud-copy-rollback"], save.Boxes["cloud-copy-filed"] // which lies in the line, where the page has it
+		box := save.Ticks["cloudCopyEnabled"]
+		got := switchRow{save.Sent["cloudCopyEnabled"], box.On, box.Held, !line.Hidden,
+			!line.Hidden && advice.Value != "" && !advice.Hidden, save.Reads, ""}
+		for _, words := range []string{shownAsSaved, loadAgain} {
+			if strings.Contains(save.Says, words) {
+				got.says += words
+			}
+		}
+		if got != tc.want[n] {
+			t.Errorf("save %d, after which the page says %q:\n got %+v\nwant %+v", n+1, save.Says, got, tc.want[n])
+		}
+	}
+	if got := filesCloudCopyKey(t, cfgPath); got != tc.filed {
+		t.Errorf("at the end the file names cloudCopy %t, want %t", got, tc.filed)
+	}
+	return saves
+}
+
+// TestTheCloudCopyRowFollowsASave: a save carries the switch only where its box differs from
+// what the page was given or last saved. The page is not read again after a save, so the
+// line on going back to an older version comes with an on and goes with an off, and the
+// advice to take the key out of the file goes once a save has done that. A save that the
+// bridge refuses, or that changes something else, leaves box and lines alone.
 func TestTheCloudCopyRowFollowsASave(t *testing.T) {
-	const rollback, inFile = "cloud-copy-rollback", "cloud-copy-filed"
-	for _, tc := range []struct {
-		name, file, variable, steps string
-		refuse                      error
-		sent                        []any
-		shown                       [][2]bool // after each save: the line, and its advice on the file
-	}{
-		{name: "on and off again", steps: "tick cloudCopyEnabled, save, libraryName=Attic, save, tick cloudCopyEnabled, save",
-			sent: []any{true, true, false}, shown: [][2]bool{{true, false}, {true, false}, {false, false}}},
-		{name: "refused", steps: "tick cloudCopyEnabled, save", refuse: ErrCloudCopyOnTrial,
-			sent: []any{true}, shown: [][2]bool{{false, false}}},
-		{name: "out of a file that the environment outvotes", file: "cloudCopy:\n  enabled: true\n", variable: "false",
-			steps: "libraryName=Attic, save, tick cloudCopyEnabled, save, tick cloudCopyEnabled, save",
-			sent:  []any{false, true, false}, shown: [][2]bool{{true, true}, {true, false}, {false, false}}},
+	for _, tc := range []switchCase{
+		{name: "on and off again", steps: "the switch, save, libraryName=Attic, save, the switch, save",
+			want: []switchRow{{sent: true, on: true, line: true}, {on: true, line: true}, {sent: false}}},
+		{name: "on, and off again before the save", steps: "the switch, the switch, save", want: []switchRow{{}}},
+		{name: "turned off by another window since this one was opened", file: cloudCopyIsOn,
+			steps: "off elsewhere, libraryName=Attic, save", want: []switchRow{{on: true, line: true}}},
+		{name: "turned off by another window since this one turned it on",
+			steps: "the switch, save, off elsewhere, libraryName=Attic, save",
+			want:  []switchRow{{sent: true, on: true, line: true}, {on: true, line: true}}},
+		{name: "on here as in another window by then", steps: `elsewhere {"cloudCopyEnabled":true}, the switch, save`,
+			want: []switchRow{{sent: true, on: true, line: true}}, filed: true},
+		{name: "refused, and off again", steps: "the switch, save, libraryName=Attic, save, the switch, save", refuse: ErrCloudCopyOnTrial,
+			want: []switchRow{{sent: true, on: true}, {sent: true, on: true}, {}}},
+		{name: "refused while the file holds the key", file: cloudCopyIsOn, variable: "false",
+			steps: "the switch, save", refuse: ErrCloudCopyOnTrial,
+			want: []switchRow{{sent: true, on: true, line: true, advice: true}}, filed: true},
+		{name: "out of a file that the environment outvotes", file: cloudCopyIsOn, variable: "false",
+			steps: "libraryName=Attic, save, the switch, save, the switch, save",
+			want:  []switchRow{{line: true, advice: true}, {sent: true, on: true, line: true}, {sent: false}}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if tc.variable != "" {
-				t.Setenv("BRIDGE_CLOUD_COPY_ENABLED", tc.variable)
-			}
-			srv, _, cfgPath := newTestServer(t)
-			writePlayerConfig(t, srv, cfgPath, tc.file)
-			srv.deps.CloudCopyOnSave = func(context.Context, bool) (func(), error) {
-				return func() { /* nothing is held here */ }, tc.refuse
-			}
-			saves, did := settingsFormSaves(t, srv, tc.steps)
-			if len(saves) != len(tc.sent) {
-				t.Fatalf("the page made the saves %q, want %d", did, len(tc.sent))
-			}
-			for n, save := range saves {
-				if save.Sent["cloudCopyEnabled"] != tc.sent[n] {
-					t.Errorf("save %d sent the switch as %v, want %v", n+1, save.Sent["cloudCopyEnabled"], tc.sent[n])
-				}
-				line, advice := save.Boxes[rollback], save.Boxes[inFile] // which lies in the line, where the page has it
-				if got := [2]bool{!line.Hidden, !line.Hidden && advice.Value != "" && !advice.Hidden}; got != tc.shown[n] {
-					t.Errorf("after save %d the page shows the line on going back, and its advice on the file, as %v, want %v", n+1, got, tc.shown[n])
-				}
-			}
-			if last := tc.sent[len(tc.sent)-1].(bool) && tc.refuse == nil; filesCloudCopyKey(t, cfgPath) != last {
-				t.Errorf("at the end the file names cloudCopy %t, want %t", !last, last)
-			}
-		})
+		t.Run(tc.name, func(t *testing.T) { tc.run(t) })
+	}
+}
+
+// TestACloudCopySwitchWhoseSaveGotNoAnswer: the bridge may have written it or not, and
+// another window may have turned it off since. So the page asks the bridge, and takes its
+// answer for the box and for what the next save compares it with: no later save turns the
+// switch on again by itself. Where the bridge doesn't say either, the box is held, every
+// save leaves the switch out, and the page says to load it again, until a later save has
+// heard how it stands. Meanwhile the file may hold the key, so the line on going back to an
+// older version stands, also where it was hidden before.
+func TestACloudCopySwitchWhoseSaveGotNoAnswer(t *testing.T) {
+	const thenTheName = ", libraryName=Attic, save"
+	unknown := switchRow{on: true, held: true, line: true, asked: 1, says: loadAgain}
+	on, off := switchRow{on: true, line: true}, switchRow{}
+	// lost is the row after a save that sent the switch and heard nothing.
+	lost := func(sent bool, then switchRow) switchRow {
+		then.sent, then.asked = sent, 1
+		if then.says == "" {
+			then.says = shownAsSaved
+		}
+		return then
+	}
+	for _, tc := range []switchCase{
+		{name: "an on that was written, and turned off by another window",
+			steps: "the switch, send, lose 1, off elsewhere" + thenTheName, want: []switchRow{lost(true, on), on}},
+		{name: "an on that another window turned off before this one gave up on it",
+			steps: "the switch, send, off elsewhere, lose 1" + thenTheName, want: []switchRow{lost(true, off), off}},
+		{name: "an on that never reached the bridge", steps: "the switch, cut" + thenTheName,
+			want: []switchRow{lost(true, off), off}},
+		{name: "an on that was written, and its box cleared", steps: "the switch, send, lose 1, the switch, save",
+			want: []switchRow{lost(true, on), {sent: false}}},
+		{name: "an off that was written", file: cloudCopyIsOn, steps: "the switch, send, lose 1" + thenTheName,
+			want: []switchRow{lost(false, switchRow{line: true}), {line: true}}},
+		{name: "an off that never reached the bridge", file: cloudCopyIsOn, steps: "the switch, cut" + thenTheName,
+			want: []switchRow{lost(false, on), on}, filed: true},
+		{name: "an on that never reached a bridge whose file holds the key", file: cloudCopyIsOn, variable: "false",
+			steps: "the switch, cut", want: []switchRow{lost(true, switchRow{line: true, advice: true})}, filed: true},
+		{name: "a failure of the bridge's own", steps: `the switch, send, answer 1 500 {"error":"save-config"}, off elsewhere` + thenTheName,
+			want: []switchRow{lost(true, on), on}},
+		{name: "an answer that is not the bridge's", steps: "the switch, send, answer 1 404 <html>, off elsewhere" + thenTheName,
+			want: []switchRow{lost(true, on), on}},
+		{name: "an on that was written, and the bridge not heard after it",
+			steps: "the switch, reads fail, send, lose 1, off elsewhere" + thenTheName + ", reads work, libraryName=Cellar, save, the switch, save",
+			want:  []switchRow{lost(true, unknown), unknown, {asked: 1, says: shownAsSaved}, {sent: true, on: true, line: true}}, filed: true},
+		{name: "an on that never reached the bridge, and the bridge not heard after it",
+			steps: "the switch, reads fail, cut" + thenTheName, want: []switchRow{lost(true, unknown), unknown}},
+		{name: "an on that never reached a bridge whose file holds the key, and the bridge not heard after it", file: cloudCopyIsOn, variable: "false",
+			steps: "the switch, reads fail, cut, reads work" + thenTheName,
+			want:  []switchRow{lost(true, unknown), {line: true, advice: true, asked: 1, says: shownAsSaved}}, filed: true},
+		{name: "an answer about the settings that leaves the switch out",
+			steps: "the switch, reads odd, send, lose 1" + thenTheName, want: []switchRow{lost(true, unknown), unknown}, filed: true},
+		{name: "a save of something else that got no answer", file: cloudCopyIsOn, steps: "libraryName=Attic, send, lose 1",
+			want: []switchRow{on}, filed: true},
+		// Two saves ask, and the later one has said something by the time the bridge is heard.
+		{name: "the later of two questions is answered first", steps: "the switch, reads wait, send, lose 1, libraryName=Attic, send, answer 2, hear 2, hear 1",
+			want: []switchRow{{sent: true, on: true, line: true, asked: 2, says: shownAsSaved}, {on: true, line: true, asked: 1, says: shownAsSaved}}, filed: true},
+		{name: "the older of two questions is answered first", steps: "the switch, reads wait, send, lose 1, libraryName=Attic, send, answer 2, hear 1, hear 2",
+			want: []switchRow{{sent: true, on: true, line: true, asked: 2}, {on: true, line: true, asked: 1, says: shownAsSaved}}, filed: true},
+		{name: "an answer that is older than the save in doubt",
+			steps: "the switch, reads wait, send, lose 1, reads work" + thenTheName + ", the switch, reads wait, send, lose 3, hear 1, hear 3",
+			want: []switchRow{{sent: true, held: true, line: true, asked: 3}, {on: true, line: true, asked: 1, says: shownAsSaved},
+				lost(false, switchRow{line: true})}},
+	} {
+		t.Run(tc.name, func(t *testing.T) { tc.run(t) })
 	}
 }
