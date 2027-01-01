@@ -426,6 +426,42 @@ func TestARestartWithAFileStillToSettle(t *testing.T) {
 	}
 }
 
+// TestARestartWithAFileThatWasReceived, beside one that is still to settle: what the library says
+// of it now counts, as with one that was copied. It is copied where it is stored by now, and of
+// that time; received still, and since the first time; or whatever became of it there.
+func TestARestartWithAFileThatWasReceived(t *testing.T) {
+	says := func(state string) trick {
+		return altered(func(in map[string]any) { files(in)[0]["state"] = state })
+	}
+	for _, c := range []struct {
+		now, want string
+		keeps     bool // its time
+	}{{"stored", "copied changed", false}, {"received", "received changed", true}, {"exists", "other changed", false}} {
+		t.Run(c.now, func(t *testing.T) {
+			_, l, h := pair(t)
+			first := time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)
+			clock := first
+			h.now = func() time.Time { return clock }
+			h.write("a.flac", "a")
+			h.write("b.flac", "b")
+			l.on("chunk", pass, meanwhile(func() { h.write("b.flac", "another") }))
+			l.on("commit", says("received"), says(c.now))
+			h.at = nth("saved", 4, func() { panic(died{}) })
+			if _, err := h.send(t.Context(), h.batch("a.flac", "b.flac")); err != errDied {
+				t.Fatal(err)
+			}
+			if got := string(h.record.Files[0].Outcome + " " + h.record.Files[1].Outcome); got != "received changed" {
+				t.Fatalf("the record says %s", got)
+			}
+			h.at, h.record, clock = func(string) {}, cloudcopy.Anew(h.record), first.Add(24*time.Hour)
+			results := h.becomes(c.want, h.batch("a.flac", "b.flac"))
+			if at := map[bool]time.Time{true: first, false: clock}[c.keeps]; !results[0].At.Equal(at) {
+				t.Errorf("a.flac is %s at %v, want %v", results[0].Outcome, results[0].At, at)
+			}
+		})
+	}
+}
+
 // quietly is a test that a helper's complaint about one thing does not fail.
 type quietly struct{ testing.TB }
 

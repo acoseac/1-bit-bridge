@@ -1,6 +1,7 @@
 package cloudcopy_test
 
 import (
+	"fmt"
 	"maps"
 	"reflect"
 	"testing"
@@ -70,34 +71,64 @@ func TestACopyWhoseFirstWriteFailsLeavesTheLastOne(t *testing.T) {
 
 // TestTheCopyOnTheDiskKeepsItsFiles: before the first write of a new copy is through, the
 // plan that is on the disk as copied, the one whose copy is shown, and one that is ready keep
-// their files, whatever has the bridge tidy up then.
+// their files, whatever has the bridge tidy up then. A bridge that has started since the last
+// copy has read which one that is.
 func TestTheCopyOnTheDiskKeepsItsFiles(t *testing.T) {
-	s, first, second := again(t)
-	h := s.home
-	want := map[string]int64{first: 2, second: 2}
-	tidied := false
-	h.On(func(step string) {
-		if step != cloudcopy.StepWrite || tidied {
-			return
-		}
-		tidied = true
-		third, err := h.TidiesBeside(3)
-		should(t, err)
-		want[third] = 3
-		got, err := h.Counts()
-		should(t, err)
-		if !maps.Equal(got, want) {
-			t.Errorf("the database has of the plans %v files, want %v", got, want)
-		}
-	})
-	h.Begin()
-	h.Finishes(s.want)
-	h.On(nil)
-	if h.Idles(); !tidied {
-		t.Fatal("the new copy was not written")
+	for _, restart := range []bool{false, true} {
+		t.Run(fmt.Sprintf("after a restart: %v", restart), func(t *testing.T) {
+			s, first, second := again(t)
+			h := s.home
+			if restart {
+				h.Stop()
+				h.Again()
+			}
+			want := map[string]int64{first: 2, second: 2}
+			tidied := false
+			h.On(func(step string) {
+				if step != cloudcopy.StepWrite || tidied {
+					return
+				}
+				tidied = true
+				third, err := h.TidiesBeside(3)
+				should(t, err)
+				want[third] = 3
+				got, err := h.Counts()
+				should(t, err)
+				if !maps.Equal(got, want) {
+					t.Errorf("the database has of the plans %v files, want %v", got, want)
+				}
+			})
+			h.Begin()
+			h.Finishes(s.want)
+			h.On(nil)
+			if h.Idles(); !tidied {
+				t.Fatal("the new copy was not written")
+			}
+			delete(want, first)
+			if got := counts(t, h); !maps.Equal(got, want) {
+				t.Errorf("once the disk has the new copy, the database has of the plans %v files, want %v", got, want)
+			}
+		})
 	}
-	delete(want, first)
-	if got := counts(t, h); !maps.Equal(got, want) {
-		t.Errorf("once the disk has the new copy, the database has of the plans %v files, want %v", got, want)
+}
+
+// TestASignOutTakesTheLastCopyAlong: the plans of the next sign-in are numbered from one again, and
+// the first of them goes once there is another, though the copy before the sign-out was of the
+// first plan then.
+func TestASignOutTakesTheLastCopyAlong(t *testing.T) {
+	s, _, _ := again(t)
+	h := s.home
+	signOut(t, h)
+	s.renew("library-b")
+	h.Hands.Free(nil)
+	h.Enter(s.token)
+	passing(h)
+	for range 2 {
+		h.Plan("Music")
+		h.Ready()
+	}
+	h.Idles()
+	if got, want := counts(t, h), (map[string]int64{h.Status().ID: 2}); !maps.Equal(got, want) {
+		t.Errorf("the database has of the plans %v files, want %v", got, want)
 	}
 }

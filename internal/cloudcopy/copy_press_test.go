@@ -699,7 +699,9 @@ func TestTheLastWordAboutACopy(t *testing.T) {
 }
 
 // TestASessionThatACancelLeavesBehind, since its record could not be taken off the disk, is
-// ended by the next start of the bridge, which no press ends, or before the next copy.
+// ended by the next start of the bridge, which no press ends, or before the next copy. Where
+// that start cannot take the record off either, it leaves both for the one after it. A copy
+// under another sign-in asks for nothing of it, and the library ends it itself.
 func TestASessionThatACancelLeavesBehind(t *testing.T) {
 	begins := func(t *testing.T) (*scene, *cloudcopy.Home) {
 		t.Helper()
@@ -734,6 +736,37 @@ func TestASessionThatACancelLeavesBehind(t *testing.T) {
 		h.Job.Ready(h.Here())
 		comes(t, "the end of the session", func() bool { return len(s.sessions()) == 0 })
 		h.Ready()
+	})
+	t.Run("the next start, and the one after it", func(t *testing.T) {
+		s, h := begins(t)
+		h.Stop()
+		h.Fails(func() error { return errFull })
+		h.Again()
+		h.Idles()
+		if st, was := h.Copy(), s.was(); st.State != cloudcopy.CopyCancelled || len(was) != 0 {
+			t.Errorf("where the record stays once more the copy is %s, and the library is asked %q", brief(st), was)
+		}
+		s.open(1)
+		h.Stop()
+		h.Fails(nil)
+		h.Again()
+		comes(t, "the end of the session", func() bool { return len(s.sessions()) == 0 })
+	})
+	t.Run("the next copy, under another sign-in", func(t *testing.T) {
+		s, h := begins(t)
+		signOut(t, h)
+		s.renew("library-b")
+		h.Hands.Free(nil)
+		h.Enter(s.token)
+		passing(h)
+		h.Plan("Music")
+		h.Ready()
+		s.was()
+		h.Begin()
+		h.Finishes(s.want)
+		if was := s.was(); slices.Contains(was, "delete") {
+			t.Errorf("the copy of the next sign-in asks the library %q", was)
+		}
 	})
 	t.Run("the next copy", func(t *testing.T) {
 		s, h := begins(t)

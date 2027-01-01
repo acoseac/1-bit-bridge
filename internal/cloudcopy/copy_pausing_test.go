@@ -246,8 +246,8 @@ func TestACopyThatTheDiskDoesNotTake(t *testing.T) {
 }
 
 // TestAResumeThatTheDiskDoesNotTake leaves the copy paused for the reason that it had, as the disk
-// has it, and a restart finds it so. The log says why it did not go on, and the next resume
-// is taken.
+// has it, and a restart finds it so and leaves it so at such a resume. The log says why it did
+// not go on, and a resume that the disk takes has it go on.
 func TestAResumeThatTheDiskDoesNotTake(t *testing.T) {
 	log := loggingtest.Record(t)
 	s := pair2(t)
@@ -259,17 +259,19 @@ func TestAResumeThatTheDiskDoesNotTake(t *testing.T) {
 	s.free.Store(1 << 40)
 	s.was()
 	h.Fails(func() error { return errFull })
-	press(t, func() error { return h.Job.ResumeCopy(t.Context(), h.Here()) })
-	if now := h.Pauses("library-full", ""); !reflect.DeepEqual(now, paused) {
-		t.Errorf("after the resume the copy is %+v, and was %+v", now, paused)
-	}
-	if lines := log.Lines("cloud copy: a resume is not on the disk, and the copy stays paused"); len(lines) != 1 || !strings.Contains(lines[0], errFull.Error()) {
-		t.Errorf("the log says of it %q", lines)
-	}
-	h.Stop()
-	h.Again()
-	if now := h.Pauses("library-full", ""); !reflect.DeepEqual(now, paused) {
-		t.Errorf("after a restart the copy is %+v, and was %+v", now, paused)
+	for n := range 2 {
+		press(t, func() error { return h.Job.ResumeCopy(t.Context(), h.Here()) })
+		if now := h.Pauses("library-full", ""); !reflect.DeepEqual(now, paused) {
+			t.Errorf("after the resume the copy is %+v, and was %+v", now, paused)
+		}
+		if lines := log.Lines("cloud copy: a resume is not on the disk, and the copy stays paused"); len(lines) != n+1 || !strings.Contains(lines[n], errFull.Error()) {
+			t.Errorf("the log says of it %q", lines)
+		}
+		h.Stop()
+		h.Again()
+		if now := h.Pauses("library-full", ""); !reflect.DeepEqual(now, paused) {
+			t.Errorf("after a restart the copy is %+v, and was %+v", now, paused)
+		}
 	}
 	s.unasked()
 	h.Fails(nil)
