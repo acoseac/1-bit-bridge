@@ -24,15 +24,24 @@ import (
 // picture starts as one does, which the scan asks of a cover.
 const picture = "\xff\xd8\xff\xe0 a picture"
 
-// plans presses for a plan of what ids name, and requires that it is begun. One
-// this small may be ready before the answer is written.
+// plans presses for a plan of what ids name.
 func (c *console) plans(kind string, ids ...string) cloudcopy.PlanStatus {
 	c.t.Helper()
 	body, err := json.Marshal(map[string][]string{kind: ids})
 	if err != nil {
 		c.t.Fatal(err)
 	}
-	code, header, data := c.send(http.MethodPost, "/api/cloud-copy/plan", "application/json", string(body))
+	return c.begins(string(body), kind)
+}
+
+// everything is the press for a plan of all that a bridge has.
+const everything = `{"everything": true}`
+
+// begins presses for a plan with body, and requires that one of a choice of kind is
+// begun. One this small may be ready before the answer is written.
+func (c *console) begins(body, kind string) cloudcopy.PlanStatus {
+	c.t.Helper()
+	code, header, data := c.send(http.MethodPost, "/api/cloud-copy/plan", "application/json", body)
 	var got cloudcopy.PlanStatus
 	if err := json.Unmarshal([]byte(data), &got); err != nil || code != http.StatusAccepted || got.Choice == nil || got.Choice.Kind != kind ||
 		got.State != cloudcopy.PlanMaking && got.State != cloudcopy.PlanReady || header.Get("Cache-Control") != "no-store" {
@@ -463,8 +472,10 @@ func TestAChoiceThatNamesNothingIsRefused(t *testing.T) {
 	}
 	for status, bodies := range map[int]map[string][]string{
 		http.StatusBadRequest: {
-			"bad_request": {``, `{}`, `{"sources": null}`, `{"sources": []}`, `{"albums": []}`, `{"sources": ["Music"], "albums": ["x"]}`, `{"sources": [], "playlists": ["x"]}`},
-			"bad-json":    {`[]`, `"Music"`, `{"paths": ["Music"]}`, `{"sources": "Music"}`, `{"sources": [1]}`, `{"sources": ["Music"]}{}`, `{"sources": ["Music"]`},
+			"bad_request": {``, `{}`, `{"sources": null}`, `{"sources": []}`, `{"albums": []}`, `{"sources": ["Music"], "albums": ["x"]}`, `{"sources": [], "playlists": ["x"]}`,
+				`{"everything": false}`, `{"everything": null}`, `{"everything": false, "sources": ["Music"]}`, `{"everything": true, "sources": ["Music"]}`, `{"everything": true, "albums": []}`},
+			"bad-json": {`[]`, `"Music"`, `{"paths": ["Music"]}`, `{"sources": "Music"}`, `{"sources": [1]}`, `{"sources": ["Music"]}{}`, `{"sources": ["Music"]`,
+				`{"everything": "true"}`, `{"everything": 1}`, `{"everything": ["Music"]}`},
 		},
 		http.StatusNotFound: {
 			"not_found": {`{"sources": ["Nowhere"]}`, `{"sources": ["Music", "Nowhere"]}`, `{"sources": ["A"]}`, `{"sources": ["Music/A"]}`, `{"sources": [""]}`,
@@ -478,6 +489,9 @@ func TestAChoiceThatNamesNothingIsRefused(t *testing.T) {
 		}
 	}
 	c.says("plan/cancel", `{"plan": 1}`, http.StatusBadRequest, "bad-json")
+	h.Resolver.SetRoots(nil)
+	c.says("plan", everything, http.StatusNotFound, "not_found") // there is no library folder
+	h.Resolver.SetRoots(h.Roots)
 	h.Holds(cloudcopy.Files{cloudcopy.GroupToSend: {"Music/A/1.flac"}})
 	if was := there.was(); len(was) != 0 {
 		t.Errorf("the library is asked %v", was)
@@ -519,6 +533,56 @@ func TestLibraryFoldersChangedOnTheSettingsPage(t *testing.T) {
 	stays(t, h, h.Status(), 2)
 	c.plans(cloudcopy.ChoiceSources, "Attic", "Cellar")
 	h.Holds(all)
+}
+
+// TestEverythingIsTheLibraryFoldersOfThePress: a press for everything names no folder, and
+// the plan is one of those that the bridge has at that moment, which it keeps and shows by
+// their names. One that is added after that is not in it, and the plan stops as any other
+// does: it never passes for one of everything.
+func TestEverythingIsTheLibraryFoldersOfThePress(t *testing.T) {
+	there := newCloud(t)
+	h := there.home()
+	h.Songs("Music/1.flac")
+	c := consoleOf(t, h)
+	songs := []string{"Music/1.flac"}
+	// adds adds a library folder on the settings page, with a song that a scan then finds.
+	adds := func(folder, song string) {
+		t.Helper()
+		h.Put(folder+"/"+song, "a song")
+		body, err := json.Marshal(map[string]string{"path": h.At(folder)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if code, _, said := c.send(http.MethodPost, "/api/roots", "application/json", string(body)); code != http.StatusCreated {
+			t.Fatalf("the library folder is not added: %d %s", code, said)
+		}
+		h.Roots, songs = append(h.Roots, h.At(folder)), append(songs, folder+"/"+song)
+		h.Index(songs...) // each of them, since a second folder changes every path in the index
+	}
+	holds := func(folders ...string) {
+		t.Helper()
+		if st := c.begins(everything, cloudcopy.ChoiceSources); !slices.Equal(st.Choice.Names, folders) {
+			t.Errorf("the press is answered with the folders %v, want %v", st.Choice.Names, folders)
+		}
+		if st := h.Holds(cloudcopy.Files{cloudcopy.GroupToSend: songs}); !slices.Equal(st.Choice.Names, folders) {
+			t.Errorf("the plan is one of %v, want %v", st.Choice.Names, folders)
+		}
+	}
+
+	holds("Music")
+	adds("Barn", "2.flac")
+	h.Stopped("other-folders", "") // the one before
+	holds("Music", "Barn")
+
+	held := there.holds("capacity") // the first thing that the making of a plan asks for
+	c.begins(everything, cloudcopy.ChoiceSources)
+	cloudcopy.Within(t, held.Here, "the question for the room")
+	adds("Cellar", "3.flac")
+	close(held.Go)
+	if st := h.Stopped("other-folders", ""); !slices.Equal(st.Choice.Names, []string{"Music", "Barn"}) {
+		t.Errorf("the plan that stopped is one of %v", st.Choice.Names)
+	}
+	holds("Music", "Barn", "Cellar")
 }
 
 // TestTheConsoleAfterARestart, after a restore in place with the same sign-in, and

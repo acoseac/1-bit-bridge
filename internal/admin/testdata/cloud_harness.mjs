@@ -538,7 +538,7 @@ S.TestTheWholeWayOnTheCloudPage = async () => {
   await press(world, tab, "Copy something else");
   same("then the choice again", screen(tab).split("\n").slice(-shape.length), shape);
   same("below the last copy, which can still be read", parts(tab), ["account", "copy", "choice"]);
-  same("one request for each press, and none besides", world.sent(), [["sign-in", {}], ["plan", { sources: ["Music"] }], ["copy", { plan: "p1" }]]);
+  same("one request for each press, and none besides", world.sent(), [["sign-in", {}], ["plan", { everything: true }], ["copy", { plan: "p1" }]]);
   same("one thing to do stands out, where there is one", first, ["Sign in", "Make a plan", "Copy 312 files"]);
 };
 
@@ -1069,12 +1069,18 @@ S.TestNamesOnTheCloudPageAreText = async () => {
   same("a refusal", text(tab, "fault"), `Not done. The bridge says: ${bad[0]}. Load this page again to see what is here now.`);
   harmless("a refusal");
 
-  // The library folders' names are in the page that the bridge writes.
+  // The library folders' names are in the page that the bridge writes, and go out as they came.
   const named = await world.open("/cloud", "named");
   await pickKind(world, named, "sources");
   same("the library folders", ticks(named, "folders"), input.folders.map((name) => `☑ ${name}`));
-  await press(world, named, "Make a plan");
-  same("and what the page sends of them", world.sent().at(-1), ["plan", { sources: input.folders }]);
+  const from = world.log.length;
+  for (const name of input.folders) {
+    tick(named, "folders", name);
+    await press(world, named, "Make a plan");
+    tick(named, "folders", name);
+  }
+  same("and what the page sends of them where one is unticked", world.sent(from),
+    input.folders.map((name) => ["plan", { sources: input.folders.filter((other) => other !== name) }]));
 };
 
 // ---- what the page does not know ----
@@ -1234,35 +1240,60 @@ S.TestChoosingOnTheCloudPage = async () => {
   const left = [at(tab, "chosen-title").textContent];
   await pickKind(world, tab, "playlists");
   same("one that is taken ends it", [...left, at(tab, "chosen-title").textContent], ["None chosen", "None chosen"]);
+};
 
-  // One library folder, and several.
-  const other = new World({ sign: inside() });
-  other.on["POST plan"] = () => (other.plan = making("a"));
-  const one = await other.open();
+S.TestTheLibraryFoldersOnTheCloudPage = async () => {
+  const ALL = { everything: true };
+  const world = new World({ sign: inside() });
+  const sent = () => world.sent().map(([, body]) => body);
+  const anyOther = (page) => { world.plan = plan("none"); return world.open("/cloud", page); };
+  world.on["POST plan"] = () => (world.plan = making("a"));
+
+  const one = await anyOther("one");
   same("one library folder needs no list", rendered(at(one, "folders")), false);
-  await press(other, one, "Make a plan");
-  other.plan = plan("none");
-  const two = await other.open("/cloud", "two");
+  await press(world, one, "Make a plan");
+  same("nor does the press name it, since another can have been added", sent(), [ALL]);
+
+  const two = await anyOther("two");
   same("several are listed, each ticked", seen(at(two, "folders")), "Library folders\n☑ Music\n☑ Archive");
-  await pickKind(other, two, "albums");
-  same("but not beside the albums", rendered(at(two, "folders")), false);
-  await pickKind(other, two, "sources");
-  two.press('input[value="Music"]');
-  await press(other, two, "Make a plan");
-  same("what stays ticked is copied", other.sent().map(([, body]) => body), [{ sources: ["Music"] }, { sources: ["Archive"] }]);
-  other.plan = plan("none");
-  const neither = await other.open("/cloud", "two");
-  for (const it of at(neither, "folders").querySelectorAll("input")) neither.press(it);
-  await press(other, neither, "Make a plan");
-  same("none of them is no choice", [other.sent().length, text(neither, "fault")], [2, "Choose at least one library folder."]);
-  other.on["POST plan"] = () => (other.plan = plan("stopped", "b", { reason: "source-away" }));
-  const away = await other.open();
-  await press(other, away, "Make a plan");
+  await press(world, two, "Make a plan");
+  same("which is everything too", sent(), [ALL, ALL]);
+
+  const some = await anyOther("two");
+  await pickKind(world, some, "albums");
+  same("they do not stand beside the albums", rendered(at(some, "folders")), false);
+  await pickKind(world, some, "sources");
+  tick(some, "folders", "Music");
+  await press(world, some, "Make a plan");
+  same("where one is unticked the others are named", sent().slice(2), [{ sources: ["Archive"] }]);
+
+  const back = await anyOther("two");
+  tick(back, "folders", "Music");
+  tick(back, "folders", "Music");
+  await press(world, back, "Make a plan");
+  same("and once it is ticked again, none is", sent().slice(3), [ALL]);
+
+  const neither = await anyOther("two");
+  for (const name of ["Music", "Archive"]) tick(neither, "folders", name);
+  await press(world, neither, "Make a plan");
+  same("none of them is no choice", [sent().length, text(neither, "fault")], [4, "Choose at least one library folder."]);
+
+  // Whether a bridge that had none still has none is for the bridge to say.
+  world.on["POST plan"] = () => refuse(404, "not_found", "this bridge has no library folder");
+  const none = await anyOther("none");
+  same("a page without a library folder says so", seen(at(none, "folders")), "Library folders\nThis bridge has no library folder.");
+  await press(world, none, "Make a plan");
+  same("and the bridge does, once it is asked", [sent().slice(4), text(none, "fault")],
+    [[ALL], "Not done. The bridge says: this bridge has no library folder. Load this page again to see what is here now."]);
+
+  world.on["POST plan"] = () => (world.plan = plan("stopped", "b", { reason: "source-away" }));
+  const away = await anyOther("one");
+  await press(world, away, "Make a plan");
   const shows = [["account", "plan"], ["Sign out", "Make a new plan"]];
   same("a plan that stops at once is shown", [parts(away), buttons(away)], shows);
-  await press(other, away, "Make a new plan");
-  await press(other, away, "Make a plan");
-  same("and so is the next that does", [parts(away), buttons(away), other.sent().length], [...shows, 4]);
+  await press(world, away, "Make a new plan");
+  await press(world, away, "Make a plan");
+  same("and so is the next that does", [parts(away), buttons(away), sent().length], [...shows, 7]);
 };
 
 S.TestTheListsToChooseFrom = async () => {

@@ -4,6 +4,7 @@
 // again as often as the bridge needs to get on.
 //
 //   node cloud_page_live.mjs <the console's address> way <what approves the code>
+//   node cloud_page_live.mjs <the console's address> folder <what adds a library folder>
 //   node cloud_page_live.mjs <the console's address> windows <what has the library answer>
 //
 // prints what came of it as one JSON object.
@@ -100,6 +101,18 @@ async function way() {
   return { showed };
 }
 
+// folder presses for everything on a page that was drawn before a library folder was added.
+async function folder() {
+  const page = await open();
+  await page.until("the choice", () => page.offered(MAKE));
+  const showed = { choice: page.screen() };
+  await ask(next);
+  await page.press(MAKE);
+  await page.until("the figures", () => page.offered("Choose something else"));
+  showed.plan = page.screen();
+  return { showed };
+}
+
 // windows has two of them open on one bridge. While the first shows a plan or a copy, somebody
 // cancels that in the second and brings another one into the same state there. What is then
 // pressed in the first was meant for the one before. Each row is that other one as the bridge
@@ -142,4 +155,4 @@ async function windows() {
   return { rows };
 }
 
-console.log(JSON.stringify({ ...await { way, windows }[scenario](), faults }));
+console.log(JSON.stringify({ ...await { way, folder, windows }[scenario](), faults }));

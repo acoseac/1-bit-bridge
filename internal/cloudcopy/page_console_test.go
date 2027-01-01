@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -89,6 +90,30 @@ func TestThePageOnARunningBridge(t *testing.T) {
 				t.Errorf("at the step %q the page does not show %q but\n%s", step, word, page.Showed[step])
 			}
 		}
+	}
+}
+
+// TestEverythingOnAPageFromBeforeALibraryFolder: the page was drawn while the bridge had one
+// library folder, and it lists none. "Everything" is what the bridge has at the press, the
+// folder that was added since too, and the page then shows both by name.
+func TestEverythingOnAPageFromBeforeALibraryFolder(t *testing.T) {
+	h := newCloud(t).home()
+	c := consoleOf(t, h)
+	h.Roots = append(h.Roots, h.At("Barn"))
+	h.Songs("Music/1.flac", "Barn/2.flac") // the index as a scan leaves it with both of them
+	page := c.onThePage("folder", func() {
+		h.Scanner.SetRoots(h.Roots)
+		h.Resolver.SetRoots(h.Roots)
+	})
+	folders := []string{"Music", "Barn"}
+	if st := h.Holds(cloudcopy.Files{cloudcopy.GroupToSend: {"Music/1.flac", "Barn/2.flac"}}); st.Choice.Kind != cloudcopy.ChoiceSources || !slices.Equal(st.Choice.Names, folders) {
+		t.Errorf("the plan is one of the %s %v, want the library folders %v", st.Choice.Kind, st.Choice.Names, folders)
+	}
+	if lists := strings.Contains(page.Showed["choice"], "Library folders"); lists || !strings.Contains(page.Showed["choice"], "Everything") {
+		t.Errorf("before the press the page shows\n%s", page.Showed["choice"])
+	}
+	if !strings.Contains(page.Showed["plan"], "\nWhat was chosen:\nMusic\nBarn\n") {
+		t.Errorf("after the press the page shows\n%s", page.Showed["plan"])
 	}
 }
 

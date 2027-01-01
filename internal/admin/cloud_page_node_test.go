@@ -85,6 +85,7 @@ func cloudHarnessInput(t *testing.T) string {
 		"two":   page("/cloud", "Music", "Archive"),
 		"named": page("/cloud", named...),
 		"one":   page("/cloud", "Music"),
+		"none":  page("/cloud"),
 		"other": page(other, "Music"),
 	}
 	// With the line ends that a checkout on Windows gives the templates.
@@ -209,7 +210,7 @@ func jsonMembers(t reflect.Type, members, shapes map[string]any) {
 
 // TestTheHarnessReadsAPageAsAParserDoes: the harness reads HTML with a small parser of its
 // own, and it makes of this console's pages what golang.org/x/net/html does.
-func TestTheHarnessReadsAPageAsAParserDoes(t *testing.T) { cloudScenario(t, 8) }
+func TestTheHarnessReadsAPageAsAParserDoes(t *testing.T) { cloudScenario(t, 9) }
 
 // TestTheCloudPageDrawsEveryStateOfTheSignIn, and the two after it: each state as a page
 // that is just opened shows it, which is what one shows that has been open all the while,
@@ -270,9 +271,13 @@ func TestNamesOnTheCloudPageAreText(t *testing.T) { cloudScenario(t, 28) }
 // that an answer leaves out, figures at their ends, and a group of 200,000 files.
 func TestWhatTheCloudPageDoesNotKnow(t *testing.T) { cloudScenario(t, 51) }
 
-// TestChoosingOnTheCloudPage: ticks that outlive a search, albums in parts, and the library
-// folders, of which one alone needs no list.
-func TestChoosingOnTheCloudPage(t *testing.T) { cloudScenario(t, 28) }
+// TestChoosingOnTheCloudPage: ticks that outlive a search, and albums in parts.
+func TestChoosingOnTheCloudPage(t *testing.T) { cloudScenario(t, 21) }
+
+// TestTheLibraryFoldersOnTheCloudPage, of which one alone needs no list. Where none of them is
+// unticked the press is for everything and names none, since the bridge knows which there are
+// by then; where one is, it names the others.
+func TestTheLibraryFoldersOnTheCloudPage(t *testing.T) { cloudScenario(t, 13) }
 
 // TestTheListsToChooseFrom: what a row says, the next part, one that a scan has moved or that
 // could not be read, and a search in the middle of it.

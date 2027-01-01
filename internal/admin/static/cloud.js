@@ -666,16 +666,24 @@ function initCloud() {
     clearTimeout(typing);
     list(true);
   });
+  // scope is what the press for a plan names. Where no library folder is unticked it names
+  // none: which there are is for the bridge to say, since one can have been added after this
+  // page was drawn.
+  function scope() {
+    if (kind !== "sources") return { [kind]: [...chosen[kind].keys()] };
+    const ticked = folders.filter((f) => f.checked);
+    return ticked.length === folders.length ? { everything: true } : { sources: ticked.map((f) => f.value) };
+  }
   on(el("form"), "change", clearFault);
   on(el("form"), "submit", (e) => {
     e.preventDefault();
-    const names = kind === "sources" ? folders.filter((f) => f.checked).map((f) => f.value) : [...chosen[kind].keys()];
-    if (!names.length) {
+    const what = scope();
+    if (what[kind]?.length === 0) {
       fault = { text: `Choose at least one ${ONE[kind]}.`, at: el("choice") };
       draw();
       return;
     }
-    press(el("make"), "plan", "plan", { [kind]: names });
+    press(el("make"), "plan", "plan", what);
   });
 
   // ---- the buttons ----

@@ -19,14 +19,19 @@ import (
 // console's other routes do. That becomes songs and folders here, and
 // internal/cloudcopy makes the plan of them, with its groups and its words.
 
-// copyScope is the body of POST /api/cloud-copy/plan: one member of the four,
+// copyScope is the body of POST /api/cloud-copy/plan: one member of the five,
 // the others absent.
 type copyScope struct {
-	Sources   []string `json:"sources"`   // library folders, by their names
-	Albums    []string `json:"albums"`    // by the ids of GET /api/player/albums
-	Playlists []string `json:"playlists"` // by the ids of GET /api/player/playlists
-	Mixes     []string `json:"mixes"`     // by the ids of GET /api/player/mixes
+	Everything *bool    `json:"everything"` // true alone: each library folder that the bridge has at the press
+	Sources    []string `json:"sources"`    // library folders, by their names
+	Albums     []string `json:"albums"`     // by the ids of GET /api/player/albums
+	Playlists  []string `json:"playlists"`  // by the ids of GET /api/player/playlists
+	Mixes      []string `json:"mixes"`      // by the ids of GET /api/player/mixes
 }
+
+// everything is the kind of a choice that names nothing and means all there is,
+// which copyChoice makes one of library folders by their names.
+const everything = "everything"
 
 // chosen is the member that was sent and what it names, each once; ok is false
 // for none, for more than one, and for one that names nothing, which is not the
@@ -49,6 +54,9 @@ func (b copyScope) chosen() (kind string, ids []string, ok bool) {
 				had[id], ids = true, append(ids, id)
 			}
 		}
+	}
+	if b.Everything != nil {
+		return everything, nil, *b.Everything && kind == ""
 	}
 	return kind, ids, kind != ""
 }
@@ -92,7 +100,7 @@ func (s *Server) apiCloudCopyMakePlan(w http.ResponseWriter, r *http.Request) {
 	}
 	kind, ids, ok := scope.chosen()
 	if !ok {
-		writeError(w, http.StatusBadRequest, "bad_request", "name what to copy in one of sources, albums, playlists and mixes, and in one alone")
+		writeError(w, http.StatusBadRequest, "bad_request", "name what to copy in one of everything, sources, albums, playlists and mixes, and in one alone")
 		return
 	}
 	if err := job.MayPlan(); err != nil { // before the lookups, which can take a while
@@ -184,9 +192,22 @@ func (s *Server) copyChoice(w http.ResponseWriter, r *http.Request, kind string,
 	// The library folders first: a plan holds only while they are the same, so a
 	// change of them during the lookups ends it.
 	c = cloudcopy.Choice{Kind: kind, IDs: ids, From: s.deps.Resolver.Snapshot(), Elsewhere: map[string]string{}}
+	if kind == everything {
+		// By name from here on, and by the names of those very folders: with a second
+		// look at the resolver, a folder that comes between the two would be among the
+		// folders of the plan and not in its choice, and nothing would say so.
+		c.Kind = cloudcopy.ChoiceSources
+		for _, root := range c.From.Roots() {
+			c.IDs = append(c.IDs, filepath.Base(root))
+		}
+		if len(c.IDs) == 0 {
+			writeError(w, http.StatusNotFound, "not_found", "this bridge has no library folder: add one in its settings first")
+			return c, false
+		}
+	}
 	ctx, whole := r.Context(), map[string]bool{}
 	var look func(id string) (found bool, err error)
-	switch kind {
+	switch c.Kind {
 	case cloudcopy.ChoiceSources:
 		look = func(name string) (bool, error) {
 			c.Names = append(c.Names, name)
@@ -249,14 +270,14 @@ func (s *Server) copyChoice(w http.ResponseWriter, r *http.Request, kind string,
 			return true, err
 		}
 	}
-	for _, id := range ids {
+	for _, id := range c.IDs {
 		found, err := look(id)
 		if err != nil {
 			failCopy(w, r, err)
 			return c, false
 		}
 		if !found {
-			writeError(w, http.StatusNotFound, "not_found", "this bridge does not have all of these "+kind+": choose again")
+			writeError(w, http.StatusNotFound, "not_found", "this bridge does not have all of these "+c.Kind+": choose again")
 			return c, false
 		}
 	}
