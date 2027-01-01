@@ -298,13 +298,14 @@ func RefusalOfTheFile(refused SourceVersion) Refusal {
 // analysisSourceDrifted (internal/api), which forgives two seconds.
 //
 // The drop is the one verdict that moves `indexed_at`, so that the phones
-// hear of it. Any other changes nothing a client can see, and bumping it would
-// push a no-op delta row to every paired device — the same reason
-// RecordVariantFailure doesn't. The waveform file stays for
-// `bridge analyze --gc`, as after every dropped row.
+// hear of it, to a stamp read once the row is gone (deleteAnalysisTx). Any
+// other changes nothing a client can see, and bumping it would push a no-op
+// delta row to every paired device — the same reason RecordVariantFailure
+// doesn't. The waveform file stays for `bridge analyze --gc`, as after every
+// dropped row.
 func (s *Store) RecordAnalysisFailure(ctx context.Context, path, reason string, refusal Refusal) (int, error) {
 	reason = trimReasonToRuneBoundary(reason, analysisFailureReasonMax)
-	now := s.now().UnixNano()
+	now := s.now().UnixNano() // the strike's times; the drop reads its own stamp
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// One transaction, so that a fault leaves no strike the caller is not told
@@ -360,7 +361,7 @@ func (s *Store) RecordAnalysisFailure(ctx context.Context, path, reason string, 
 	}
 	dropped := false
 	if refusal.ofTheFile && another && n >= analysisFailureThreshold {
-		if dropped, err = deleteAnalysisTx(ctx, tx, path, now); err != nil {
+		if dropped, err = s.deleteAnalysisTx(ctx, tx, path); err != nil {
 			return 0, err
 		}
 	}

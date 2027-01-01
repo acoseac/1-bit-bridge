@@ -11294,7 +11294,7 @@ func (s *Store) DeleteAnalysis(ctx context.Context, sourcePath string) error {
 		return err
 	}
 	defer tx.Rollback()
-	deleted, err := deleteAnalysisTx(ctx, tx, sourcePath, s.now().UnixNano())
+	deleted, err := s.deleteAnalysisTx(ctx, tx, sourcePath)
 	if err != nil {
 		return err
 	}
@@ -11312,7 +11312,14 @@ func (s *Store) DeleteAnalysis(ctx context.Context, sourcePath string) error {
 // goes by the path alone, whatever version the row is of, so a caller that
 // means one version asks for it first. It reports whether there was a row; the
 // caller holds s.mu, and notes the change once its commit has landed.
-func deleteAnalysisTx(ctx context.Context, tx dbTx, sourcePath string, now int64) (bool, error) {
+//
+// It reads the clock itself, once the row is gone and right before the bump,
+// and takes no stamp from a caller. A sync can begin, and read the row, while a
+// caller waits for s.mu or while the DELETE runs, since a read waits for no
+// writer. Its client's next cursor is the client's clock at that beginning
+// (indexedAtAdvanceSQL), so a stamp from before it never tells that client that
+// the row has gone.
+func (s *Store) deleteAnalysisTx(ctx context.Context, tx dbTx, sourcePath string) (bool, error) {
 	res, err := tx.ExecContext(ctx, `DELETE FROM track_analysis WHERE source_path = ?`, sourcePath)
 	if err != nil {
 		return false, err
@@ -11324,6 +11331,7 @@ func deleteAnalysisTx(ctx context.Context, tx dbTx, sourcePath string, now int64
 	if n == 0 {
 		return false, nil // nothing deleted → no bump.
 	}
+	now := s.now().UnixNano()
 	if _, err := tx.ExecContext(ctx, bumpIndexedAtByPathSQL, now, sourcePath); err != nil {
 		return false, err
 	}
