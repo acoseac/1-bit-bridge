@@ -245,11 +245,11 @@ const indexedAtAdvanceSQL = nextDeltaStampSQL
 // bumpIndexedAtByPathSQL is the whole statement for the nine writers whose
 // ONLY job is the bump (UpsertVariant / deleteVariantRow, the body of
 // DeleteVariant and DeleteVariantIfUnchanged / UpsertAnalysis /
-// deleteAnalysisTx, the body of DeleteAnalysis and of the row
-// RecordAnalysisFailure drops / writeLyricsRowTx / settleAtlasDocTx /
-// writeSampleFormatTx / advanceGainedSampleFormatsTx / CommitWaveformRepair)
-// — one const, nine callers, so those nine cannot drift from each other at
-// all. Binds: (clock, path).
+// deleteAnalysisTx, the body of DeleteAnalysis and of RecordAnalysisFailure's
+// drop / writeLyricsRowTx / settleAtlasDocTx / writeSampleFormatTx /
+// advanceGainedSampleFormatsTx / CommitWaveformRepair) — one const, nine
+// callers, so those nine cannot drift from each other at all. Binds:
+// (clock, path).
 //
 // Said FIVE until 2026-09-23, having missed the Atlas tier's writer
 // (atlas_lyrics.go), which uses the const correctly. The rule held; the

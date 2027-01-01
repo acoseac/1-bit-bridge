@@ -549,12 +549,13 @@ func TestMigrationV46AddsColumnsAndIndexIdempotently(t *testing.T) {
 // OLD-SCHEMA waveform landed in two of them.
 //
 // Reachable: a track analysed under one WaveformSchemaVersion becomes a
-// candidate when the version bumps, its file is then replaced with a
-// truncated copy, and three refusals suppress it. It now has a stale waveform
-// AND a suppression, so it was counted in `AnalysedStale` (rendered as "N
-// awaiting re-analysis (schema update)") while also being subtracted from
-// eligible as unreadable — the console promising a re-analysis that will
-// never happen.
+// candidate when the version bumps, and three refusals of the same file
+// suppress it, one whose bytes went bad under an unchanged size and date, say.
+// (A file replaced with a truncated copy got here too, until its third refusal
+// dropped the row: backlog B2050.) It now has a stale waveform AND a
+// suppression, so it was counted in `AnalysedStale` (rendered as "N awaiting
+// re-analysis (schema update)") while also being subtracted from eligible as
+// unreadable — the console promising a re-analysis that will never happen.
 //
 // The walk already answers this the other way round: its freshness gate only
 // skips a FRESH sidecar, so a stale+suppressed track falls through to the
@@ -1001,8 +1002,9 @@ func TestAValueOfTheFilesOwnTagsOutlivesTheDrop(t *testing.T) {
 
 // TestTheStrikeTheDropAndTheStampAreOneWrite: where the stamp cannot be
 // written, the strike and the drop are taken back with it, and nothing is
-// announced. A row that went without its stamp would stay on every phone that
-// has it, and a strike that stood alone would count a refusal twice.
+// announced. The values of a row that went without its stamp would stay on
+// every phone that has them, and of a strike that stood alone the caller would
+// be told that it failed.
 func TestTheStrikeTheDropAndTheStampAreOneWrite(t *testing.T) {
 	s, dbPath, notes := openNotifyingStore(t)
 	ctx := context.Background()
