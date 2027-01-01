@@ -447,7 +447,7 @@ func (r *reading) file(f file) BatchFile {
 		if err != nil {
 			return nil, err
 		}
-		return &opened{open, r, f.root}, nil
+		return &opened{r.seams.handle(f.name, open), r, f.root}, nil
 	}}
 }
 
@@ -486,7 +486,7 @@ func see(root string, f file) (fs.FileInfo, error) {
 // through touch. One that does not come back ends the reading, and this go at the copy
 // with it: what it still writes, it writes into a buffer that nothing reads any more.
 type opened struct {
-	file *os.File
+	file Handle
 	r    *reading
 	root int
 }

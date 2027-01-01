@@ -143,10 +143,11 @@ type Home struct {
 	Over func(route string, into any)
 
 	data  fsutil.DataDir
-	seams []func(*seams)               // what the planner has otherwise than production's
-	steps atomic.Pointer[func(string)] // On
-	disks atomic.Pointer[func(string)] // Touches
-	fails atomic.Pointer[func() error] // Fails
+	seams []func(*seams)                              // what the planner has otherwise than production's
+	steps atomic.Pointer[func(string)]                // On
+	disks atomic.Pointer[func(string)]                // Touches
+	opens atomic.Pointer[func(string, Handle) Handle] // Opens
+	fails atomic.Pointer[func() error]                // Fails
 }
 
 // NewHome is a Home that has signed in, and has no music yet.

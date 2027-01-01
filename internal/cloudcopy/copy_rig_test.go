@@ -45,6 +45,12 @@ func (h *Home) copies(s *seams) {
 			(*each)(root)
 		}
 	}
+	s.handle = func(name string, open Handle) Handle {
+		if each := h.opens.Load(); each != nil {
+			return (*each)(name, open)
+		}
+		return open
+	}
 	s.keep = func(write func() error) error {
 		h.step(StepWrite)
 		if why := h.fails.Load(); why != nil {
@@ -101,6 +107,17 @@ func (h *Home) Touches(each func(root string)) {
 		return
 	}
 	h.disks.Store(&each)
+}
+
+// Opens has each answer, from now on, what the copy reads in place of each file of the music
+// that it opens, by the file's name in the library and on the goroutine that copies; nil for
+// the file itself.
+func (h *Home) Opens(each func(name string, open Handle) Handle) {
+	if each == nil {
+		h.opens.Store(nil)
+		return
+	}
+	h.opens.Store(&each)
 }
 
 // DiesAt has the bridge die at the n-th step from now on: the goroutine that copies

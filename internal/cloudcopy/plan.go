@@ -118,18 +118,19 @@ type planner struct {
 // seams are what tests change of a planner.
 type seams struct {
 	walk   func(string, fs.WalkDirFunc) error
-	search func()                         // comes before the look for the songs that no listing held
-	touch  func(root string)              // comes before each call to the disk of a library folder, on the goroutine that makes it
-	look   time.Duration                  // the longest a disk of the music is waited for
-	listen time.Duration                  // from one look whether somebody listens to the next
-	yield  time.Duration                  // the longest wait for whoever does, before a folder or a request
-	pause  time.Duration                  // and before a part of a file
-	press  time.Duration                  // how long a press on the copy waits for the disk to have it
-	leave  time.Duration                  // the longest that the last word about a session takes
-	batch  int                            // the most files of one batch
-	bytes  int64                          // and its most bytes, but for one file that is larger
-	limits limits                         // the engine's
-	keep   func(write func() error) error // writes the copy down
+	search func()                                // comes before the look for the songs that no listing held
+	touch  func(root string)                     // comes before each call to the disk of a library folder, on the goroutine that makes it
+	look   time.Duration                         // the longest a disk of the music is waited for
+	listen time.Duration                         // from one look whether somebody listens to the next
+	yield  time.Duration                         // the longest wait for whoever does, before a folder or a request
+	pause  time.Duration                         // and before a part of a file
+	press  time.Duration                         // how long a press on the copy waits for the disk to have it
+	leave  time.Duration                         // the longest that the last word about a session takes
+	batch  int                                   // the most files of one batch
+	bytes  int64                                 // and its most bytes, but for one file that is larger
+	limits limits                                // the engine's
+	keep   func(write func() error) error        // writes the copy down
+	handle func(name string, open Handle) Handle // what the copy reads in place of a file of the music that it has open
 }
 
 // newPlanner reads the plan that j's data directory holds, and the copy. A plan that
@@ -139,7 +140,7 @@ func newPlanner(ctx context.Context, j *Job) *planner {
 	p := &planner{j: j, wake: make(chan struct{}, 1), busy: map[string]chan struct{}{}, cancel: func() {}, written: make(chan struct{}),
 		seams: seams{walk: fsutil.WalkConfigured, search: func() {}, touch: func(string) {}, look: 2 * time.Minute, listen: 2 * time.Second,
 			yield: 30 * time.Second, pause: 5 * time.Second, press: 5 * time.Second, leave: 30 * time.Second, batch: 100, bytes: 2 << 30,
-			keep: func(write func() error) error { return write() }}}
+			keep: func(write func() error) error { return write() }, handle: func(_ string, open Handle) Handle { return open }}}
 	if _, ok := j.library(); !ok {
 		p.drop = true
 		return p
