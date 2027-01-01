@@ -20,7 +20,7 @@
     <span class="name">{{.LibraryName}}</span>
   </div>
   <h1>Sign in</h1>
-  <p class="login-hint">This link signs you in to the console for {{.LibraryName}} — no password needed. It works once; Continue is what uses it.</p>
+  <p class="login-hint">{{if .Managed}}This link opens {{.LibraryName}} on this computer. It works once: press Continue.{{else}}This link signs you in to the console for {{.LibraryName}} — no password needed. It works once; Continue is what uses it.{{end}}</p>
   {{/* The one click that spends the ticket. An EMPTY body, the ticket in the
        action's query: a link preview loads this page and never presses the
        button, and csrfGuard admits a bodiless POST. No script on this page —

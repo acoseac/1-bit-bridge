@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="same-origin">
+<title>Sign in — 1-bit Bridge</title>
+<link rel="icon" type="image/png" sizes="32x32" href="/static/favicon-32.png?v=2">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body class="login-page">
+<main class="login-card">
+  <div class="login-brand">
+    <img class="brand-mark" src="/static/bridge-mark.png?v=2" alt="" width="40" height="40">
+    <span class="name">Jazz &amp; Blues</span>
+  </div>
+  <h1>Sign in</h1>
+  <p class="login-hint">Admin console for 1-bit Bridge.</p>
+  <p class="login-notice" role="status">That sign-in link has expired or was already used — links are single-use. Request a new one to sign in.</p>
+  <form id="login-form" method="post" action="/login">
+    <label for="username">Username</label>
+    <input id="username" name="username" type="text" autocomplete="username"
+           value="admin" required>
+    <label for="password">Password</label>
+    <input id="password" name="password" type="password"
+           autocomplete="current-password" required>
+    <input type="hidden" name="next" value="">
+    <button type="submit">Sign in</button>
+    <p id="login-error" class="login-error" role="alert" aria-live="polite" hidden></p>
+  </form>
+  <p class="login-foot">bridge @VERSION@</p>
+</main>
+<script>
+
+
+
+
+(function () {
+  var form = document.getElementById("login-form");
+  var err = document.getElementById("login-error");
+  var btn = form.querySelector("[type=submit]");
+  form.addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    
+    
+    
+    if (btn.disabled) return;
+    btn.disabled = true;
+    err.hidden = true;
+    var data = {
+      username: form.username.value,
+      password: form.password.value,
+      next: form.next.value
+    };
+    fetch("/login", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(data)
+    }).then(function (resp) {
+      if (resp.redirected) { window.location.href = resp.url; return; }
+      return resp.json().then(function (body) {
+        if (resp.ok && body && body.next) {
+          window.location.href = body.next;
+          return;
+        }
+        err.textContent = (body && body.error) || "Invalid credentials";
+        err.hidden = false;
+      });
+    }).catch(function (e) {
+      err.textContent = "Network error — try again";
+      err.hidden = false;
+    }).finally(function () {
+      btn.disabled = false;
+    });
+  });
+})();
+</script>
+</body>
+</html>
