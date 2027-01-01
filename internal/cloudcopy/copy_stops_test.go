@@ -201,6 +201,53 @@ func TestADayWithoutAStepForwardPausesTheCopy(t *testing.T) {
 	}
 }
 
+// TestAStepForwardWhoseAnswerIsLost: for twenty-three hours the library has no session to give.
+// Then a first chunk arrives, and nobody hears its answer, and after that the library cannot for
+// as long again. The copy has its full day from that chunk on: it goes on where the library comes
+// back in time, and is paused a day after the chunk where it does not.
+func TestAStepForwardWhoseAnswerIsLost(t *testing.T) {
+	const almost = 23 * time.Hour
+	for name, comesBack := range map[string]bool{"and the library comes back": true, "and the library does not come back": false} {
+		t.Run(name, func(t *testing.T) {
+			s := pair2(t)
+			h := s.home
+			var mu sync.Mutex
+			away, arrived := h.Hands.Now().Add(almost), time.Time{}
+			cannot := refusal(http.StatusServiceUnavailable, "storage_unavailable", "Retry-After", "300")
+			s.on(func(w http.ResponseWriter, r *http.Request, library http.Handler) {
+				mu.Lock()
+				defer mu.Unlock()
+				what, now := asking(r), h.Hands.Now()
+				if (what == "create" || what == "chunk") && now.Before(away) {
+					cannot(w, r)
+					return
+				}
+				if what != "chunk" || !arrived.IsZero() {
+					library.ServeHTTP(w, r)
+					return
+				}
+				library.ServeHTTP(httptest.NewRecorder(), r)
+				arrived, away = now, now.Add(almost)
+				if !comesBack {
+					away = now.Add(365 * 24 * time.Hour)
+				}
+				cloudcopy.Lost(w, r)
+			})
+			h.Begin()
+			if comesBack {
+				h.Finishes(s.want)
+				return
+			}
+			st := h.Pauses("library-cannot-now", "")
+			mu.Lock()
+			defer mu.Unlock()
+			if since := h.Hands.Now().Sub(arrived); arrived.IsZero() || since < 24*time.Hour || since > 24*time.Hour+5*time.Minute || !st.MovedAt.Equal(arrived) {
+				t.Errorf("the copy is paused %v after the chunk of %v, and says that it last moved on at %v", since, arrived, st.MovedAt)
+			}
+		})
+	}
+}
+
 // TestFilesThatTurnStoredAreProgress: a library that stores a file every thirteen hours is
 // waited for beyond a day, and one that stores nothing for a day pauses the copy. Nothing
 // is called copied before it is stored.

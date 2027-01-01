@@ -575,6 +575,9 @@ func (s *session) send(ctx context.Context, i int) error {
 			if err := s.refresh(ctx, false); err != nil {
 				return err
 			}
+			if file.at > at { // it arrived, and the answer did not
+				s.batch.Moved()
+			}
 		default:
 			return err
 		}

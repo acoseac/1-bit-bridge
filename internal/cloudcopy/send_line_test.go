@@ -76,6 +76,42 @@ func TestAnAnswerThatDoesNotCome(t *testing.T) {
 	}
 }
 
+// TestAChunkThatArrivedWithoutItsAnswer is a step forward all the same, and one: the library
+// says that it has the bytes. One that did not arrive is none, and neither is what the library
+// had before the run.
+func TestAChunkThatArrivedWithoutItsAnswer(t *testing.T) {
+	for name, c := range map[string]struct {
+		chunk trick
+		dies  bool // the bridge, before it hears how much of the file the library has
+		moved int
+	}{
+		"it has its answer":                   {pass, false, 3}, // two chunks, and the commit
+		"it arrived":                          {unanswered, false, 3},
+		"it arrived twice":                    {twice, false, 3}, // the second answer is that the offset is another
+		"it did not arrive":                   {swallowed, false, 3},
+		"it arrived, and then the bridge died": {unanswered, true, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, l, h := pair(t)
+			h.write("a.flac", music("a", aChunk+1))
+			batch := h.batch("a.flac")
+			l.on("chunk", c.chunk)
+			if c.dies {
+				h.at = nth("ask", 4, func() { panic(died{}) }) // the run's start, the create, the chunk
+				if _, err := h.send(t.Context(), batch); err != errDied {
+					t.Fatal(err)
+				}
+				h.at = func(string) {}
+				l.asks("create a@0")
+			}
+			h.becomes("copied", batch)
+			if h.moved != c.moved {
+				t.Errorf("the caller was told %d times that something moved, want %d; the bridge asked %s", h.moved, c.moved, l.requests())
+			}
+		})
+	}
+}
+
 // TestACreateThatNeverArrives: the run tries three times and then leaves the
 // rest to its caller, whose next run looks first whether one came through.
 func TestACreateThatNeverArrives(t *testing.T) {
