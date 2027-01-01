@@ -47,11 +47,11 @@ func (s *Server) cloudCopyRowFor(r *http.Request, cfg *config.Config) cloudCopyR
 }
 
 // cloudCopyWaits reports whether the switch under cfg is not the one that this bridge runs
-// with, which a restart changes, on or off: no demo bridge runs the feature, nor one whose
-// control plane decides the switch. The page "1-bit Cloud" sends somebody to the button for
-// the restart, and the Settings page has it there, by this one answer.
+// with, which a restart changes, on or off; no demo bridge ever runs the feature. The page
+// "1-bit Cloud" sends somebody to the button for the restart, and the Settings page has it
+// there, by this one answer. Neither asks where the control plane decides the switch.
 func (s *Server) cloudCopyWaits(cfg *config.Config) bool {
-	return !cfg.CloudCopyManaged() && !cfg.Demo.Enabled && cfg.CloudCopy.Enabled != (s.deps.CloudCopy != nil)
+	return !cfg.Demo.Enabled && cfg.CloudCopy.Enabled != (s.deps.CloudCopy != nil)
 }
 
 // filesCloudCopy reports whether bridge.yaml writes the key. A file that is not there
