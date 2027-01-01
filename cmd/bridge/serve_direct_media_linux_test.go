@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/acoseac/1-bit-bridge/internal/config"
 	"github.com/acoseac/1-bit-bridge/internal/directmedia"
 	"github.com/acoseac/1-bit-bridge/internal/doctor"
 	"github.com/acoseac/1-bit-bridge/internal/logging/loggingtest"
@@ -265,6 +266,61 @@ func TestBothDoctorsCarryTheDirectMediaLine(t *testing.T) {
 			}
 			if cli := bridgeDoctorLine(t, cfgPath); !strings.Contains(cli, "a reading taken now: direct media on (resolver off), "+c.on) {
 				t.Errorf("after the file changed bridge doctor's line is %q, want the file's settings now", cli)
+			}
+		})
+	}
+}
+
+// TestServeAndBridgeDoctorSayWhetherAMissingHoldIsAsked: over a trusted state
+// directory with a marker, a policy and no library hold, serve's start says
+// the missing hold once, and bridge doctor reads the same files: at Info and
+// as no library hold, with direct media on alone and a policy without a
+// cutoff; at Warn and as a hold that cannot be read beside a policy with one,
+// and with the mirror or the hosted-tenant hold on.
+func TestServeAndBridgeDoctorSayWhetherAMissingHoldIsAsked(t *testing.T) {
+	const none = "no library hold; with these settings new requests ask for none; this goes by the files as they are now"
+	const unread = "the library hold cannot be read (missing)"
+	for _, tc := range []struct {
+		name         string
+		set          func(cfg *config.Config)
+		policy       func(version int64) map[string]any
+		level, line  string
+		neverTheLine string
+	}{
+		{"direct media alone, no cutoff", func(*config.Config) {}, policyFileDoc, "INFO ", none, unread},
+		{"direct media alone, a cutoff in force", func(*config.Config) {}, dmEligiblePolicy, "WARN ", unread, none},
+		{"the mirror on", func(cfg *config.Config) { cfg.Mirror.Enabled = true }, policyFileDoc, "WARN ", unread, none},
+		{"the hosted-tenant hold on", func(cfg *config.Config) { cfg.DirectMedia.HostedTenant = true }, policyFileDoc, "WARN ", unread, none},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, trust, put := trustedStateDir(t)
+			put(directmedia.MarkerFile, map[string]any{"schema": 1, "migration": "direct_enabled", "since": "2026-11-24T11:00:00Z"})
+			put(directmedia.PolicyFile, tc.policy(7))
+			uid, root := os.Geteuid(), t.TempDir()
+			cfg := &config.Config{DataDir: t.TempDir(), LibraryRoots: []string{root}, DirectMedia: config.DirectMediaConfig{
+				Enabled: true, StateDir: dir, SignerUID: &uid, LibraryRoot: root, MetricsSocket: filepath.Join(shortSocketDir(t), "m.sock")}}
+			tc.set(cfg)
+			prev := directMediaDoctorTrust
+			directMediaDoctorTrust = trust
+			t.Cleanup(func() { directMediaDoctorTrust = prev })
+			rec := loggingtest.Record(t)
+			r, _, stop := startDirectMedia(context.Background(), cfg, directMediaWiring{Trust: trust}, false)
+			stop()
+			if s := r.Snapshot(); s.Policy.Taken == nil || s.Hold.State != directmedia.HoldUnknown || s.Hold.Reason != directmedia.ReasonMissing {
+				t.Fatalf("serve read the policy %+v and the hold %+v, want a policy taken and no hold", s.Policy, s.Hold)
+			}
+			var said []string
+			for _, l := range rec.Lines("direct-media state") {
+				if strings.Contains(l, "file=library hold ") {
+					said = append(said, l)
+				}
+			}
+			if len(said) != 1 || !strings.HasPrefix(said[0], tc.level) || !strings.Contains(said[0], "reason=missing") {
+				t.Errorf("serve says of the hold %q, want one line at %s", said, tc.level)
+			}
+			checks := doctorDirectMedia(cfg)(context.Background())
+			if len(checks) != 1 || !strings.Contains(checks[0].Summary, tc.line) || strings.Contains(checks[0].Summary, tc.neverTheLine) {
+				t.Errorf("bridge doctor says %+v, want one line with %q", checks, tc.line)
 			}
 		})
 	}
