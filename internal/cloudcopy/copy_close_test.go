@@ -34,13 +34,19 @@ func oneOfEach(t *testing.T) *scene {
 // TestACloseThatHangs holds nothing up, whichever of a copy's it is: a cancel gets on the disk
 // and a sign-out takes the database away, and where nobody presses the copy is paused for it
 // after a while, about the library folder. Once the disk is back the copy comes to its end, with
-// no byte sent twice.
+// no byte sent twice. Nobody tries to close a file again that is being closed.
 func TestACloseThatHangs(t *testing.T) {
 	// closes has each told of every close of s, by its number.
 	closes := func(s *scene, each func(n int)) {
 		var all atomic.Int64
-		s.home.Opens(func(_ string, open cloudcopy.Handle) cloudcopy.Handle {
-			return watched{Handle: open, shut: func() { each(int(all.Add(1))) }}
+		s.home.Opens(func(name string, open cloudcopy.Handle) cloudcopy.Handle {
+			var times atomic.Int64
+			return watched{Handle: open, shut: func() {
+				if times.Add(1) > 1 {
+					s.t.Errorf("%s is closed more than once", name)
+				}
+				each(int(all.Add(1)))
+			}}
 		})
 	}
 	var all atomic.Int64
