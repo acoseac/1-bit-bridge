@@ -9,15 +9,6 @@ import (
 
 // The console's page "1-bit Cloud" (backlog B2023).
 
-// Why the page has nothing to offer.
-const (
-	cloudShutManaged = "managed" // this bridge's control plane decides the switch
-	cloudShutDemo    = "demo"
-	cloudShutLAN     = "lan"     // the home-network socket, which asks for no password
-	cloudShutRestart = "restart" // switched on since the bridge started
-	cloudShutOff     = "off"
-)
-
 // cloudPage is what the page is rendered from. How the sign-in, the plan and the copy
 // stand is not in it: static/cloud.js asks for the three, so that a page just loaded and
 // one that stayed open show the same.
@@ -30,7 +21,7 @@ type cloudPage struct {
 
 // pageCloud renders the page.
 func (s *Server) pageCloud(w http.ResponseWriter, r *http.Request) {
-	page := cloudPage{Shut: s.cloudShut(r, s.deps.CfgHolder.Load())}
+	page := cloudPage{Shut: s.cloudShut(r)}
 	if page.Shut == "" {
 		for _, root := range s.deps.Resolver.Roots() {
 			page.Folders = append(page.Folders, filepath.Base(root))
@@ -39,28 +30,37 @@ func (s *Server) pageCloud(w http.ResponseWriter, r *http.Request) {
 	s.renderPage(w, r, "cloud", page)
 }
 
-// cloudShut is why the page has nothing to offer to whoever asks with r, under cfg. What
-// holds whatever the owner does comes first. Whether the feature is on goes by the job,
-// which serve makes at its start; the setting says only why there is none.
-func (s *Server) cloudShut(r *http.Request, cfg *config.Config) string {
+// cloudShut is what the page says to whoever asks with r where it has nothing to offer them,
+// "" where it has; the menu lists the page only there. Whether the feature runs was decided
+// as the bridge started (Config.CloudCopyOffered), and the settings as they are now are not
+// asked: they can have been edited since, and the page, the menu and the routes would
+// disagree. A job without the data directory's lock is one all the same, and the page draws
+// what it says of itself.
+func (s *Server) cloudShut(r *http.Request) string {
 	switch {
-	case cfg.CloudCopyManaged():
-		return cloudShutManaged
-	case cfg.Demo.Enabled:
-		return cloudShutDemo
+	case s.deps.CloudCopy == nil:
+		return cloudShutWords(s.deps.CloudCopyShut)
 	case pageSocket(r) == pageSocketLAN:
-		return cloudShutLAN
-	case s.deps.CloudCopy != nil:
-		return ""
-	case s.cloudCopyWaits(cfg):
-		return cloudShutRestart
+		return "Open this page on the bridge's own computer. At this address the console asks for no password, so it offers no sign-in to 1-bit Cloud."
 	}
-	return cloudShutOff
+	return ""
 }
 
-// cloudListed reports whether the menu lists a page that is shut for this reason: also
-// while the switch is off, or nobody would find the feature, and not where no press of the
-// owner's on this console would open it.
-func cloudListed(shut string) bool {
-	return shut != cloudShutManaged && shut != cloudShutDemo && shut != cloudShutLAN
+// cloudShutWords is the one sentence for somebody at the console on why this bridge copies
+// nothing to 1-bit Cloud: the page's, and that of the routes' 404. A reason that has none of
+// its own here gets the plain one.
+func cloudShutWords(why config.CloudCopyShut) string {
+	switch why {
+	case config.CloudCopyDemo:
+		return "This is a demo bridge, and it copies no music to 1-bit Cloud."
+	case config.CloudCopyControlled, config.CloudCopyOwned, config.CloudCopyHosted, config.CloudCopyDirect:
+		return "The service that runs this bridge decides this, and it copies no music to 1-bit Cloud."
+	case config.CloudCopyMirror:
+		return "This bridge's library is a copy of another bridge's, and it copies no music to 1-bit Cloud."
+	case config.CloudCopyReceiver:
+		return "This bridge takes music from other bridges, and it copies no music to 1-bit Cloud."
+	case config.CloudCopyOff:
+		return "Copying to 1-bit Cloud is turned off on this bridge, by cloudCopy.enabled in its settings file or by the variable BRIDGE_CLOUD_COPY_ENABLED."
+	}
+	return "This bridge copies no music to 1-bit Cloud."
 }

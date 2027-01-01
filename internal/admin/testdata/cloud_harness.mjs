@@ -138,7 +138,6 @@ class World {
   holds = [];
   busy = 0;
   away = false; // nothing answers
-  waits = false; // the switch was turned on since the bridge started
   albums = [];
   playlists = [];
 
@@ -148,8 +147,9 @@ class World {
     World.made = true;
   }
 
-  async open(url = "/cloud", page = "one") {
-    const tab = new Tab({ clock: this.clock, net: (r) => this.net(r), url, html: input.pages[page].html, sources: input.scripts });
+  // open is a tab at url. Where had is one, it is that one, whose browser loads the page anew.
+  async open(url = "/cloud", page = "one", had = null) {
+    const tab = new Tab({ clock: this.clock, net: (r) => this.net(r), url, html: input.pages[page].html, sources: input.scripts, session: had?.context.sessionStorage });
     this.tabs.push(tab);
     await this.settle();
     return tab;
@@ -199,7 +199,7 @@ class World {
   answer(request) {
     const { method, path, query, headers } = request;
     if (this.away) return LOST;
-    if (headers["x-bridge-partial"]) return { status: 200, ...(this.waits && path === "/settings" ? input.waiting : input.fragments[path]) };
+    if (headers["x-bridge-partial"]) return { status: 200, ...input.fragments[path] };
     const route = path.startsWith(ROOT) ? path.slice(ROOT.length) : path;
     const key = `${method} ${route}`;
     let body;
@@ -1740,72 +1740,63 @@ S.TestLeavingTheCloudPageAndComingBack = async () => {
   same("nor does that wait on another page", clocks(tab), own[1]);
 };
 
-// The links between the page and the Settings are the console's own to follow: a page that
-// the browser loads anew ends what it plays.
-S.TestTheLinksBetweenTheCloudPageAndTheSettings = async () => {
+// A place on a page that the address names is gone to by the console as by the browser itself.
+S.TestAnAddressThatNamesAPlaceInTheSettings = async () => {
   const world = new World();
   // where somebody is: the address, what the window stands at, what has the focus, and what
   // the browser was sent to load.
   const is = (tab) => [tab.location.pathname + tab.location.hash, tab.stands, focus(tab), tab.left];
-  const follow = async (tab, inside, words) => {
-    tab.press(tab.$(inside).querySelectorAll("a").find((a) => a.textContent.trim() === words));
+  const menu = async (tab, words) => {
+    tab.press(tab.$("#primary-nav").querySelectorAll("a").find((a) => a.textContent.trim() === words));
     await world.settle();
   };
   const back = async (tab) => {
     tab.back();
     await world.settle();
   };
-  const SWITCH = ["/settings#settings-cloud-copy", "settings-cloud-copy", "settings-cloud-copy", []];
-
-  const tab = await world.open("/cloud", "off");
-  await follow(tab, "main", '"Copy music to 1-bit Cloud" in Settings');
-  same("from the page that is turned off to its switch", is(tab), SWITCH);
-  same("which is there", tab.$("#settings-cloud-copy").querySelectorAll("input").map((box) => [box.name, rendered(box)]), [["cloudCopyEnabled", true]]);
-  check("and the tab has that page's name", tab.document.title.startsWith("Settings"), tab.document.title);
-  await follow(tab, "main", "1-bit Cloud page");
-  same("from there to the page, at its top", is(tab), ["/cloud", "top", "1-bit Cloud", []]);
-  await back(tab);
-  same("back by the browser's own button, to the switch", is(tab), SWITCH);
-
-  const button = (tab) => rendered(tab.$("#restart-btn"));
-  same("where nothing waits for a restart, no button offers one", button(tab), false);
-  const landed = async () => {
-    const tab = await world.open("/cloud", "restart");
-    world.waits = true;
-    await follow(tab, "main", "Settings");
-    world.waits = false;
+  // again is a tab that was at that place, went on by the menu, and has come back. In between a
+  // change was saved that waits for a restart, or none was.
+  const again = async (place, waits) => {
+    const tab = await world.open(`/settings${place}`, "settings");
+    await menu(tab, "Add music");
+    if (waits) tab.context.markRestartPending(true);
+    await back(tab);
     return tab;
   };
-  const RESTART = ["/settings#restart-actions", "restart-actions", "restart-actions", []];
-  const waiting = await landed();
-  same("where the button for it is there, though this tab has saved nothing", button(waiting), true);
-  same("from the page that waits for a restart to where one restarts", is(waiting), RESTART);
+  const button = (tab) => rendered(tab.$("#restart-btn"));
+
+  for (const place of ["settings-panel-backups", "restart-actions"]) {
+    const tab = await again(`#${place}`, false);
+    same(`back to ${place}, and the focus with it`, is(tab), [`/settings#${place}`, place, place, []]);
+    same("where nothing waits for a restart, no button offers one", [button(tab), tab.sizes.size], [false, 0]);
+  }
+  const waiting = await again("#restart-actions", true);
+  same("to the button for a restart, where one waits", [button(waiting), ...is(waiting)], [true, "/settings#restart-actions", "restart-actions", "restart-actions", []]);
 
   // What the Settings page still reads at that moment comes in above that place.
   const pushed = (tab) => { tab.grow(); return tab.stands; };
   same("what comes in above it does not push it out of the window", [pushed(waiting), pushed(waiting)], ["restart-actions", "restart-actions"]);
   for (const act of ["keydown", "wheel", "touchstart", "pointerdown"]) {
-    const tab = await landed();
+    const tab = await again("#restart-actions", true);
     tab.$("main").dispatchEvent(new tab.context.Event(act, { bubbles: true }));
     same(`whoever does something there is left alone (${act})`, [pushed(tab), tab.sizes.size], ["elsewhere", 0]);
   }
-  await follow(waiting, "#primary-nav", "Add music");
+  await menu(waiting, "Add music");
   same("the page that comes after it is not held", [pushed(waiting), waiting.sizes.size], ["elsewhere", 0]);
-  const late = await landed();
+  const late = await again("#restart-actions", true);
   await world.pass(5 * SECOND);
   same("nor is this one for longer than it takes to come in", [pushed(late), late.sizes.size], ["elsewhere", 0]);
-  const anew = await world.open("/settings#restart-actions", "waiting");
-  same("the same where the browser loads the page anew", [anew.stands, pushed(anew)], ["restart-actions", "restart-actions"]);
+  const anew = await world.open("/settings#restart-actions", "settings", late);
+  same("the same where the browser loads the page anew", [button(anew), anew.stands, pushed(anew)], [true, "restart-actions", "restart-actions"]);
 
   // Every address that names no place on the page begins at its top, as before.
-  await follow(tab, "#primary-nav", "Add music");
-  await follow(tab, "#primary-nav", "Settings");
-  same("by the menu", is(tab), ["/settings", "top", "Settings", []]);
+  const tab = await world.open(input.other, "other");
+  for (const [words, path] of [["1-bit Cloud", "/cloud"], ["Settings", "/settings"]]) {
+    await menu(tab, words);
+    same(`to ${path} by the menu`, is(tab), [path, "top", words, []]);
+  }
   for (const place of ["#main", "#nothing-of-this-name", "#%"]) {
-    tab.context.history.replaceState(null, "", place);
-    await follow(tab, "#primary-nav", "Add music");
-    await back(tab);
-    same(`back to ${place}`, is(tab), [`/settings${place}`, "top", "Settings", []]);
+    same(`back to ${place}`, is(await again(place, false)), [`/settings${place}`, "top", "Settings", []]);
   }
 };
 

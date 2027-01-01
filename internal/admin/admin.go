@@ -544,10 +544,14 @@ type Deps struct {
 
 	// CloudCopy is this bridge's sign-in to 1-bit Cloud, the plan of a copy there
 	// and the copy (backlog B2023, handlers_cloudcopy.go, handlers_cloudcopy_plan.go
-	// and handlers_cloudcopy_copy.go). Nil, where cloudCopy.enabled is off, on a demo
-	// bridge and on one whose control plane decides that switch, its routes answer 404
-	// cloud_copy_disabled.
+	// and handlers_cloudcopy_copy.go). Nil where this bridge does not offer that, as
+	// serve decided once, by the settings it started with (Config.CloudCopyOffered):
+	// its routes then answer 404 cloud_copy_disabled, and the menu has no entry for
+	// its page.
 	CloudCopy *cloudcopy.Job
+	// CloudCopyShut is why there is no CloudCopy, which the page and the 404 say. The
+	// console goes by these two alone and never asks the live settings.
+	CloudCopyShut config.CloudCopyShut
 
 	// AnalysisSweep returns the serve-side auto-analysis sweeper's
 	// lifecycle snapshot (running / last sweep timestamps + counts /

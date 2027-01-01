@@ -13,6 +13,7 @@ import (
 
 	"golang.org/x/net/html"
 
+	"github.com/acoseac/1-bit-bridge/internal/cloudcopy"
 	"github.com/acoseac/1-bit-bridge/internal/config"
 	"github.com/acoseac/1-bit-bridge/internal/consolelan"
 )
@@ -81,6 +82,7 @@ func foldTree(n *html.Node) foldElement {
 func foldPageFile(t *testing.T, public bool, with ...func(*Server)) string {
 	t.Helper()
 	srv, cfg, _ := newTestServer(t)
+	srv.deps.CloudCopy = cloudcopy.WithoutLock() // whose page the menu lists
 	srv.deps.UPnPSources = func() []UPnPSource {
 		return []UPnPSource{{Key: testUpstreamKey, Name: "Chord 2go", Online: true}, {Key: "uuid:attic", Name: "Attic"}}
 	}

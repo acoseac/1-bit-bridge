@@ -15,6 +15,7 @@ import (
 	"golang.org/x/net/html"
 
 	"github.com/acoseac/1-bit-bridge/internal/cloudcopy"
+	"github.com/acoseac/1-bit-bridge/internal/config"
 )
 
 // The page "1-bit Cloud" as somebody has it in a browser (backlog B2023): the pages and the
@@ -48,6 +49,9 @@ func cloudScenario(t *testing.T, checks int) {
 func cloudHarnessInput(t *testing.T) string {
 	t.Helper()
 	srv, _, _ := newTestServer(t)
+	cfg := srv.deps.CfgHolder.Clone()
+	cfg.CloudCopy.Enabled = true // or its switch would wait for a restart
+	srv.deps.CfgHolder.Store(cfg)
 	srv.deps.CloudCopy = cloudcopy.WithoutLock()
 	get := func(path string, part bool) cloudPagePart {
 		r := loopbackRequest(http.MethodGet, path, testConsoleHost, nil)
@@ -83,25 +87,18 @@ func cloudHarnessInput(t *testing.T) string {
 	const other = "/upload"
 	named := []string{`<img src=x onerror="document.title='taken'">`, "line one\nline two", "\u202Egnp.cilam\u202C", strings.Repeat("x", 1000), "&lt;b&gt; &amp;amp;"}
 	pages := map[string]cloudHarnessPage{
-		"two":   page("/cloud", "Music", "Archive"),
-		"named": page("/cloud", named...),
-		"one":   page("/cloud", "Music"),
-		"none":  page("/cloud"),
-		"other": page(other, "Music"),
-		// Which has the switch, and a link to the page beside it.
+		"two":      page("/cloud", "Music", "Archive"),
+		"named":    page("/cloud", named...),
+		"one":      page("/cloud", "Music"),
+		"none":     page("/cloud"),
+		"other":    page(other, "Music"),
 		"settings": page("/settings", "Music"),
 	}
 	// With the line ends that a checkout on Windows gives the templates.
 	pages["crlf"] = read(strings.ReplaceAll(strings.ReplaceAll(pages["two"].HTML, "\r\n", "\n"), "\n", "\r\n"))
-	srv.deps.CloudCopy = nil // and where the switch is off
+	srv.deps.CloudCopy, srv.deps.CloudCopyShut = nil, config.CloudCopyOff
 	pages["off"] = page("/cloud", "Music")
-	cfg := srv.deps.CfgHolder.Clone()
-	cfg.CloudCopy.Enabled = true // or on, from the next start of the bridge
-	srv.deps.CfgHolder.Store(cfg)
-	pages["restart"] = page("/cloud", "Music")
-	pages["waiting"] = page("/settings", "Music")
-	waiting := get("/settings", true) // the page that one sends to
-	srv.deps.CloudCopy = cloudcopy.WithoutLock()
+	srv.deps.CloudCopy, srv.deps.CloudCopyShut = cloudcopy.WithoutLock(), ""
 	shapes := map[string]any{}
 	for _, t := range []reflect.Type{
 		reflect.TypeFor[cloudcopy.Status](), reflect.TypeFor[cloudcopy.PlanStatus](), reflect.TypeFor[cloudcopy.CopyStatus](),
@@ -114,7 +111,6 @@ func cloudHarnessInput(t *testing.T) string {
 	raw, err := json.Marshal(map[string]any{
 		"pages":     pages,
 		"fragments": map[string]cloudPagePart{"/cloud": get("/cloud", true), "/settings": get("/settings", true), other: get(other, true)},
-		"waiting":   waiting,
 		"scripts":   map[string]string{"/static/app.js": get("/static/app.js", false).Text, "/static/cloud.js": get("/static/cloud.js", false).Text},
 		"other":     other,
 		"folders":   named,
@@ -220,7 +216,7 @@ func jsonMembers(t reflect.Type, members, shapes map[string]any) {
 
 // TestTheHarnessReadsAPageAsAParserDoes: the harness reads HTML with a small parser of its
 // own, and it makes of this console's pages what golang.org/x/net/html does.
-func TestTheHarnessReadsAPageAsAParserDoes(t *testing.T) { cloudScenario(t, 12) }
+func TestTheHarnessReadsAPageAsAParserDoes(t *testing.T) { cloudScenario(t, 11) }
 
 // TestTheCloudPageDrawsEveryStateOfTheSignIn, and the two after it: each state as a page
 // that is just opened shows it, which is what one shows that has been open all the while,
@@ -314,11 +310,11 @@ func TestTheCloudPageAsksAgainByItself(t *testing.T) { cloudScenario(t, 19) }
 // one clock and one set of listeners, and nothing drawn into the other page.
 func TestLeavingTheCloudPageAndComingBack(t *testing.T) { cloudScenario(t, 24) }
 
-// TestTheLinksBetweenTheCloudPageAndTheSettings load no page anew, which would end what this
-// browser plays, and the one into the Settings goes to the place that it names, the focus with
-// it, also on the way back. Every other address begins at the top of its page. Where the page
-// sends somebody to restart the bridge, the button for it is there.
-func TestTheLinksBetweenTheCloudPageAndTheSettings(t *testing.T) { cloudScenario(t, 22) }
+// TestAnAddressThatNamesAPlaceInTheSettings goes to that place, the focus with it, as one comes
+// back to it in the console too, and every other address begins at the top of its page. The row
+// with the button for a restart, to which the page of the upstream servers sends somebody, stays
+// in the window while what stands above it still comes in.
+func TestAnAddressThatNamesAPlaceInTheSettings(t *testing.T) { cloudScenario(t, 20) }
 
 // TestACopyThatIsBeingPaused: a pause is done once the bridge says so, and can be taken back
 // until then; and what asks first, and in which words.

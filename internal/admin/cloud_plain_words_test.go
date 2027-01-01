@@ -73,32 +73,23 @@ func TestTheRefusalsOfTheCloudRoutesSayNoPlan(t *testing.T) {
 func TestTheCloudPagesTemplateSaysNoPlan(t *testing.T) {
 	const folder = "The Plan"
 	spoken := []string{"aria-label", "aria-description", "title", "placeholder", "alt"}
-	shut := map[string]bool{}
-	for _, tc := range []struct {
-		enabled, job, demo, onLAN bool
-		managed                   config.DeploymentConfig
-	}{
-		{enabled: true, job: true},
-		{},
-		{enabled: true},
-		{demo: true},
-		{onLAN: true},
-		{managed: config.DeploymentConfig{ManagedSettings: []string{"cloudCopyEnabled"}}},
-	} {
+	type shown struct {
+		job, onLAN bool
+		why        config.CloudCopyShut
+	}
+	pages := []shown{{job: true}, {job: true, onLAN: true}}
+	for _, why := range []config.CloudCopyShut{config.CloudCopyDemo, config.CloudCopyControlled, config.CloudCopyOwned, config.CloudCopyHosted,
+		config.CloudCopyDirect, config.CloudCopyMirror, config.CloudCopyReceiver, config.CloudCopyOff, "a reason of a later release"} {
+		pages = append(pages, shown{why: why})
+	}
+	for _, tc := range pages {
 		srv, _, _ := newTestServer(t)
-		cfg := srv.deps.CfgHolder.Clone()
-		cfg.CloudCopy.Enabled, cfg.Demo.Enabled, cfg.Deployment = tc.enabled, tc.demo, tc.managed
-		srv.deps.CfgHolder.Store(cfg)
+		srv.deps.CloudCopyShut = tc.why
 		if tc.job {
 			srv.deps.CloudCopy = cloudcopy.WithoutLock()
 		}
 		srv.deps.Resolver.SetRoots([]string{filepath.Join(t.TempDir(), folder)}) // not on the disk, which no page asks
 
-		of := srv.cloudShut(loopbackRequest("GET", "/cloud", testConsoleHost, nil), cfg)
-		if tc.onLAN {
-			of = cloudShutLAN
-		}
-		shut[of] = true
 		page := railFind(parsedPage(t, srv, "/cloud", tc.onLAN), func(n *html.Node) bool { return n.Data == "main" })
 		_, row := cloudCopyField(t, srv, tc.onLAN)
 		var texts []string
@@ -120,18 +111,13 @@ func TestTheCloudPagesTemplateSaysNoPlan(t *testing.T) {
 		if row != nil {
 			walk(row)
 		}
-		if listed := slices.Contains(texts, folder); listed != (of == "") || len(texts) < 2 {
-			t.Errorf("the page that is shut for %q has %d texts, and the library folder among them: %t", of, len(texts), listed)
+		if listed := slices.Contains(texts, folder); listed != (tc.job && !tc.onLAN) || len(texts) < 2 {
+			t.Errorf("the page of %+v has %d texts, and the library folder among them: %t", tc, len(texts), listed)
 		}
 		for _, text := range texts {
 			if text != folder && cloudPlanWord.MatchString(text) {
-				t.Errorf("the page that is shut for %q says %q", of, text)
+				t.Errorf("the page of %+v says %q", tc, text)
 			}
-		}
-	}
-	for _, of := range []string{"", cloudShutManaged, cloudShutDemo, cloudShutLAN, cloudShutRestart, cloudShutOff} {
-		if !shut[of] {
-			t.Errorf("no page was read that is shut for %q", of)
 		}
 	}
 }

@@ -17,8 +17,8 @@ import (
 // cloudCopyRow is what that page says beside the switch, which the switch itself does
 // not show.
 type cloudCopyRow struct {
-	// Offered is false where this bridge's control plane decides the switch: the page
-	// then has no such row.
+	// Offered is false on a bridge that never runs the feature, whatever the switch
+	// says (Config.CloudCopyOffered): the page then has no such row.
 	Offered bool
 	// Filed says that bridge.yaml writes the key, whatever is in effect: a release from
 	// before the key does not start with such a file.
@@ -33,7 +33,7 @@ type cloudCopyRow struct {
 // cloudCopyRowFor is the row for cfg, as the page asked for with r shows it. The
 // home-network socket's page says nothing of the sign-in, as the routes there do not.
 func (s *Server) cloudCopyRowFor(r *http.Request, cfg *config.Config) cloudCopyRow {
-	if cfg.CloudCopyManaged() {
+	if _, why := cfg.CloudCopyOffered(); why != "" && why != config.CloudCopyOff {
 		return cloudCopyRow{}
 	}
 	row := cloudCopyRow{Offered: true, Filed: s.filesCloudCopy(), Waits: s.cloudCopyWaits(cfg)}
@@ -47,11 +47,10 @@ func (s *Server) cloudCopyRowFor(r *http.Request, cfg *config.Config) cloudCopyR
 }
 
 // cloudCopyWaits reports whether the switch under cfg is not the one that this bridge runs
-// with, which a restart changes, on or off; no demo bridge ever runs the feature. The page
-// "1-bit Cloud" sends somebody to the button for the restart, and the Settings page has it
-// there, by this one answer. Neither asks where the control plane decides the switch.
+// with, which a restart changes, on or off: the Settings page then has the button for one.
+// It is not asked where the bridge never runs the feature.
 func (s *Server) cloudCopyWaits(cfg *config.Config) bool {
-	return !cfg.Demo.Enabled && cfg.CloudCopy.Enabled != (s.deps.CloudCopy != nil)
+	return cfg.CloudCopy.Enabled != (s.deps.CloudCopy != nil)
 }
 
 // filesCloudCopy reports whether bridge.yaml writes the key. A file that is not there

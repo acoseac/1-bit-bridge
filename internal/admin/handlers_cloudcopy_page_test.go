@@ -39,108 +39,167 @@ func menuEntries(page *html.Node) []string {
 	return to
 }
 
-// TestTheCloudPageAndItsEntry: on, the page has what its script draws into. Everywhere
-// else it has one card that says why there is nothing, and nothing to press. The menu lists
-// it right after "Add music", also while the switch is off, or nobody would find it, and
-// not on a demo bridge, on one whose control plane decides the switch, or on the
-// home-network socket.
-func TestTheCloudPageAndItsEntry(t *testing.T) {
-	const (
-		hosted = "The service that runs this bridge decides this, and it copies no music to 1-bit Cloud."
-		away   = "Open this page on the bridge's own computer. At this address the console asks for no password, so it offers no sign-in to 1-bit Cloud."
-	)
-	restarts := config.DeploymentConfig{ManagedControls: []string{config.ManagedControlRestart}}
-	byName := config.DeploymentConfig{ManagedSettings: []string{"cloudCopyEnabled"}}
-	for _, tc := range []struct {
-		name    string
-		enabled bool // in the settings now
-		job     bool // as the bridge made at its start
-		demo    bool
-		managed config.DeploymentConfig
-		onLAN   bool
-		listed  bool
-		says    string // the whole card, "" where the page has something to offer
-	}{
-		{name: "off", listed: true, says: `This is turned off It copies music from this bridge into your own library in 1-bit Cloud. ` +
-			`You choose what: everything, some albums, or some playlists. You see what it would take before any music is sent. ` +
-			`To use it, turn on "Copy music to 1-bit Cloud" in Settings.`},
-		{name: "on", enabled: true, job: true, listed: true},
-		{name: "turned on since the start", enabled: true, listed: true,
-			says: `"Copy music to 1-bit Cloud" is turned on in Settings. This page is ready once the bridge has restarted.`},
-		{name: "turned off since the start", job: true, listed: true},
-		{name: "a demo bridge", enabled: true, demo: true, says: "This is a demo bridge, and it copies no music to 1-bit Cloud."},
-		{name: "the control plane restarts this bridge", enabled: true, managed: restarts, says: hosted},
-		{name: "the same over the home network", enabled: true, managed: restarts, onLAN: true, says: hosted},
-		{name: "the control plane names the switch", managed: byName, says: hosted},
-		{name: "the same over the home network, by name", managed: byName, onLAN: true, says: hosted},
-		{name: "over the home network", enabled: true, job: true, onLAN: true, says: away},
-		{name: "off, over the home network", onLAN: true, says: away},
+// asServeDecides hands srv's console what serve does, by the settings that srv has now: the
+// job, which here asks nobody anything, or why there is none.
+func asServeDecides(srv *Server) {
+	offered, why := srv.deps.CfgHolder.Load().CloudCopyOffered()
+	srv.deps.CloudCopy, srv.deps.CloudCopyShut = nil, why
+	if offered {
+		srv.deps.CloudCopy = cloudcopy.WithoutLock()
+	}
+}
+
+// requireCloudShown fails the test unless srv's menu, its page and its routes agree: that the
+// feature is there, or, where says is not "", that it is not, for which the page has that one
+// sentence and nothing to press. The home-network socket has it nowhere.
+func requireCloudShown(t *testing.T, srv *Server, says string) {
+	t.Helper()
+	for _, onLAN := range []bool{false, true} {
+		says := says
+		if says == "" && onLAN {
+			says = "Open this page on the bridge's own computer. At this address the console asks for no password, so it offers no sign-in to 1-bit Cloud."
+		}
+		page := parsedPage(t, srv, "/cloud", onLAN)
+		main := railFind(page, func(n *html.Node) bool { return n.Data == "main" })
+		if got := htmlByID(page, "cloud") != nil; got != (says == "") {
+			t.Errorf("over the home network %t: the page has something to offer: %t", onLAN, got)
+		}
+		if says != "" {
+			if got, want := shownText(main), "1-bit Cloud "+says; got != want {
+				t.Errorf("over the home network %t: the page says:\n%s\nwant:\n%s", onLAN, got, want)
+			}
+			if railFind(main, func(n *html.Node) bool { return slices.Contains([]string{"a", "button", "input", "form"}, n.Data) }) != nil {
+				t.Errorf("over the home network %t: a page that has nothing to offer has something to press", onLAN)
+			}
+		}
+		for _, path := range []string{"/cloud", "/settings", "/"} {
+			menu := menuEntries(parsedPage(t, srv, path, onLAN))
+			at := slices.Index(menu, "/cloud")
+			if got := at >= 0; got != (says == "") {
+				t.Errorf("over the home network %t: the menu of %s lists the page: %t", onLAN, path, got)
+			}
+			if at == 0 || at > 0 && menu[at-1] != "/upload" {
+				t.Errorf("the entry does not stand after \"Add music\": %q", menu)
+			}
+		}
+	}
+	requireCloudRoutes(t, srv, says)
+}
+
+// What the page and the routes say where the feature is turned off, and on a bridge that
+// somebody else runs.
+const (
+	cloudTurnedOff = "Copying to 1-bit Cloud is turned off on this bridge, by cloudCopy.enabled in its settings file or by the variable BRIDGE_CLOUD_COPY_ENABLED."
+	cloudHosted    = "The service that runs this bridge decides this, and it copies no music to 1-bit Cloud."
+	cloudMirror    = "This bridge's library is a copy of another bridge's, and it copies no music to 1-bit Cloud."
+)
+
+// TestWhereCloudCopyIsShown: in the menu, right after "Add music", on its page and on all its
+// routes, or in none of them, as serve decided from the settings. A bridge that never runs the
+// feature shows it nowhere and says why, though its file and the variable both turn it on, and
+// so does one where it is turned off. Somebody who is not signed in to a public console, or who
+// presses from another site's page, is refused before any of that.
+func TestWhereCloudCopyIsShown(t *testing.T) {
+	const variable, on = "BRIDGE_CLOUD_COPY_ENABLED", "cloudCopy:\n  enabled: true\n"
+	type bridge struct {
+		name, settings string
+		variables      []string // each of them, and what it is set to, in turn
+		says           string   // "" where it has the feature
+	}
+	bridges := []bridge{
+		{name: "turned on in its file", settings: on},
+		{name: "turned on by the variable", variables: []string{variable, "true"}},
+		{name: "turned off in its file", settings: "cloudCopy:\n  enabled: false\n", says: cloudTurnedOff},
+		{name: "turned off by the variable, on in its file", settings: on, variables: []string{variable, "false"}, says: cloudTurnedOff},
+	}
+	for _, never := range []bridge{
+		{name: "a demo bridge", settings: "demo:\n  enabled: true\n", says: "This is a demo bridge, and it copies no music to 1-bit Cloud."},
+		{name: "its restarts are a control plane's", settings: "deployment:\n  managedControls: [restart]\n", says: cloudHosted},
+		{name: "any other control is", settings: "deployment:\n  managedControls: [backups]\n", says: cloudHosted},
+		{name: "a control of a later release", settings: "deployment:\n  managedControls: [a-later-control]\n", says: cloudHosted},
+		{name: "the setting itself is, by its name", settings: "deployment:\n  managedSettings: [cloudCopyEnabled]\n", says: cloudHosted},
+		{name: "a hosted tenant", variables: []string{"BRIDGE_DIRECT_MEDIA_HOSTED_TENANT", "true"}, says: cloudHosted},
+		{name: "direct media", variables: []string{"BRIDGE_DIRECT_MEDIA_ENABLED", "true"}, says: cloudHosted},
+		{name: "a mirror", variables: []string{"BRIDGE_MIRROR_ENABLED", "true"}, says: cloudMirror},
+		{name: "a receiver", settings: "upload:\n  receiver: true\n  minFreeBytes: 1\n", says: "This bridge takes music from other bridges, and it copies no music to 1-bit Cloud."},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			srv, _, _ := newTestServer(t)
-			cfg := srv.deps.CfgHolder.Clone()
-			cfg.CloudCopy.Enabled = tc.enabled
-			cfg.Demo.Enabled = tc.demo
-			cfg.Deployment = tc.managed
-			srv.deps.CfgHolder.Store(cfg)
-			if tc.job {
+		never.settings += on
+		never.variables = append(never.variables, variable, "true")
+		bridges = append(bridges, never)
+	}
+	for _, b := range bridges {
+		t.Run(b.name, func(t *testing.T) {
+			for i := 0; i < len(b.variables); i += 2 {
+				t.Setenv(b.variables[i], b.variables[i+1])
+			}
+			srv, _, cfgPath := newTestServer(t)
+			writePlayerConfig(t, srv, cfgPath, b.settings)
+			asServeDecides(srv)
+			requireCloudShown(t, srv, b.says)
+		})
+	}
+
+	for _, why := range []config.CloudCopyShut{"", config.CloudCopyMirror} {
+		t.Run("a public console: "+string(why), func(t *testing.T) {
+			srv, store, _ := newPublicTestServer(t, signInPassword)
+			srv.deps.CloudCopyShut = why
+			if why == "" {
 				srv.deps.CloudCopy = cloudcopy.WithoutLock()
 			}
-
-			page := parsedPage(t, srv, "/cloud", tc.onLAN)
-			main := railFind(page, func(n *html.Node) bool { return n.Data == "main" })
-			if got := htmlByID(page, "cloud") != nil; got != (tc.says == "") {
-				t.Errorf("the page has something to offer: %t", got)
+			session := signIn(t, store)
+			ask := func(method, path, body, session, origin string) *httptest.ResponseRecorder {
+				r := httptest.NewRequest(method, path, strings.NewReader(body))
+				r.Header.Set("Content-Type", "application/json")
+				if session != "" {
+					r.AddCookie(&http.Cookie{Name: sessionCookieName, Value: session})
+				}
+				if origin != "" {
+					r.Header.Set("Origin", origin)
+				}
+				return serveTo(srv, r)
 			}
-			if tc.says != "" {
-				if got, want := shownText(main), "1-bit Cloud "+tc.says; got != want {
-					t.Errorf("the page says:\n%s\nwant:\n%s", got, want)
+			for _, route := range cloudCopyRoutes {
+				requireRefusal(t, ask(route.method, route.path, route.body, "", ""), http.StatusUnauthorized, "unauthenticated")
+				if route.method == http.MethodPost {
+					requireRefusal(t, ask(route.method, route.path, route.body, session, "https://elsewhere.example"), http.StatusForbidden, "cross_origin")
 				}
-				if railFind(main, func(n *html.Node) bool { return slices.Contains([]string{"button", "input", "form"}, n.Data) }) != nil {
-					t.Error("a page that has nothing to offer has something to press")
+				answers := route.withoutALock
+				if why != "" {
+					answers = route.off
 				}
-			}
-			for _, path := range []string{"/cloud", "/settings", "/"} {
-				menu := menuEntries(parsedPage(t, srv, path, tc.onLAN))
-				at := slices.Index(menu, "/cloud")
-				if got := at >= 0; got != tc.listed {
-					t.Errorf("the menu of %s lists the page: %t, want %t", path, got, tc.listed)
-				}
-				if tc.listed && (at == 0 || menu[at-1] != "/upload") {
-					t.Errorf("the entry does not stand after \"Add music\": %q", menu)
+				if rr := ask(route.method, route.path, route.body, session, ""); rr.Code != answers {
+					t.Errorf("%s %s with a session: %d %s, want %d", route.method, route.path, rr.Code, rr.Body, answers)
 				}
 			}
 		})
 	}
 }
 
-// TestWhereTheCloudPageSendsToInTheSettings: each link of the page into Settings names a
-// place that the Settings page has, or it would land on the top of a long page. It and the one
-// that leads from there to the page are the console's own to follow, which ends nothing that
-// this browser plays (TestTheLinksBetweenTheCloudPageAndTheSettings follows them).
-func TestWhereTheCloudPageSendsToInTheSettings(t *testing.T) {
-	for _, enabled := range []bool{false, true} {
-		srv, _, _ := newTestServer(t)
-		cfg := srv.deps.CfgHolder.Clone()
-		cfg.CloudCopy.Enabled = enabled
-		srv.deps.CfgHolder.Store(cfg)
-		main := railFind(parsedPage(t, srv, "/cloud", false), func(n *html.Node) bool { return n.Data == "main" })
-		links := railFindAll(main, func(n *html.Node) bool { return n.Data == "a" })
-		if len(links) != 1 {
-			t.Fatalf("switched on %t: the page has %d links, want one", enabled, len(links))
-		}
-		settings := parsedPage(t, srv, "/settings", false)
-		path, place, _ := strings.Cut(railAttr(links[0], "href"), "#")
-		if path != "/settings" || place == "" || htmlByID(settings, place) == nil {
-			t.Errorf("switched on %t: the link leads to %s#%s, which is no place on the Settings page", enabled, path, place)
-		}
-		if !htmlHasAttr(links[0], "data-boost") {
-			t.Errorf("switched on %t: the browser loads the Settings page anew, which ends what it plays", enabled)
-		}
-		back := railFind(htmlByID(settings, "settings-cloud-copy"), func(n *html.Node) bool { return n.Data == "a" })
-		if back == nil || railAttr(back, "href") != "/cloud" || !htmlHasAttr(back, "data-boost") {
-			t.Errorf("switched on %t: beside the switch there is no link to the page that the console follows itself", enabled)
-		}
+// TestTheCloudPageGoesByTheBridgesStart: the settings can be changed while the bridge runs, in
+// the console or in the file, and the menu, the page and the routes go on as serve decided when
+// it started, all of them alike.
+func TestTheCloudPageGoesByTheBridgesStart(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		now  func(*config.Config)
+	}{
+		{"turned on", func(c *config.Config) { c.CloudCopy.Enabled = true }},
+		{"turned off", func(c *config.Config) { c.CloudCopy.Enabled = false }},
+		{"a control plane's", func(c *config.Config) { c.Deployment.ManagedControls = []string{config.ManagedControlRestart} }},
+		{"a control plane's, by the setting's name", func(c *config.Config) { c.Deployment.ManagedSettings = []string{"cloudCopyEnabled"} }},
+		{"a demo bridge", func(c *config.Config) { c.Demo.Enabled = true }},
+		{"a mirror", func(c *config.Config) { c.Mirror.Enabled = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _, _ := newTestServer(t)
+			cfg := srv.deps.CfgHolder.Clone()
+			tc.now(cfg)
+			srv.deps.CfgHolder.Store(cfg)
+			srv.deps.CloudCopy = cloudcopy.WithoutLock()
+			requireCloudShown(t, srv, "")
+			srv.deps.CloudCopy, srv.deps.CloudCopyShut = nil, config.CloudCopyMirror
+			requireCloudShown(t, srv, cloudMirror)
+		})
 	}
 }
 

@@ -7,8 +7,10 @@ import (
 	"testing"
 )
 
-// cloudCopy.enabled (backlog B2023): where its value comes from, and what a
-// save writes of it.
+// cloudCopy.enabled (backlog B2023): where its value comes from, what a save
+// writes of it, and where the copying is offered.
+
+const cloudCopyVar = "BRIDGE_CLOUD_COPY_ENABLED"
 
 // TestTheCloudCopySwitchComesFromTheConfig: it is off unless somebody turns it
 // on, in the file or in the environment, and a config saved without it does not
@@ -28,7 +30,7 @@ func TestTheCloudCopySwitchComesFromTheConfig(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			path, _ := writeConfig(t, "libraryRoots:\n  - {{LIBRARY_ROOT}}\n"+tc.line)
 			if tc.env != "" {
-				t.Setenv("BRIDGE_CLOUD_COPY_ENABLED", tc.env)
+				t.Setenv(cloudCopyVar, tc.env)
 			}
 			cfg, err := Load(path)
 			if err != nil {
@@ -71,7 +73,7 @@ func TestTheConsolesSaveOfTheCloudCopySwitch(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.variable != "" {
-				t.Setenv("BRIDGE_CLOUD_COPY_ENABLED", tc.variable)
+				t.Setenv(cloudCopyVar, tc.variable)
 			}
 			path := envSaveConfig(t, tc.file)
 			holder := bootHolder(t, path)
@@ -133,10 +135,64 @@ func TestWhatWritesTheCloudCopyKey(t *testing.T) {
 	}
 }
 
-// TestAHostedBridgesControlPlaneDecidesTheCloudCopySwitch: a control plane that
-// decides when the bridge restarts decides this switch too, without naming it, and one
-// that names it needs no control. What it decides, the console is told.
-func TestAHostedBridgesControlPlaneDecidesTheCloudCopySwitch(t *testing.T) {
+// TestWhereCloudCopyIsOffered: on no bridge of cloudCopyNever, each of them by itself here and
+// with the feature turned on in the file and by the variable, and on any other where it is on.
+// An entry of that list without a bridge here turns the test red too.
+func TestWhereCloudCopyIsOffered(t *testing.T) {
+	const on, off = "cloudCopy:\n  enabled: true\n", "cloudCopy:\n  enabled: false\n"
+	met := map[CloudCopyShut]bool{}
+	for _, tc := range []struct {
+		name, file string
+		variables  []string // each of them true
+		want       CloudCopyShut
+	}{
+		{"a demo bridge", "demo:\n  enabled: true\n" + on, []string{cloudCopyVar}, CloudCopyDemo},
+		{"its restarts are a control plane's", "deployment:\n  managedControls: [restart]\n" + on, []string{cloudCopyVar}, CloudCopyControlled},
+		{"another control is", "deployment:\n  managedControls: [roots]\n" + on, []string{cloudCopyVar}, CloudCopyControlled},
+		{"a control of a later release", "deployment:\n  managedControls: [a-later-control]\n" + on, []string{cloudCopyVar}, CloudCopyControlled},
+		{"the setting itself is", "deployment:\n  managedSettings: [cloudCopyEnabled]\n" + on, []string{cloudCopyVar}, CloudCopyOwned},
+		{"a hosted tenant", on, []string{cloudCopyVar, "BRIDGE_DIRECT_MEDIA_HOSTED_TENANT"}, CloudCopyHosted},
+		{"direct media", on, []string{cloudCopyVar, "BRIDGE_DIRECT_MEDIA_ENABLED"}, CloudCopyDirect},
+		{"a mirror", on, []string{cloudCopyVar, "BRIDGE_MIRROR_ENABLED"}, CloudCopyMirror},
+		{"a receiver", "upload:\n  receiver: true\n" + on, []string{cloudCopyVar}, CloudCopyReceiver},
+		{"a receiver by its variable", on, []string{cloudCopyVar, "BRIDGE_UPLOAD_RECEIVER"}, CloudCopyReceiver},
+
+		{"on in the file", on, nil, ""},
+		{"on by the variable", "", []string{cloudCopyVar}, ""},
+		{"off in the file", off, nil, CloudCopyOff},
+		{"with another setting that is a control plane's", "deployment:\n  managedSettings: [libraryName]\n" + on, nil, ""},
+		{"with uploads in the console", "upload:\n  enabled: true\n" + on, nil, ""},
+		{"with a console for the internet", "deployment:\n  mode: public\n  adminTLSTerminatedByProxy: true\n" +
+			"adminAddress: 127.0.0.1:7789\nautocert:\n  domain: bridge.example.com\n" + on, nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path, _ := writeConfig(t, "libraryRoots:\n  - {{LIBRARY_ROOT}}\n"+tc.file)
+			for _, name := range tc.variables {
+				t.Setenv(name, "true")
+			}
+			cfg, err := Load(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if offered, why := cfg.CloudCopyOffered(); offered != (tc.want == "") || why != tc.want {
+				t.Errorf("it is offered: %t, because %q, want %q", offered, why, tc.want)
+			}
+			if asked := cfg.CloudCopyAsked(); asked != (tc.want != CloudCopyOff) {
+				t.Errorf("somebody turned it on: %t", asked)
+			}
+			met[tc.want] = true
+		})
+	}
+	for _, never := range cloudCopyNever {
+		if !met[never.why] {
+			t.Errorf("no bridge here offers nothing because %q", never.why)
+		}
+	}
+}
+
+// TestTheConsoleIsToldWhoDecidesTheCloudCopySwitch: a control plane that decides when the bridge
+// restarts decides this switch too, without naming it, and one that names it needs no control.
+func TestTheConsoleIsToldWhoDecidesTheCloudCopySwitch(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		d    DeploymentConfig
@@ -151,10 +207,6 @@ func TestAHostedBridgesControlPlaneDecidesTheCloudCopySwitch(t *testing.T) {
 		}}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg := &Config{Deployment: tc.d}
-			if got := cfg.CloudCopyManaged(); got != tc.want {
-				t.Errorf("CloudCopyManaged = %t, want %t", got, tc.want)
-			}
 			if got := slices.Contains(tc.d.EffectiveManagedSettings(), "cloudCopyEnabled"); got != tc.want {
 				t.Errorf("the console is told that the switch is managed: %t, want %t", got, tc.want)
 			}
@@ -180,7 +232,7 @@ func TestACLIWritersSaveKeepsTheFilesOwnCloudCopySwitch(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.variable != "" {
-				t.Setenv("BRIDGE_CLOUD_COPY_ENABLED", tc.variable)
+				t.Setenv(cloudCopyVar, tc.variable)
 			}
 			path := envSaveConfig(t, tc.file)
 			if err := Edit(path, func(cfg *Config) (bool, error) {

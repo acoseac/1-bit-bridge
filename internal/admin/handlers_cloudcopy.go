@@ -23,8 +23,7 @@ func (s *Server) cloudCopy(w http.ResponseWriter, r *http.Request) *cloudcopy.Jo
 		writeError(w, http.StatusForbidden, "cloud_copy_not_here",
 			"the console asks for no password on its home-network address, so it offers neither the sign-in to 1-bit Cloud nor a copy there: open it on the bridge's own computer")
 	case s.deps.CloudCopy == nil:
-		writeError(w, http.StatusNotFound, "cloud_copy_disabled",
-			"this bridge does not sign in to 1-bit Cloud: cloudCopy.enabled is off, or it is a demo bridge, or one whose control plane decides this")
+		writeError(w, http.StatusNotFound, "cloud_copy_disabled", cloudShutWords(s.deps.CloudCopyShut))
 	default:
 		return s.deps.CloudCopy
 	}

@@ -575,20 +575,20 @@ func TestACloudCopySwitchWhoseSaveGotNoAnswer(t *testing.T) {
 
 // TestTheRestartThatTheCloudCopySwitchWaitsFor: where the saved switch is not the one that the
 // bridge runs with, Settings has the button that restarts it, whoever turned the switch and
-// whenever: the page for the copy sends somebody there. Everywhere else the button waits for a
-// save, as before, and a bridge whose restarts are its host's has none.
+// whenever. Everywhere else the button waits for a save, as before, and a bridge whose restarts
+// are its host's has none.
 func TestTheRestartThatTheCloudCopySwitchWaitsFor(t *testing.T) {
 	restarts := config.DeploymentConfig{ManagedControls: []string{config.ManagedControlRestart}}
 	named := config.DeploymentConfig{ManagedSettings: []string{"cloudCopyEnabled"}}
 	for _, tc := range []struct {
-		name                       string
-		saved, runs, demo, onLAN   bool
-		managed                    config.DeploymentConfig
-		none, shown, pageSendsHere bool
+		name                     string
+		saved, runs, demo, onLAN bool
+		managed                  config.DeploymentConfig
+		none, shown              bool
 	}{
 		{name: "off"},
 		{name: "on since the start", saved: true, runs: true},
-		{name: "turned on", saved: true, shown: true, pageSendsHere: true},
+		{name: "turned on", saved: true, shown: true},
 		{name: "turned on, over the home network", saved: true, onLAN: true, shown: true},
 		{name: "turned off, and still running", runs: true, shown: true},
 		{name: "a demo bridge, which runs none", saved: true, demo: true},
@@ -610,11 +610,6 @@ func TestTheRestartThatTheCloudCopySwitchWaitsFor(t *testing.T) {
 			}
 			if button != nil && htmlHasAttr(button, "hidden") == tc.shown {
 				t.Errorf("the button for the restart is there to press: %t, want %t", !tc.shown, tc.shown)
-			}
-			main := railFind(parsedPage(t, srv, "/cloud", tc.onLAN), func(n *html.Node) bool { return n.Data == "main" })
-			sends := railFind(main, func(n *html.Node) bool { return railAttr(n, "href") == "/settings#restart-actions" }) != nil
-			if sends != tc.pageSendsHere {
-				t.Errorf("the page for the copy sends somebody to it: %t, want %t", sends, tc.pageSendsHere)
 			}
 		})
 	}
