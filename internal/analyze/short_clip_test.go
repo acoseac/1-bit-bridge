@@ -19,7 +19,14 @@ func TestShortClips(t *testing.T) {
 	if !ffmpegToolsAvailable() {
 		t.Skip("ffmpeg toolchain not installed")
 	}
-	for _, c := range shortClipCases(t) {
+	analyzeClips(t, shortClipCases(t))
+}
+
+// analyzeClips runs analysis on each clip: a whole one is accepted, a cut one
+// is an unreadable source, by the duration verdict where the clip says so.
+func analyzeClips(t *testing.T, clips []shortClip) {
+	t.Helper()
+	for _, c := range clips {
 		t.Run(c.name, func(t *testing.T) {
 			err := analyzeFile(t, c.path)
 			if !c.unreadable {
@@ -81,6 +88,22 @@ func shortClipCases(t *testing.T) []shortClip {
 			cases = append(cases,
 				shortClip{name: enc.name + "-" + length, path: full},
 				shortClip{name: enc.name + "-" + length + "-cut60", path: cutBytes(t, dir, full, enc.name+"-"+length+"-cut60"+enc.ext, 0.6), unreadable: true, truncated: enc.truncatedCut},
+			)
+		}
+	}
+	// The M4A clips above end with their index, so a cut one does not open.
+	// With the index in front it opens and names its whole length, and only
+	// the duration check tells it from a whole one. None shorter than 1 s:
+	// what the cut takes off a 0.1 s clip is less than the AAC allowance.
+	for _, length := range []string{"1", "5"} {
+		wav := synthWav(t, dir, length)
+		for _, codec := range []string{"aac", "alac"} {
+			name := codec + "-front-" + length
+			full := filepath.Join(dir, name+".m4a")
+			encodeWithFFmpeg(t, wav, full, codec, "-movflags", "+faststart")
+			cases = append(cases,
+				shortClip{name: name, path: full},
+				shortClip{name: name + "-cut60", path: cutBytes(t, dir, full, name+"-cut60.m4a", 0.6), unreadable: true, truncated: true},
 			)
 		}
 	}
@@ -151,12 +174,16 @@ func encodeWithSox(t *testing.T, wav, dst string) {
 
 func encodeWithFFmpeg(t *testing.T, wav, dst, codec string, extra ...string) {
 	t.Helper()
-	args := []string{"-y", "-hide_banner", "-loglevel", "error", "-i", wav, "-c:a", codec}
-	args = append(args, extra...)
-	args = append(args, dst)
+	runFFmpeg(t, append(append([]string{"-i", wav, "-c:a", codec}, extra...), dst)...)
+}
+
+// runFFmpeg makes a fixture with the host's ffmpeg.
+func runFFmpeg(t *testing.T, args ...string) {
+	t.Helper()
+	args = append([]string{"-y", "-hide_banner", "-loglevel", "error"}, args...)
 	cmd := exec.Command(resolveBin(ffmpegLookPath, "ffmpeg"), args...)
 	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("ffmpeg %s: %v\n%s", codec, err, out)
+		t.Fatalf("ffmpeg %q: %v\n%s", args, err, out)
 	}
 }
 
