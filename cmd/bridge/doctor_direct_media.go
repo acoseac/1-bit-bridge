@@ -62,7 +62,7 @@ func doctorDirectMedia(cfg *config.Config) func(context.Context) []doctor.Check 
 		if directMediaDoctorTrust.BridgeUID != nil {
 			uid = *directMediaDoctorTrust.BridgeUID
 		}
-		c := directMediaCheck(cfg, s, uid == 0, "a reading taken now: ", time.Now())
+		c := freshDirectMediaCheck(cfg, s, uid == 0, time.Now())
 		if note != "" {
 			c.Summary += "; " + note
 			if c.Status == doctor.OK {
@@ -75,6 +75,19 @@ func doctorDirectMedia(cfg *config.Config) func(context.Context) []doctor.Check 
 		}
 		return append([]doctor.Check{c}, directMediaSignerCheck(ctx, cfg, signerNotAskedHere(cfg), signer.Health)...)
 	}
+}
+
+// freshDirectMediaCheck is directMediaCheck's line for s, bridge doctor's own
+// reading, taken at now. Where that says that new requests ask for no
+// library hold, this adds that it goes by the files as they are now: a fresh
+// reader has no version to compare a policy with, so it can take one that a
+// running serve did not, an earlier one's cutoff still in force there.
+func freshDirectMediaCheck(cfg *config.Config, s *directmedia.Snapshot, root bool, now time.Time) doctor.Check {
+	c := directMediaCheck(cfg, s, root, "a reading taken now: ", now)
+	if s.HoldNotAsked(holdByCutoffAlone(cfg)) {
+		c.Summary += "; this goes by the files as they are now: what a running serve goes by is on the console's Diagnostics page"
+	}
+	return c
 }
 
 // directMediaSignerCheckName is the doctors' line for the signer (backlog
@@ -251,9 +264,11 @@ type servingDirectMedia func(current *config.Config) func(context.Context) []doc
 // servingDirectMediaCheck is the console doctor's direct-media line in the
 // serving process: the snapshot serve's own reader last published (snapshot,
 // readerSnapshot's), judged at now() when the console asks, so a snapshot a
-// stopped watcher left is never shown healthy, beside the settings serve
-// started with (boot), whatever the file says now, which serve reads at its
-// next start alone. snapshot is nil where serve started no reader (the three
+// stopped watcher left reads unhealthy once what it says is no longer
+// current: an active hold past ConfirmBound, the policy past its validUntil,
+// which is the only bound where no hold is asked. Beside it stand the
+// settings serve started with (boot), whatever the file says now, which
+// serve reads at its next start alone. snapshot is nil where serve started no reader (the three
 // switches off at its start), a branch of its own: no line, or, where the
 // settings read now turn a switch on, a warn that this takes effect at
 // the next start. With a reader, settings read now that differ from boot's
@@ -318,12 +333,14 @@ func sameDirectMediaSettings(a, b *config.Config) bool {
 // bridge does not know, no policy, a stale or unvouched one beside a migrated
 // marker, a newest policy not taken beside one in force that is stale or
 // unvouched, a policy in a state this bridge does not know, a library hold
-// that cannot be read, read active and now unconfirmed, held for a lapse
-// alone under the hosted-tenant hold and now unconfirmed, or in a state this
-// bridge does not know; a warn for a marker not taken, a newest policy not
-// taken beside one in force and current, and a library held (a hosted lapse
-// said confirmed) or being deleted; ok otherwise. It names settings and
-// states, never a path or a value.
+// that cannot be read (but one missing that no new request asks,
+// Snapshot.HoldNotAsked, which is said and is no failure), read active and
+// now unconfirmed, held for a lapse alone under the hosted-tenant hold and
+// now unconfirmed, or in a state this bridge does not know; a warn for a
+// marker not taken, a newest policy not taken beside one in force and
+// current, and a library held (a hosted lapse said confirmed) or being
+// deleted; ok otherwise. It names settings and states, never a path or a
+// value.
 func directMediaCheck(cfg *config.Config, s *directmedia.Snapshot, root bool, reading string, now time.Time) doctor.Check {
 	c := doctor.Check{Name: directMediaCheckName, Status: doctor.OK}
 	var said []string
@@ -461,6 +478,10 @@ func directMediaCheck(cfg *config.Config, s *directmedia.Snapshot, root bool, re
 	case directmedia.HoldDeleting:
 		warn("the library is being deleted", "the control plane deletes the library")
 	case directmedia.HoldUnknown:
+		if s.HoldNotAsked(holdByCutoffAlone(cfg)) {
+			said = append(said, "no library hold; with these settings new requests ask for none")
+			break
+		}
 		fail("the library hold cannot be read"+reasonOf(h.Reason),
 			"the control plane writes libraryhold.json into the state directory, and again at least every minute")
 	default:

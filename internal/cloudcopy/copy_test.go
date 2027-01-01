@@ -131,8 +131,8 @@ func TestThePagesOfACopy(t *testing.T) {
 		names = append(names, "Music/"+name)
 	}
 	h.Plan("Music")
-	h.Ready()
-	if _, err := h.CopyPage(cloudcopy.OutcomeSameSize, ""); !errors.Is(err, cloudcopy.ErrNoCopy) {
+	plan, _ := h.Ready()
+	if _, err := h.CopyPage(plan.ID, cloudcopy.OutcomeSameSize, ""); !errors.Is(err, cloudcopy.ErrNoCopy) {
 		t.Errorf("beside a plan alone, the files of a copy are answered %v", err)
 	}
 	const same = 401
@@ -142,16 +142,16 @@ func TestThePagesOfACopy(t *testing.T) {
 	passing(h)
 	h.Begin()
 	st, _ := h.Finishes(cloudcopy.Fates{cloudcopy.OutcomeSameSize: names[:same], cloudcopy.OutcomeOther: names[same:]})
-	page, err := h.CopyPage(cloudcopy.OutcomeSameSize, "")
+	page, err := h.CopyPage(st.PlanID, cloudcopy.OutcomeSameSize, "")
 	if err != nil || len(page.Files) != 200 || page.Next == "" {
 		t.Fatalf("the first page has %d files, next %q (%v)", len(page.Files), page.Next, err)
 	}
-	if last, err := h.CopyPage(cloudcopy.OutcomeOther, ""); err != nil || len(last.Files) != 200 || last.Next != "" {
+	if last, err := h.CopyPage(st.PlanID, cloudcopy.OutcomeOther, ""); err != nil || len(last.Files) != 200 || last.Next != "" {
 		t.Errorf("a full page that is the last has %d files, next %q (%v)", len(last.Files), last.Next, err)
 	}
 	gone, cancel := context.WithCancel(t.Context())
 	cancel()
-	if got, err := h.Job.CopyFiles(gone, cloudcopy.OutcomeSameSize, ""); !errors.Is(err, context.Canceled) || len(got.Files) != 0 {
+	if got, err := h.Job.CopyFiles(gone, st.PlanID, cloudcopy.OutcomeSameSize, ""); !errors.Is(err, context.Canceled) || len(got.Files) != 0 {
 		t.Errorf("a page that cannot be read is answered %v and %d files", err, len(got.Files))
 	}
 	for _, c := range []struct {
@@ -170,8 +170,15 @@ func TestThePagesOfACopy(t *testing.T) {
 		{cloudcopy.OutcomeSameSize, "another-1", cloudcopy.ErrNoCopy},
 		{cloudcopy.OutcomeCopied, page.Next, nil}, // whatever that file has become since the page
 	} {
-		if got, err := h.CopyPage(c.outcome, c.after); !errors.Is(err, c.want) || len(got.Files) != 0 {
+		if got, err := h.CopyPage(st.PlanID, c.outcome, c.after); !errors.Is(err, c.want) || len(got.Files) != 0 {
 			t.Errorf("the files that are %q after %q are answered %v and %d files, want %v", c.outcome, c.after, err, len(got.Files), c.want)
+		}
+	}
+	for name, want := range map[string]error{"": cloudcopy.ErrNoGroup, "another": cloudcopy.ErrNoCopy} {
+		for _, after := range []string{"", page.Next} {
+			if got, err := h.CopyPage(name, cloudcopy.OutcomeSameSize, after); !errors.Is(err, want) || len(got.Files) != 0 {
+				t.Errorf("the files of the copy %q after %q are answered %v and %d files, want %v", name, after, err, len(got.Files), want)
+			}
 		}
 	}
 	var copied []string
@@ -188,8 +195,15 @@ func TestThePagesOfACopy(t *testing.T) {
 	}
 	before := func(when string) {
 		t.Helper()
-		if got, err := h.CopyPage(cloudcopy.OutcomeSameSize, page.Next); !errors.Is(err, cloudcopy.ErrNoCopy) || len(got.Files) != 0 {
-			t.Errorf("%s a page of the copy before is answered %v and %d files", when, err, len(got.Files))
+		for _, after := range []string{"", page.Next} { // the first page as well as the next
+			if got, err := h.CopyPage(st.PlanID, cloudcopy.OutcomeSameSize, after); !errors.Is(err, cloudcopy.ErrNoCopy) || len(got.Files) != 0 {
+				t.Errorf("%s a page of the copy before, after %q, is answered %v and %d files", when, after, err, len(got.Files))
+			}
+		}
+		if now := h.Copy().PlanID; now != "" { // and the place behind one of its files is none in this one
+			if got, err := h.CopyPage(now, cloudcopy.OutcomeSameSize, page.Next); !errors.Is(err, cloudcopy.ErrNoCopy) || len(got.Files) != 0 {
+				t.Errorf("%s the place of the copy before is answered %v and %d files", when, err, len(got.Files))
+			}
 		}
 	}
 	another("601.flac")
@@ -289,15 +303,15 @@ func TestTheLogOfACopy(t *testing.T) {
 	h.Pauses("library-full", "")
 	s.on(nil)
 	held := s.holds("commit")
-	press(t, func() error { return h.Job.ResumeCopy(t.Context(), h.Here()) })
+	press(t, func() error { return h.Resume(t.Context()) })
 	cloudcopy.Within(t, held.Here, "the commit")
-	press(t, func() error { return h.Job.PauseCopy(t.Context()) })
-	press(t, func() error { return h.Job.PauseCopy(t.Context()) })
+	press(t, func() error { return h.Pause(t.Context()) })
+	press(t, func() error { return h.Pause(t.Context()) })
 	h.Stop()
 	h.Again()
 	h.Idles()
 	held = s.holds("commit")
-	press(t, func() error { return h.Job.ResumeCopy(t.Context(), h.Here()) })
+	press(t, func() error { return h.Resume(t.Context()) })
 	cloudcopy.Within(t, held.Here, "the commit")
 	h.Stop()
 	h.Again()
@@ -316,18 +330,18 @@ func TestTheLogOfACopy(t *testing.T) {
 	h.Idles()
 	lines := own()
 	want := []string{
-		"INFO cloud copy: This bridge is copying what the plan says to your library in 1-bit Cloud. It changes and removes nothing at home. component=cloudcopy state=running reason=",
+		"INFO cloud copy: This bridge is copying what you chose to your library in 1-bit Cloud. Nothing at home is changed or removed. component=cloudcopy state=running reason=",
 		"INFO cloud copy: The copy is waiting. Your library in 1-bit Cloud cannot be reached. component=cloudcopy state=waiting reason=unreachable kind=not-reached cause=connection",
-		"INFO cloud copy: This bridge is copying what the plan says",
+		"INFO cloud copy: This bridge is copying what you chose",
 		"INFO cloud copy: The copy is waiting. Your library in 1-bit Cloud cannot take files at the moment. component=cloudcopy state=waiting reason=library-cannot-now kind=not-available cause=storage_unavailable",
 		"WARN cloud copy: The copy is paused. Your library in 1-bit Cloud has no room for the next files.",
-		"INFO cloud copy: This bridge is copying what the plan says",
+		"INFO cloud copy: This bridge is copying what you chose",
 		"INFO cloud copy: The copy is paused. component=cloudcopy state=paused reason=",
-		"INFO cloud copy: This bridge is copying what the plan says",
-		"INFO cloud copy: This bridge is copying what the plan says", // after its restart
-		"INFO cloud copy: The copy has come to its end. What became of each file is said below. component=cloudcopy state=finished reason=",
-		"INFO cloud copy: This bridge is copying what the plan says", // of the next plan
-		"WARN cloud copy: The copy has stopped before its end. ",
+		"INFO cloud copy: This bridge is copying what you chose",
+		"INFO cloud copy: This bridge is copying what you chose", // after its restart
+		"INFO cloud copy: The copy has finished. Below you see what was copied and what was not. component=cloudcopy state=finished reason=",
+		"INFO cloud copy: This bridge is copying what you chose", // of the next plan
+		"WARN cloud copy: The copy stopped before it was done. ",
 	}
 	if !slices.EqualFunc(lines, want, func(line, want string) bool { return strings.Contains(line, want) }) {
 		t.Errorf("the log has\n%s\nwant\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))

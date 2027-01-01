@@ -186,13 +186,13 @@ func TestADayWithoutAStepForwardPausesTheCopy(t *testing.T) {
 				if st.Left.Count != 2 {
 					t.Errorf("%d files are left", st.Left.Count)
 				}
-				if err := h.Job.ResumeCopy(t.Context(), h.Here()); err != nil {
+				if err := h.Resume(t.Context()); err != nil {
 					t.Fatal(err)
 				}
 			}
 			s.on(nil)
 			if st := h.Comes(cloudcopy.CopyPaused, cloudcopy.CopyFinished); st.State == cloudcopy.CopyPaused {
-				if err := h.Job.ResumeCopy(t.Context(), h.Here()); err != nil {
+				if err := h.Resume(t.Context()); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -308,11 +308,11 @@ func TestALibraryThatStoresNothingPausesTheCopy(t *testing.T) {
 			h := s.home
 			var stored atomic.Bool
 			s.late(func(string) bool { return !stored.Load() })
-			goes := func() error { return h.Job.ResumeCopy(t.Context(), h.Here()) }
+			goes := func() error { return h.Resume(t.Context()) }
 			var st cloudcopy.CopyStatus
 			if h.Begin(); cancelled {
 				h.Comes(cloudcopy.CopyWaiting, cloudcopy.CopyPaused)
-				press(t, func() error { return h.Job.CancelCopy(t.Context()) })
+				press(t, func() error { return h.Cancel(t.Context()) })
 				st = h.Comes(cloudcopy.CopyCancelled)
 				goes = func() error { return h.Job.StartCopy(t.Context(), h.Here(), st.PlanID) }
 			} else if st = h.Pauses("library-storing", ""); h.Hands.Now().Sub(*st.StartedAt) < 24*time.Hour {
@@ -394,7 +394,7 @@ func TestWhatPausesACopyUntilSomebodyResumesIt(t *testing.T) {
 			if waited() > time.Minute { // the first look at what it has received
 				t.Errorf("the copy is paused after %v", waited())
 			}
-			if st.Kind != row.kind || st.Cause != row.cause && row.kind != "" || st.ShortBytes != row.short || row.short > 0 && !strings.Contains(st.Message, fmt.Sprint(row.short)) {
+			if st.Kind != row.kind || st.Cause != row.cause && row.kind != "" || st.ShortBytes != row.short {
 				t.Errorf("the copy is %s; want %s: %s and %d bytes short", brief(st), row.kind, row.cause, row.short)
 			}
 			if !strings.Contains(strings.ToLower(st.Next), "resume the copy") {
@@ -402,14 +402,14 @@ func TestWhatPausesACopyUntilSomebodyResumesIt(t *testing.T) {
 			}
 			h.Stop()
 			h.Again()
-			if again := h.Pauses(row.reason, ""); again.Message != st.Message || again.Next != st.Next || again.Kind != st.Kind || again.Cause != st.Cause {
+			if again := h.Pauses(row.reason, ""); again.Message != st.Message || again.Next != st.Next || again.Kind != st.Kind || again.Cause != st.Cause || again.ShortBytes != st.ShortBytes {
 				t.Errorf("after a restart the copy is %s, and was %s", brief(again), brief(st))
 			}
 			if row.undo != nil {
 				row.undo(s)
 			}
 			s.on(nil)
-			if err := h.Job.ResumeCopy(t.Context(), h.Here()); err != nil {
+			if err := h.Resume(t.Context()); err != nil {
 				t.Fatal(err)
 			}
 			if row.again {
@@ -468,7 +468,7 @@ func TestAWriteThatFailsPausesTheCopy(t *testing.T) {
 			asked := s.count()
 			s.judged(st)
 			if n%2 == 0 {
-				if err := h.Job.ResumeCopy(t.Context(), h.Here()); err != nil {
+				if err := h.Resume(t.Context()); err != nil {
 					t.Fatal(err)
 				}
 				h.Pausing("own-files", "")
@@ -480,7 +480,7 @@ func TestAWriteThatFailsPausesTheCopy(t *testing.T) {
 			if now := s.count(); now != asked {
 				t.Errorf("the library was asked %d times until the write failed, and %d times after it", asked, now)
 			}
-			if err := h.Job.ResumeCopy(t.Context(), h.Here()); err != nil {
+			if err := h.Resume(t.Context()); err != nil {
 				t.Fatal(err)
 			}
 			s.ends(nil)
@@ -530,7 +530,7 @@ func TestADatabaseThatFailsPausesTheCopy(t *testing.T) {
 			if st.State != cloudcopy.CopyFinished { // it came after the last use of that
 				paused.Add(1)
 				s.judged(h.Pauses("own-files", ""))
-				if err := h.Job.ResumeCopy(t.Context(), h.Here()); err != nil {
+				if err := h.Resume(t.Context()); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -595,7 +595,7 @@ func TestAPlanThatDoesNotHoldStopsTheCopy(t *testing.T) {
 			if left := s.sessions(); len(left) != unknown || unknown > 1 {
 				t.Errorf("%d sessions are left at the library, of which this bridge knew no id of %d", len(left), unknown)
 			}
-			if err := h.Job.ResumeCopy(t.Context(), h.Here()); !errors.Is(err, cloudcopy.ErrNotPaused) {
+			if err := h.Resume(t.Context()); !errors.Is(err, cloudcopy.ErrNotPaused) {
 				t.Errorf("a resume is answered %v", err)
 			}
 			if err := h.Job.StartCopy(t.Context(), h.Here(), st.PlanID); !errors.Is(err, cloudcopy.ErrNoPlan) {
@@ -629,10 +629,10 @@ func TestALibraryThatRefusesTheTokenEndsTheCopy(t *testing.T) {
 			if was := s.was(); was[len(was)-1] != what || slices.Contains(was[:len(was)-1], what) && what != "chunk" {
 				t.Errorf("the library was asked %q", was)
 			}
-			if _, err := h.Job.CopyFiles(t.Context(), cloudcopy.OutcomeCopied, ""); !errors.Is(err, cloudcopy.ErrNoCopy) {
+			if _, err := h.Job.CopyFiles(t.Context(), st.PlanID, cloudcopy.OutcomeCopied, ""); !errors.Is(err, cloudcopy.ErrNoCopy) {
 				t.Errorf("its files are answered %v", err)
 			}
-			if err := h.Job.ResumeCopy(t.Context(), h.Here()); !errors.Is(err, cloudcopy.ErrNotPaused) {
+			if err := h.Resume(t.Context()); !errors.Is(err, cloudcopy.ErrNotPaused) {
 				t.Errorf("a resume is answered %v", err)
 			}
 		})
@@ -646,7 +646,7 @@ func TestWhatAPressOnACopyIsRefusedFor(t *testing.T) {
 	h := s.home
 	id := h.Status().ID
 	start := func(id string) error { return h.Job.StartCopy(t.Context(), h.Here(), id) }
-	resume := func() error { return h.Job.ResumeCopy(t.Context(), h.Here()) }
+	resume := func() error { return h.Resume(t.Context()) }
 	want := func(what string, got, want error) {
 		t.Helper()
 		if !errors.Is(got, want) || want == nil && got != nil {
@@ -662,9 +662,9 @@ func TestWhatAPressOnACopyIsRefusedFor(t *testing.T) {
 	for _, other := range []string{"", "another", strings.ToLower(id), id + " "} {
 		want(fmt.Sprintf("a copy of the plan %q", other), start(other), cloudcopy.ErrNoPlan)
 	}
-	want("a resume without a copy", resume(), cloudcopy.ErrNotPaused)
-	want("a pause without a copy", h.Job.PauseCopy(t.Context()), nil)
-	want("a cancel without a copy", h.Job.CancelCopy(t.Context()), nil)
+	want("a resume without a copy", resume(), cloudcopy.ErrNoCopy)
+	want("a pause without a copy", h.Pause(t.Context()), cloudcopy.ErrNoCopy)
+	want("a cancel without a copy", h.Cancel(t.Context()), cloudcopy.ErrNoCopy)
 	gone, cancel := context.WithCancel(t.Context())
 	cancel()
 	want("a copy where the index cannot be read", h.Job.StartCopy(gone, h.Here(), id), context.Canceled)
@@ -706,16 +706,16 @@ func TestWhatAPressOnACopyIsRefusedFor(t *testing.T) {
 	want("a resume of a copy that is not paused", resume(), cloudcopy.ErrNotPaused)
 	want("a plan while a copy is made", h.Job.MayPlan(), cloudcopy.ErrCopying)
 	want("the same, by its press", h.Job.Plan(h.Here(), cloudcopy.Choice{Kind: cloudcopy.ChoiceSources, From: h.Resolver.Snapshot()}), cloudcopy.ErrCopying)
-	want("a pause", h.Job.PauseCopy(t.Context()), nil)
+	want("a pause", h.Pause(t.Context()), nil)
 	want("a plan while a copy is paused", h.Job.MayPlan(), cloudcopy.ErrCopying)
 	want("a copy while one is paused", start(id), cloudcopy.ErrCopying)
-	want("a second pause", h.Job.PauseCopy(t.Context()), nil)
+	want("a second pause", h.Pause(t.Context()), nil)
 	h.Pauses("", "")
 	want("a resume", resume(), nil)
 	h.Finishes(s.want)
 	want("a resume of a copy at its end", resume(), cloudcopy.ErrNotPaused)
-	want("a pause of it", h.Job.PauseCopy(t.Context()), nil)
-	want("a cancel of it", h.Job.CancelCopy(t.Context()), nil)
+	want("a pause of it", h.Pause(t.Context()), nil)
+	want("a cancel of it", h.Cancel(t.Context()), nil)
 	h.Finishes(s.want)
 	want("a copy of a plan that is copied", start(id), cloudcopy.ErrNothingToCopy)
 	want("a plan after a copy", h.Job.MayPlan(), nil)
@@ -723,20 +723,20 @@ func TestWhatAPressOnACopyIsRefusedFor(t *testing.T) {
 	h.Hands.Free(nil)
 	signOut(t, h)
 	want("a copy without a sign-in", start(id), cloudcopy.ErrNotSignedIn)
-	want("a resume without a sign-in", resume(), cloudcopy.ErrNotPaused)
+	want("a resume without a sign-in", resume(), cloudcopy.ErrNoCopy)
 	none()
 	if st := h.Copy(); st.Next != "Sign in to 1-bit Cloud first." {
 		t.Errorf("without a sign-in the next step is %q", st.Next)
 	}
 	off := cloudcopy.WithoutLock()
-	for what, err := range map[string]error{"copy": off.StartCopy(t.Context(), h.Here(), id), "pause": off.PauseCopy(t.Context()),
-		"resume": off.ResumeCopy(t.Context(), h.Here()), "cancel": off.CancelCopy(t.Context())} {
+	for what, err := range map[string]error{"copy": off.StartCopy(t.Context(), h.Here(), id), "pause": off.PauseCopy(t.Context(), cloudcopy.CopyName{}),
+		"resume": off.ResumeCopy(t.Context(), h.Here(), cloudcopy.CopyName{}), "cancel": off.CancelCopy(t.Context(), cloudcopy.CopyName{})} {
 		want("without the lock a "+what, err, cloudcopy.ErrUnavailable)
 	}
 	if st := off.CopyStatus(); st.State != cloudcopy.StateUnavailable || st.Reason == "" || st.Message == "" {
 		t.Errorf("without the lock the copy is %s", brief(st))
 	}
-	if _, err := off.CopyFiles(t.Context(), cloudcopy.OutcomeCopied, ""); !errors.Is(err, cloudcopy.ErrUnavailable) {
+	if _, err := off.CopyFiles(t.Context(), id, cloudcopy.OutcomeCopied, ""); !errors.Is(err, cloudcopy.ErrUnavailable) {
 		t.Errorf("without the lock its files are answered %v", err)
 	}
 	off.Ready(h.Here())

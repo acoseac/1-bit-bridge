@@ -476,24 +476,32 @@ libraryName: "My Music Library"
 #   receiverProofFile: "/srv/bridge-proof/proof.json"
 #   receiverMaxBacklogBytes: 21474836480   # 20 GiB
 
-# cloudCopy: for a bridge at home whose owner has a library in 1-bit Cloud. With
-#   enabled on, the console can sign this bridge in there: it asks
+# cloudCopy: for a bridge at home whose owner has a library in 1-bit Cloud. The
+#   console's page "1-bit Cloud" can sign this bridge in there: it asks
 #   https://cloud.1-bit.app for a code, which the owner approves in the 1-bit
 #   app, and then holds a permission that can only add music to that library.
-#   It then shows what a copy of the music there would take and whether that
-#   fits, and copies it when it is asked to. A copy changes and removes no file
-#   here. The console has no page for this yet. The bridge asks the service
-#   nothing before somebody starts a sign-in in the console, and a demo bridge
-#   never does. The permission is kept in cloud-copy.json in dataDir, which no
-#   backup holds.
-#   Sign out before turning this off: off, the bridge asks the service nothing,
-#   and the permission stays in the account.
-#   Off by default. Read at start-up: a change takes a restart. A release from
-#   before this key refuses a file that writes it: delete the key before rolling
-#   back to one. BRIDGE_CLOUD_COPY_ENABLED sets it too, and costs no rollback.
+#   The page then shows what a copy of the music there would take and whether
+#   that fits, and copies it when it is asked to. A copy changes and removes no
+#   file here. The bridge asks the service nothing before somebody starts a
+#   sign-in on that page. The permission is kept in cloud-copy.json in dataDir,
+#   which no backup holds.
+#   On by default; enabled: false takes the page away. Read at start-up: a
+#   change takes a restart. Sign out before turning it off: off, the bridge asks
+#   the service nothing, and the permission stays in the account.
+#   Whatever this says, it is never on where the bridge can be a library in
+#   1-bit Cloud itself: one that a control plane runs (any entry in
+#   deployment.managedControls, or cloudCopyEnabled in managedSettings), one
+#   with direct media, a mirror of another bridge, and one with upload.receiver
+#   on. Nor is it on a demo bridge. Where managedSettings lists other settings
+#   alone, only a written enabled: true turns it on.
+#   A release from before this key refuses a file that writes it, on or off.
+#   The bridge never writes it by itself: if you did, delete the block before
+#   rolling back to such a release.
+#   BRIDGE_CLOUD_COPY_ENABLED sets it too, and costs no rollback; a value that
+#   reads as neither on nor off is off.
 #   README, "Signing in to 1-bit Cloud", has the rest.
 # cloudCopy:
-#   enabled: true
+#   enabled: false
 
 # demo: read-only public demo posture (the bridge.1-bit.app fixture the
 #   iOS app's "Add demo bridge" action points at). When enabled, playlist

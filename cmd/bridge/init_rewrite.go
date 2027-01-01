@@ -110,6 +110,15 @@ import (
 //     run says so and that the check is on now (priorUpdate,
 //     warnUpdateNotKept). The auto-installer's own settings are features and
 //     cadences, and take the overwrite below.
+//   - cloudCopy.enabled, off or on, in either posture (backlog B2059), as the
+//     file writes it: an off is the operator's opt-out of copying music to
+//     1-bit Cloud, which the default, on, would turn back on without a word,
+//     and an on counts where nothing written does not, on a bridge whose
+//     environment names a setting that a control plane decides (a file that
+//     names one is not rewritten). A file without the key gets none, which a
+//     release from before the key would refuse to start with. One that does
+//     not read is not kept, and the run says so and that the copying is
+//     offered without it (priorCloudCopy, warnCloudCopyNotKept).
 //
 // Everything else is this run's value or the default, which is the
 // documented overwrite: features and cadences. The ports are kept under
@@ -157,6 +166,9 @@ type priorInstallFile struct {
 	// Update is the update block's check switch, which a rewrite keeps where
 	// the file writes it off (priorUpdate).
 	Update priorUpdate `yaml:"update"`
+	// CloudCopy is the cloudCopy block's switch, which a rewrite keeps as the
+	// file writes it (priorCloudCopy).
+	CloudCopy priorCloudCopy `yaml:"cloudCopy"`
 }
 
 // priorUpdate is what a rewrite reads of the update block of the config it
@@ -190,6 +202,37 @@ func (u *priorUpdate) UnmarshalYAML(n *yaml.Node) error {
 	u.CheckEnabled, notKept = readPriorSwitch("update.checkEnabled", &each.CheckEnabled)
 	if notKept != "" {
 		u.notKept = append(u.notKept, notKept)
+	}
+	return nil
+}
+
+// priorCloudCopy is what a rewrite reads of the cloudCopy block of the config
+// it replaces: its switch (backlog B2059), read on its own and never failing
+// the file's decode, as priorUpdate reads the update check's. Its exported
+// field's yaml key and type are config.CloudCopyConfig's
+// (TestPriorInstallTagsAreConfigs).
+type priorCloudCopy struct {
+	Enabled *bool `yaml:"enabled"`
+	// notKept is a line for the switch, or the block, the rewrite does not
+	// keep.
+	notKept []string
+}
+
+// UnmarshalYAML reads the block and its switch as priorUpdate's reads its own.
+// It never returns an error.
+func (c *priorCloudCopy) UnmarshalYAML(n *yaml.Node) error {
+	var each struct {
+		Enabled yaml.Node `yaml:"enabled"`
+	}
+	if err := n.Decode(&each); err != nil {
+		c.notKept = []string{fmt.Sprintf("cloudCopy (line %d): it does not read as a block of settings, "+
+			"so its switch is not kept", n.Line)}
+		return nil
+	}
+	var notKept string
+	c.Enabled, notKept = readPriorSwitch("cloudCopy.enabled", &each.Enabled)
+	if notKept != "" {
+		c.notKept = append(c.notKept, notKept)
 	}
 	return nil
 }
@@ -560,10 +603,11 @@ func managedControlsSaid(d config.DeploymentConfig) string {
 // keepFromPrior sets on cfg what a rewrite keeps from prior that has not
 // reached it already: the TLS pair, the enrichment switches and the update
 // check's written off, the enrich bases Load takes that are not the default,
-// and a loopback install's custom endpoints on a loopback rewrite. The data
-// dir, the roots and the name reach cfg through baseConfig: initCmd decides
-// the first two before the preflight, which uses the data dir, and the name
-// at its prompt. It reports whether it kept the endpoints, for printKept.
+// 1-bit Cloud's switch as it is written, and a loopback install's custom
+// endpoints on a loopback rewrite. The data dir, the roots and the name reach
+// cfg through baseConfig: initCmd decides the first two before the preflight,
+// which uses the data dir, and the name at its prompt. It reports whether it
+// kept the endpoints, for printKept.
 func keepFromPrior(cfg *config.Config, prior *priorInstallFile) (endpointsKept bool) {
 	if prior == nil {
 		return false
@@ -574,6 +618,7 @@ func keepFromPrior(cfg *config.Config, prior *priorInstallFile) (endpointsKept b
 	cfg.Enrich.MusicBrainzBaseURL = prior.Enrich.MusicBrainzBaseURL
 	cfg.Enrich.CoverArtBaseURL = prior.Enrich.CoverArtBaseURL
 	cfg.Update.CheckEnabled = optedOut(prior.Update.CheckEnabled)
+	cfg.CloudCopy.Enabled = prior.CloudCopy.Enabled
 	if cfg.IsPublic() || !prior.loopback() || len(prior.CustomEndpoints) == 0 {
 		return false
 	}
@@ -836,6 +881,10 @@ func printKept(w io.Writer, cfg *config.Config, initDataDir string, rootsKept, n
 	// Nor the update check's switch, so one in cfg was kept, off (optedOut).
 	if cfg.Update.CheckEnabled != nil {
 		add("update.checkEnabled", strconv.FormatBool(*cfg.Update.CheckEnabled))
+	}
+	// Nor 1-bit Cloud's, so one in cfg was kept, off or on.
+	if cfg.CloudCopy.Enabled != nil {
+		add("cloudCopy.enabled", strconv.FormatBool(*cfg.CloudCopy.Enabled))
 	}
 	if len(lines) == 0 {
 		return
@@ -1253,4 +1302,20 @@ func warnUpdateNotKept(w io.Writer, u priorUpdate) {
 	}
 	fmt.Fprintln(w, "the config did not load with it either. update checks are on now: "+
 		"set update.checkEnabled: false in bridge.yaml to turn them off.")
+}
+
+// warnCloudCopyNotKept names, once the rewrite is saved, 1-bit Cloud's switch
+// it could not keep (priorCloudCopy), so it is not dropped without a word, and
+// says what that costs: with nothing written of it the copying is offered.
+func warnCloudCopyNotKept(w io.Writer, c priorCloudCopy) {
+	if len(c.notKept) == 0 {
+		return
+	}
+	fmt.Fprintln(w, "warning: the switch of copying to 1-bit Cloud in the config this run replaced does not read, "+
+		"so the rewrite did not keep it:")
+	for _, s := range c.notKept {
+		fmt.Fprintf(w, "  %s\n", s)
+	}
+	fmt.Fprintln(w, "the config did not load with it either. without it the console offers that copying: "+
+		"set cloudCopy.enabled: false in bridge.yaml to turn it off.")
 }

@@ -2,7 +2,6 @@ package cloudcopy
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -37,8 +36,8 @@ var copyOutcomes = []struct {
 	{OutcomeReceived, "On its way: your library has received the file, and has not stored it for good yet."},
 	{OutcomeSameSize, "Not copied and not compared: your library has a file by that name with the same size, which no bridge sent."},
 	{OutcomeOther, "Not copied: your library has another file by that name."},
-	{OutcomeChanged, "Not copied as it is now: the file here has changed since the plan was made. A new plan takes it as it is."},
-	{OutcomeGone, "Not copied: your library had this file when the plan was made, and does not have it now. A new plan sends it."},
+	{OutcomeChanged, "The file here changed after you chose it. Your library may have it as it was before, or not at all. Choose again to check."},
+	{OutcomeGone, "Not copied: your library had this file when you chose it, and does not have it now. Choose again to copy it."},
 	{OutcomeDamaged, "Not copied: it arrived with other bytes, twice."},
 	{OutcomeRefused, "Not copied: your library does not take it."},
 	{OutcomeFailed, "Not copied: your library could not take it in, and trying once more did not help."},
@@ -48,7 +47,7 @@ var copyOutcomes = []struct {
 
 const (
 	copyLeft      = "Files of this copy that nothing became of yet."
-	copyNotPartOf = "Files that the plan does not send, for the reasons that it gives. The copy leaves them alone."
+	copyNotPartOf = "Files that this copy left out from the start."
 )
 
 // Why a copy waits or is paused, beside the reasons of a plan that apply to one.
@@ -62,19 +61,19 @@ const (
 const resume = " Then resume the copy."
 
 var copyWords = map[string]said{
-	CopyNone: {"Nothing is being copied.", "Make a plan, look at what it takes, and start the copy of it."},
-	CopyRunning: {"This bridge is copying what the plan says to your library in 1-bit Cloud. It changes and removes nothing at home.",
+	CopyNone: {"Nothing is being copied.", "Choose what to copy, see what it comes to, and start it."},
+	CopyRunning: {"This bridge is copying what you chose to your library in 1-bit Cloud. Nothing at home is changed or removed.",
 		"You can pause it or cancel it. After a restart it goes on by itself."},
 	CopyWaiting: {"The copy is waiting.", "This bridge goes on by itself as soon as it can."},
-	CopyPausing: {"This bridge is pausing the copy. That is not on its disk yet: until it is, a restart can have the copy go on.",
+	CopyPausing: {"Pausing. Until this is saved on the bridge's disk, a restart can let the copy go on.",
 		"Wait a moment." + checkTheDisk},
 	CopyPaused: {"The copy is paused.", "Resume it, or cancel it."},
-	CopyCancelling: {"This bridge is cancelling the copy. That is not on its disk yet: until it is, a restart can bring the copy back.",
+	CopyCancelling: {"Cancelling. Until this is saved on the bridge's disk, a restart can bring the copy back.",
 		"Wait a moment." + checkTheDisk},
 	CopyCancelled: {"The copy was cancelled. What was copied stays in your library, and files that were on their way may still arrive there.",
-		"Make another plan when you want one."},
-	CopyFinished: {"The copy has come to its end. What became of each file is said below.", "Read it before you remove anything at home."},
-	CopyStopped:  {"The copy has stopped before its end.", ""},
+		"Choose again when you want to."},
+	CopyFinished: {"The copy has finished. Below you see what was copied and what was not.", "Read it before you remove anything at home."},
+	CopyStopped:  {"The copy stopped before it was done.", ""},
 }
 
 // copyReasons are the reasons whose words in stopWords are about a plan, and those
@@ -84,7 +83,7 @@ var copyReasons = map[string]said{
 	reasonNotNow:  {"Your library in 1-bit Cloud cannot take files at the moment.", "Resume the copy later."},
 	reasonStoring: {"Your library has received the last files, and has not stored them for good yet.", "Resume the copy later."},
 	reasonFolder:  {"This bridge could not read the library folder %s.", "Check the disk, and whether this bridge may read the folder." + resume},
-	reasonOver:    {"The sign-in is over, and the copy with it.", "Sign in again, then make a new plan."},
+	reasonOver:    {"The sign-in is over, and the copy with it.", "Sign in again, then choose again."},
 	reasonOwnFiles: {"This bridge could not read or write its own files for the copy: its library's index, or " + PlanFileName + " in its data directory.",
 		"Check that the disk with the data directory is neither full nor read-only." + resume},
 }
@@ -109,9 +108,6 @@ func (h *copyHead) words() said {
 		w.is = "The copy is paused, since it has not moved on for 24 hours."
 	}
 	w.is += " " + strings.ReplaceAll(why.is, "%s", strconv.Quote(h.Folder))
-	if h.Short > 0 {
-		w.is += fmt.Sprintf(" The bytes that it lacks room for: %d.", h.Short)
-	}
 	if h.State != CopyWaiting && h.State != CopyPausing {
 		w.next = why.next
 	}
@@ -212,15 +208,17 @@ type CopyFile struct {
 
 // CopyPage is a part of the files with one outcome.
 type CopyPage struct {
+	Plan    string     `json:"plan"` // the id of the plan whose copy this is of
 	Outcome Outcome    `json:"outcome"`
 	Files   []CopyFile `json:"files"`
 	Next    string     `json:"next,omitempty"` // the after of the next part; none after the last
 }
 
-// CopyFiles is the next files of the copy with this outcome, by name, after the Next of
-// the part before, "" for the first.
-func (j *Job) CopyFiles(ctx context.Context, outcome Outcome, after string) (CopyPage, error) {
-	page := CopyPage{Outcome: outcome, Files: []CopyFile{}}
+// CopyFiles is the next files with this outcome of the copy of the plan called plan, by
+// name, after the Next of the part before, "" for the first. That copy has to be the last
+// one.
+func (j *Job) CopyFiles(ctx context.Context, plan string, outcome Outcome, after string) (CopyPage, error) {
+	page := CopyPage{Plan: plan, Outcome: outcome, Files: []CopyFile{}}
 	if j.broken != "" {
 		return page, ErrUnavailable
 	}
@@ -228,8 +226,8 @@ func (j *Job) CopyFiles(ctx context.Context, outcome Outcome, after string) (Cop
 	for _, o := range copyOutcomes {
 		known = known || o.name == outcome
 	}
-	plan, id, ok := placed(after)
-	if !known || !ok {
+	of, id, ok := placed(after)
+	if !known || !ok || plan == "" {
 		return page, ErrNoGroup
 	}
 	now := func() (*planHead, *planStore) {
@@ -241,7 +239,7 @@ func (j *Job) CopyFiles(ctx context.Context, outcome Outcome, after string) (Cop
 		return j.plans.copy.plan, j.plans.db
 	}
 	h, db := now()
-	if h == nil || after != "" && plan != h.ID {
+	if h == nil || plan != h.ID || after != "" && of != h.ID {
 		return page, ErrNoCopy
 	}
 	files, found, err := db.becameAfter(ctx, h.id, outcome, id, pageOf+1)

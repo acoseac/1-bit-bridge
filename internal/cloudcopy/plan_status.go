@@ -68,7 +68,7 @@ var choiceWords = map[string]string{
 	ChoiceAlbums: "The songs of albums, with the pictures and PDFs in a folder that holds one album alone, and of any other folder its cover. " +
 		"Files with lyrics are not among them.",
 	ChoicePlaylists: "The songs of playlists, each with its folder's cover. Files with lyrics and the playlists themselves are not among them.",
-	ChoiceMixes: "The songs of mixes, as they were when the plan was begun, each with its folder's cover. " +
+	ChoiceMixes: "The songs of mixes, as they were when you chose them, each with its folder's cover. " +
 		"Files with lyrics and the mixes themselves are not among them.",
 }
 
@@ -91,24 +91,24 @@ const (
 	reasonOwnFiles          = "own-files"
 )
 
-const again = " Then make the plan again."
+const again = " Then try again."
 
 var planWords = map[string]said{
-	PlanNone: {"There is no plan of a copy.", "Choose what to copy, and see what it would take."},
-	PlanMaking: {"This bridge is working out what a copy would take. It reads your music and asks your library in 1-bit Cloud, and sends no file.",
+	PlanNone: {"Nothing is chosen yet.", "Choose what to copy. You see what it comes to before any music is sent."},
+	PlanMaking: {"This bridge is looking through your music and asking your library in 1-bit Cloud what it has already. No music is sent yet.",
 		"Wait, or cancel it."},
-	PlanReady:     {"This is what a copy of it takes. A plan itself copies nothing.", ""},
-	PlanCancelled: {"The plan was cancelled.", "Make another when you want one."},
+	PlanReady:     {"Nothing is copied yet.", ""},
+	PlanCancelled: {"Cancelled. No music was sent.", "Choose again when you want to."},
 }
 
 // stopWords says why a plan has stopped. %s is the folder, as the library names
 // it.
 var stopWords = map[string]said{
-	reasonRestarted:     {"This bridge stopped while it was making the plan.", "Make the plan again."},
+	reasonRestarted:     {"This bridge stopped before it knew what would be copied.", "Choose again."},
 	reasonSourceAway:    {"The library folder %s is not there. Its disk or share may not be connected.", "Connect it." + again},
 	reasonSourceChanged: {"The library folder %s became another one while this bridge was reading it.", "Check that its disk or share is connected." + again},
 	reasonSourceEmpty:   {"The library folder %s holds no music. Its disk or share may not be connected.", "Check it." + again},
-	reasonFolder: {"This bridge could not read everything in %s, and a plan without it would leave music out.",
+	reasonFolder: {"This bridge could not read everything in %s, so a copy would leave some of your music out.",
 		"Check the disk, and whether this bridge may read the folder." + again},
 	reasonIncomplete: {"The disk left out music when it listed %s, though it is there.", "Check the disk or the share." + again},
 	reasonNoAnswer:   {"The disk with %s does not answer.", "Check the disk or the share." + again},
@@ -119,15 +119,14 @@ var stopWords = map[string]said{
 	reasonUnreachable:       {"Your library in 1-bit Cloud cannot be reached.", "Check this bridge's internet connection." + again},
 	reasonCertificate: {"The certificate that your library in 1-bit Cloud showed did not pass the check.",
 		"Check this bridge's clock, and whether something on your network opens secure connections." + again},
-	reasonBusy:        {"Your library in 1-bit Cloud is busy.", "Try again later."},
-	reasonFailing:     {"Your library in 1-bit Cloud answered with an error.", "Try again later."},
-	reasonBadAnswer:   {"Your library in 1-bit Cloud gave an answer that this bridge does not understand.", "Update this bridge." + again},
-	reasonOver:        {"The sign-in is over, and the plan with it.", "Sign in again, then make a new plan."},
-	reasonOtherSignIn: {"The plan was made for another sign-in.", "Make a new plan."},
-	reasonOtherFolders: {"The library folders in this bridge's settings have changed since the plan was begun.",
-		"Make a new plan."},
-	reasonRestored: {"This bridge's library was restored from a backup after the plan was begun.", "Make a new plan."},
-	reasonOwnFiles: {"This bridge could not read or write its own files for the plan: its library's index, or " + PlanFileName + " in its data directory.",
+	reasonBusy:         {"Your library in 1-bit Cloud is busy.", "Try again later."},
+	reasonFailing:      {"Your library in 1-bit Cloud answered with an error.", "Try again later."},
+	reasonBadAnswer:    {"Your library in 1-bit Cloud gave an answer that this bridge does not understand.", "Update this bridge." + again},
+	reasonOver:         {"The sign-in is over, and what you chose went with it.", "Sign in again, then choose again."},
+	reasonOtherSignIn:  {"What you chose was for another sign-in.", "Choose again."},
+	reasonOtherFolders: {"The library folders in this bridge's settings have changed since you chose.", "Choose again."},
+	reasonRestored:     {"This bridge's library was restored from a backup after you chose.", "Choose again."},
+	reasonOwnFiles: {"This bridge could not read or write its own files for this: its library's index, or " + PlanFileName + " in its data directory.",
 		"Check that the disk with the data directory is neither full nor read-only." + again + " If that does not help, sign out and sign in again."},
 }
 
@@ -273,8 +272,11 @@ func (h *planHead) status() PlanStatus {
 	}
 	complete := h.Groups[GroupNotOnDisk].Count+h.Groups[GroupUnknown].Count == 0
 	st.Complete = &complete
+	if h.Groups[GroupToSend].Count == 0 {
+		st.Message = "" // which speaks of files that are still to be sent
+	}
 	if !complete {
-		st.Message += " Some of what you chose was not found here, so this is not all of it."
+		st.Message = strings.TrimSpace(st.Message + " Some of what you chose was not found here, so this is not all of it.")
 	}
 	for _, g := range planGroups {
 		st.Groups = append(st.Groups, PlanGroup{Group: g.name, Count: h.Groups[g.name].Count, Bytes: h.Groups[g.name].Bytes, Message: g.is})
@@ -303,7 +305,7 @@ func (h *planHead) room() *PlanRoom {
 	default:
 		short := r.NeededBytes - *r.AvailableBytes
 		r.ShortBytes = &short
-		r.Message = fmt.Sprintf("It does not fit. The bytes that your library lacks room for: %d.", short)
+		r.Message = "There is not enough room in your library. Make room there, or choose less."
 	}
 	return r
 }
@@ -321,6 +323,7 @@ type PlanFile struct {
 
 // PlanPage is a part of a group.
 type PlanPage struct {
+	Plan  string     `json:"plan"` // the id of the plan whose files these are
 	Group string     `json:"group"`
 	Files []PlanFile `json:"files"`
 	Next  string     `json:"next,omitempty"` // the after of the next part; none after the last
@@ -341,10 +344,11 @@ func placed(after string) (plan string, row int64, ok bool) {
 	return plan, row, err == nil && plan != "" && after == placeBehind(plan, row)
 }
 
-// PlanFiles is the next files of a group of the plan that is ready, by name,
-// after the Next of the part before, "" for the first.
-func (j *Job) PlanFiles(ctx context.Context, here Here, group, after string) (PlanPage, error) {
-	page := PlanPage{Group: group, Files: []PlanFile{}}
+// PlanFiles is the next files of a group of the plan called plan, by name, after
+// the Next of the part before, "" for the first. That plan has to be the one that
+// is ready: a list of another is none for whoever looks at this one's figures.
+func (j *Job) PlanFiles(ctx context.Context, here Here, plan, group, after string) (PlanPage, error) {
+	page := PlanPage{Plan: plan, Group: group, Files: []PlanFile{}}
 	if j.broken != "" {
 		return page, ErrUnavailable
 	}
@@ -352,8 +356,8 @@ func (j *Job) PlanFiles(ctx context.Context, here Here, group, after string) (Pl
 	for _, g := range planGroups {
 		known = known || g.name == group
 	}
-	plan, id, ok := placed(after)
-	if !known || !ok {
+	of, id, ok := placed(after)
+	if !known || !ok || plan == "" {
 		return page, ErrNoGroup
 	}
 	epoch, err := here.Store.BackupEpoch(ctx)
@@ -364,7 +368,7 @@ func (j *Job) PlanFiles(ctx context.Context, here Here, group, after string) (Pl
 	lib, _ := j.library()
 	h, db := j.plans.ready, j.plans.db
 	j.mu.Unlock()
-	if h == nil || db == nil || h.stale(lib, here.Resolver.Roots(), epoch) != "" || after != "" && plan != h.ID {
+	if h == nil || db == nil || h.stale(lib, here.Resolver.Roots(), epoch) != "" || plan != h.ID || after != "" && of != h.ID {
 		return page, ErrNoPlan
 	}
 	files, found, err := db.after(ctx, h.id, group, id, pageOf+1)

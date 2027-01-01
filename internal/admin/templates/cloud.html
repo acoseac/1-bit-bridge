@@ -1,0 +1,120 @@
+{{define "content"}}
+{{- /* The page "1-bit Cloud" (backlog B2023): copy music from this bridge to its
+    owner's library there. static/cloud.js draws it from what three requests answer,
+    so nothing here says how things stand. Each part is a card of its own, in the
+    order in which somebody meets them; the copy stands above the choice, so that
+    the last one can be read until the next begins. */ -}}
+<section class="page page-cloud">
+  <h1>1-bit Cloud</h1>
+  {{- with .Data.Shut}}
+  <div class="panel">
+    <p>{{.}}</p>
+  </div>
+  {{- else}}
+  <p class="lede">Copy music from this bridge into your own library in 1-bit Cloud.</p>
+
+  <div id="cloud">
+    {{- /* The one place that is read aloud. It speaks when a state changes, never
+        at a count. */}}
+    <p class="sr-only" id="cloud-says" aria-live="polite"></p>
+    <p class="hint" id="cloud-line" tabindex="-1">Asking this bridge how things stand…</p>
+    <p id="cloud-signed-out" hidden>This console has signed you out. <a href="/login?next=%2Fcloud">Sign in to the console again</a></p>
+    {{- /* What came of a press that was refused. The script puts it above the
+        buttons of the part in which it was pressed. */}}
+    <p class="error" id="cloud-fault" hidden></p>
+
+    <section class="panel" id="cloud-account" aria-labelledby="cloud-account-title" hidden>
+      <h2 id="cloud-account-title" tabindex="-1">Your library in 1-bit Cloud</h2>
+      <p class="cloud-name" id="cloud-name" dir="auto"></p>
+      <p id="cloud-account-message"></p>
+      <p class="cloud-code" id="cloud-code-shown" aria-hidden="true"></p>
+      <p class="sr-only" id="cloud-code-spoken"></p>
+      <p id="cloud-account-next"></p>
+      <p class="hint" id="cloud-code-until"></p>
+      <div class="row-actions">
+        <button type="button" class="btn" id="cloud-sign"></button>
+        <button type="button" class="btn" id="cloud-forget">Forget this sign-in</button>
+      </div>
+    </section>
+
+    <section class="panel" id="cloud-copy" aria-labelledby="cloud-copy-title" hidden>
+      <h2 id="cloud-copy-title" tabindex="-1">The copy</h2>
+      <p id="cloud-copy-message"></p>
+      <p id="cloud-copy-short"></p>
+      <progress id="cloud-bar" aria-label="How far the copy is" hidden></progress>
+      <p class="cloud-sum" id="cloud-copy-sum"></p>
+      <p class="hint" id="cloud-copy-received"></p>
+      <p id="cloud-copy-next"></p>
+      <p class="hint" id="cloud-copy-times"></p>
+      <div id="cloud-copy-choice"></div>
+      <div id="cloud-copy-ends"></div>
+      <div class="row-actions">
+        <button type="button" class="btn" id="cloud-pause"></button>
+        <button type="button" class="btn" id="cloud-stop">Cancel</button>
+        <button type="button" class="btn" id="cloud-again">Copy something else</button>
+      </div>
+    </section>
+
+    <section class="panel" id="cloud-choice" aria-labelledby="cloud-choice-title" hidden>
+      <h2 id="cloud-choice-title" tabindex="-1">What to copy</h2>
+      <form id="cloud-form" autocomplete="off">
+        <fieldset id="cloud-kinds">
+          <legend class="sr-only">What to copy</legend>
+          <label class="cloud-tick"><input type="radio" name="cloud-kind" value="sources" checked> <span>Everything</span></label>
+          <label class="cloud-tick"><input type="radio" name="cloud-kind" value="albums"> <span>Albums</span></label>
+          <label class="cloud-tick"><input type="radio" name="cloud-kind" value="playlists"> <span>Playlists</span></label>
+        </fieldset>
+        <fieldset id="cloud-folders" hidden>
+          <legend>Library folders</legend>
+          {{- range .Data.Folders}}
+          <label class="cloud-tick"><input type="checkbox" value="{{.}}" checked> <bdi>{{.}}</bdi></label>
+          {{- else}}
+          <p>This bridge has no library folder.</p>
+          {{- end}}
+        </fieldset>
+        <fieldset id="cloud-picker" hidden>
+          <legend id="cloud-picker-title"></legend>
+          <details id="cloud-chosen">
+            <summary id="cloud-chosen-title"></summary>
+            <div class="cloud-ticks" id="cloud-chosen-list"></div>
+          </details>
+          <p class="hint warn" id="cloud-wanted" hidden></p>
+          <label><span id="cloud-search-title"></span>
+            <input type="text" id="cloud-search" enterkeyhint="search"></label>
+          <div class="cloud-ticks" id="cloud-list"></div>
+          <p class="hint" id="cloud-list-line"></p>
+          <button type="button" class="btn" id="cloud-list-more" hidden></button>
+        </fieldset>
+        <p>Nothing on this bridge is changed or deleted, and no file in your cloud library is replaced.</p>
+        <p class="hint" id="cloud-make-why">This shows what would be copied, and whether there is room. No music is sent yet. To find out what is there already, this bridge tells your library the files' names and sizes.</p>
+        <div class="row-actions">
+          <button type="submit" class="btn primary" id="cloud-make" aria-describedby="cloud-make-why">See what would be copied</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="panel" id="cloud-plan" aria-labelledby="cloud-plan-title" hidden>
+      <h2 id="cloud-plan-title" tabindex="-1">What would be copied</h2>
+      <p class="hint warn" id="cloud-plan-partial"></p>
+      <p class="cloud-sum" id="cloud-plan-sum"></p>
+      <p id="cloud-plan-compare"></p>
+      <p id="cloud-plan-message"></p>
+      <p id="cloud-plan-progress"></p>
+      <p id="cloud-plan-next"></p>
+      <div id="cloud-plan-choice"></div>
+      <div id="cloud-plan-notes"></div>
+      <details id="cloud-stays">
+        <summary id="cloud-stays-title"></summary>
+        <div id="cloud-stays-groups"></div>
+      </details>
+      <p class="hint" id="cloud-start-why"></p>
+      <div class="row-actions">
+        <button type="button" class="btn primary" id="cloud-start" aria-describedby="cloud-start-why"></button>
+        <button type="button" class="btn" id="cloud-plan-cancel">Cancel</button>
+        <button type="button" class="btn" id="cloud-other"></button>
+      </div>
+    </section>
+  </div>
+  {{- end}}
+</section>
+{{end}}

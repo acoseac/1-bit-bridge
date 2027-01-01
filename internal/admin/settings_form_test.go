@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/acoseac/1-bit-bridge/internal/cloudcopy"
 )
 
 // settingsFieldRe finds every named form control in settings.html.
@@ -99,6 +101,7 @@ func boolPtrT(b bool) *bool { return &b }
 // this exact precedence — tab first, section as the fallback.
 func TestPrimaryNavHighlightsEveryEntry(t *testing.T) {
 	srv, _, _ := newTestServer(t)
+	srv.deps.CloudCopy = cloudcopy.WithoutLock() // without one the menu has no entry for its page
 	for _, tc := range []struct{ path, tab string }{
 		{"/", "player"},
 		{"/stats", "stats"},
@@ -112,6 +115,7 @@ func TestPrimaryNavHighlightsEveryEntry(t *testing.T) {
 		{"/diagnostics", "diagnostics"},
 		{"/history", "history"},
 		{"/output", "output"},
+		{"/cloud", "cloud"},
 	} {
 		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
 		req.RemoteAddr = "127.0.0.1:54321"

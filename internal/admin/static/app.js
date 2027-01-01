@@ -5521,6 +5521,30 @@ function buildSettingsPayload(form, fd, enrichBases, keepUnconfirmed) {
   return body;
 }
 
+// landOnRestart brings the row with the Restart button into the window and holds
+// it there while the page still grows: the endpoints and the certificate are asked
+// for once the page is shown, and their cards came in above the row and pushed it
+// out again. It lets go at the first thing somebody does, when the page is left,
+// and after five seconds.
+function landOnRestart() {
+  const row = document.getElementById("restart-actions");
+  const centre = () => row.scrollIntoView({ block: "center" });
+  centre();
+  const grows = new ResizeObserver(centre);
+  grows.observe(document.querySelector("main"));
+  const over = new AbortController();
+  const letGo = () => {
+    grows.disconnect();
+    clearTimeout(late);
+    over.abort();
+  };
+  const late = setTimeout(letGo, 5000);
+  for (const act of ["keydown", "wheel", "touchstart", "pointerdown"]) {
+    window.addEventListener(act, letGo, { capture: true, passive: true, signal: over.signal });
+  }
+  pageSignal().addEventListener("abort", letGo, { signal: over.signal });
+}
+
 function initSettings() {
   initSettingsTabs();
   // Hide control-plane-owned settings before anything else wires them:
@@ -5614,10 +5638,7 @@ function initSettings() {
     restartBtn.hidden = false;
     // The hash lands before this runs, and the browser won't scroll to
     // an element that was hidden at that moment — do it ourselves.
-    if (location.hash === "#restart-actions") {
-      document.getElementById("restart-actions")
-        ?.scrollIntoView({ block: "center" });
-    }
+    if (location.hash === "#restart-actions") landOnRestart();
   }
 
   // Snapshot the customEndpoints textarea at page-load so the submit
@@ -10015,6 +10036,7 @@ function dispatchPageInit(tab) {
     case "stats": initStats(); break;
     case "library": initLibrary(); break;
     case "upload": initUpload(); break;
+    case "cloud": initCloud(); break;
     case "duplicates": initDuplicates(); break;
     case "jobs": initJobs(); break;
     case "devices": initDevices(); break;
@@ -10258,6 +10280,16 @@ async function boostSwap(url, opts = {}) {
     // match it. (Operator scroll isn't tracked, so popstate lands at the
     // top too — an acceptable default.)
     window.scrollTo({ top: 0 });
+    // An address that names a place on the page goes there, as a full load
+    // does, and the focus goes with it: left on the heading, the next Tab
+    // would scroll back to the top. #main is the skip link's, and the page's
+    // top.
+    const place = location.hash && document.getElementById(location.hash.slice(1));
+    if (place && place !== main) {
+      place.scrollIntoView({ block: "center" });
+      if (place.tabIndex < 0) place.tabIndex = -1; // a row that takes no focus by itself
+      place.focus({ preventScroll: true });
+    }
   }
 
   recycleEventStream();

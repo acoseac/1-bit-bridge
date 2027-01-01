@@ -4344,11 +4344,11 @@ S.TestAFoldedLinkKeepsItsAccessibleName = async () => {
   for (const key of BOTH) await press(key);
   const now = links.map(contentName);
   check("folded, every link's name is the one it had", BOTH.every(isFolded) && same(now, wide), now);
-  check("and none is a label's in place of its content", links.length === 22 && !links.some((a) => a.hasAttribute("aria-label") || a.querySelector("[aria-label]")), links.map((a) => a.attrs));
+  check("and none is a label's in place of its content", links.length === 23 && !links.some((a) => a.hasAttribute("aria-label") || a.querySelector("[aria-label]")), links.map((a) => a.attrs));
   const words = links.map((a) => a.querySelector("span"));
   check("each word is clipped and still has its box", words.every((w) => drawn(w) && clippedAway(w)), words.map((w) => [w?.textContent, drawn(w), !!w && clippedAway(w)]));
   const seen = [...links.map((a) => a.querySelector("svg")), doc.querySelector(".pairing-badge-count"), ...doc.querySelectorAll(".nav-source-dot")];
-  check("each icon, the pairing count and each server's dot are drawn whole", seen.length === 25 && seen.every((n) => drawn(n) && !clippedAway(n)), seen.map((n) => [n?.parentNode.textContent, drawn(n)]));
+  check("each icon, the pairing count and each server's dot are drawn whole", seen.length === 26 && seen.every((n) => drawn(n) && !clippedAway(n)), seen.map((n) => [n?.parentNode.textContent, drawn(n)]));
 };
 
 // theStripsTabStops folds both columns over a space meter with something to

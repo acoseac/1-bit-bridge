@@ -3277,6 +3277,12 @@ type serveOpts struct {
 	// locks, or one that fails, answers. Per invocation for tailscaleCLI's
 	// reason.
 	dataDirTryLock func(*os.File) error
+	// cloudCopyStart stands in for cloudcopy.Start, which reads the sign-in to
+	// 1-bit Cloud and goes on with it at once. Nil in production. A boot test
+	// records the call and starts nothing, so that nothing of it can reach the
+	// account service, whose address is a constant. Per invocation for
+	// tailscaleCLI's reason.
+	cloudCopyStart cloudCopyStart
 	// playerStatePreflight stands in for the player's state preflight
 	// (playerStatePreflight), which serve calls once its data dir is
 	// prepared and its lock tried, whether or not the lock was taken. Nil
@@ -4290,10 +4296,10 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 	directMediaState, directMediaGuard, stopDirectMedia := startDirectMedia(ctx, cfg, opts.directMedia, lockErr == nil)
 	defer stopDirectMedia()
 	// The sign-in to 1-bit Cloud and the copy there (backlog B2023), for the
-	// console's routes: their files are read here, and the stop joins their
-	// goroutines. A copy that the last stop interrupted goes on below, once this
-	// start serves.
-	cloudCopy, stopCloudCopy := startCloudCopy(ctx, cfg, lockErr == nil, dataDirLock)
+	// console, or why this bridge offers neither, decided here once: their files
+	// are read here, and the stop joins their goroutines. A copy that the last stop
+	// interrupted goes on below, once this start serves.
+	cloudCopy, cloudCopyShut, stopCloudCopy := startCloudCopy(ctx, cfg, lockErr == nil, dataDirLock, opts.cloudCopyStart)
 	defer stopCloudCopy()
 	// bgWriters tracks the background goroutines that WRITE the manifest store
 	// (periodic scanner, enricher, fs watcher, atlas harvester, and the admin
@@ -6939,6 +6945,7 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		PlayerOutput:          playerConsole,
 		PlayerControl:         playerControl,
 		CloudCopy:             cloudCopy,
+		CloudCopyShut:         cloudCopyShut,
 		AnalysisSweep:         analysisSweepClosure(analysisSweepState),
 		TriggerAnalysisSweep:  nudgeTriggerClosure(analysisNudge),
 		AnalysisSchemaVersion: analyze.WaveformSchemaVersion,

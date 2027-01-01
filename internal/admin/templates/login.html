@@ -14,10 +14,17 @@
     <img class="brand-mark" src="/static/bridge-mark.png?v=2" alt="" width="40" height="40">
     <span class="name">{{.LibraryName}}</span>
   </div>
-  <h1>Sign in</h1>
-  <p class="login-hint">Admin console for 1-bit Bridge.</p>
+  {{/* .Managed says that somebody else runs this bridge, not that it is a 1-bit
+       Cloud library, so the hint begins with "If", and nothing here says what
+       is managed or about whom. Every other bridge's page stays byte for byte
+       what it was (testdata/login): keep each addition inside an .Managed. */ -}}
+  {{if .Managed}}<h1>Open this library from the 1-bit app</h1>
+  <p class="login-hint">If this is your 1-bit Cloud library: on your iPhone or iPad, open 1-bit, go to Sources, find your library and send its upload link to this computer. The link works once and signs this computer in, so do this only on a computer you trust.</p>{{else}}<h1>Sign in</h1>
+  <p class="login-hint">Admin console for 1-bit Bridge.</p>{{end}}
   {{if .Notice}}<p class="login-notice" role="status">{{.Notice}}</p>{{end}}
-  <form id="login-form" method="post" action="/login">
+  {{if .Managed}}<details class="login-operator">
+  <summary>Operator sign-in</summary>
+  {{end}}<form id="login-form" method="post" action="/login">
     <label for="username">Username</label>
     <input id="username" name="username" type="text" autocomplete="username"
            value="{{.Username}}" required>
@@ -28,7 +35,8 @@
     <button type="submit">Sign in</button>
     <p id="login-error" class="login-error" role="alert" aria-live="polite" hidden></p>
   </form>
-  <p class="login-foot">bridge {{.ServerVersion}}</p>
+  {{if .Managed}}</details>
+  {{end}}<p class="login-foot">bridge {{.ServerVersion}}</p>
 </main>
 <script>
 // Standalone login script — doesn't depend on app.js (the main bundle

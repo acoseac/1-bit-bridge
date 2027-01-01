@@ -58,7 +58,7 @@ func TestAPauseThatTheDiskDoesNotHave(t *testing.T) {
 						}
 					})
 				}
-				press(t, func() error { return h.Job.PauseCopy(t.Context()) })
+				press(t, func() error { return h.Pause(t.Context()) })
 				h.Pausing("", "")
 				if !hangs {
 					h.Waits(5 * time.Second) // before it tries again
@@ -90,7 +90,7 @@ func TestAPauseThatTheDiskDoesNotHave(t *testing.T) {
 				h.Pauses("", "")
 				s.unasked()
 				passing(h)
-				press(t, func() error { return h.Job.ResumeCopy(t.Context(), h.Here()) })
+				press(t, func() error { return h.Resume(t.Context()) })
 				s.ends(nil)
 			})
 		}
@@ -109,19 +109,19 @@ func TestPressesOnACopyThatIsBeingPaused(t *testing.T) {
 		h.Hands.Free(nil)
 		h.Pressed(0)
 		h.Fails(func() error { return errFull })
-		press(t, func() error { return h.Job.PauseCopy(t.Context()) })
+		press(t, func() error { return h.Pause(t.Context()) })
 		h.Pausing("", "")
 		h.Waits(5 * time.Second)
 		return s, h
 	}
 	t.Run("a second pause", func(t *testing.T) {
 		s, h := begins(t)
-		press(t, func() error { return h.Job.PauseCopy(t.Context()) })
+		press(t, func() error { return h.Pause(t.Context()) })
 		h.Waits(5 * time.Second) // it was tried once more, and waits as after the first time
 		h.Pausing("", "")
 		h.Fails(nil)
 		h.Pressed(time.Hour)
-		press(t, func() error { return h.Job.PauseCopy(t.Context()) })
+		press(t, func() error { return h.Pause(t.Context()) })
 		if st := h.Copy(); st.State != cloudcopy.CopyPaused {
 			t.Errorf("once the second pause is answered the copy is %s", brief(st))
 		}
@@ -132,16 +132,16 @@ func TestPressesOnACopyThatIsBeingPaused(t *testing.T) {
 		s, h := begins(t)
 		h.Fails(nil)
 		passing(h)
-		press(t, func() error { return h.Job.ResumeCopy(t.Context(), h.Here()) })
+		press(t, func() error { return h.Resume(t.Context()) })
 		s.ends(nil)
 	})
 	t.Run("a resume that the disk does not take either", func(t *testing.T) {
 		s, h := begins(t)
 		h.Pressed(time.Hour)
-		press(t, func() error { return h.Job.ResumeCopy(t.Context(), h.Here()) })
+		press(t, func() error { return h.Resume(t.Context()) })
 		h.Pausing("own-files", "")
 		h.Waits(5 * time.Second)
-		press(t, func() error { h.Pressed(0); return h.Job.PauseCopy(t.Context()) })
+		press(t, func() error { h.Pressed(0); return h.Pause(t.Context()) })
 		h.Waits(5 * time.Second)
 		h.Pausing("own-files", "") // for the same reason
 		h.Fails(nil)
@@ -149,14 +149,14 @@ func TestPressesOnACopyThatIsBeingPaused(t *testing.T) {
 		h.Pauses("own-files", "")
 		s.unasked()
 		passing(h)
-		press(t, func() error { return h.Job.ResumeCopy(t.Context(), h.Here()) })
+		press(t, func() error { return h.Resume(t.Context()) })
 		s.ends(nil)
 	})
 	t.Run("a cancel", func(t *testing.T) {
 		s, h := begins(t)
 		h.Fails(nil)
 		h.Pressed(time.Hour)
-		press(t, func() error { return h.Job.CancelCopy(t.Context()) })
+		press(t, func() error { return h.Cancel(t.Context()) })
 		if d := disk(t, h); d.State != cloudcopy.CopyCancelled {
 			t.Errorf("the disk has the copy as %q", d.State)
 		}
@@ -219,7 +219,7 @@ func TestACopyThatPausesByItself(t *testing.T) {
 			s.unasked()
 			s.free.Store(1 << 40)
 			passing(h)
-			press(t, func() error { return h.Job.ResumeCopy(t.Context(), h.Here()) })
+			press(t, func() error { return h.Resume(t.Context()) })
 			s.ends(nil)
 		})
 	}
@@ -241,7 +241,7 @@ func TestACopyThatTheDiskDoesNotTake(t *testing.T) {
 	h.Pauses("own-files", "")
 	s.unasked()
 	passing(h)
-	press(t, func() error { return h.Job.ResumeCopy(t.Context(), h.Here()) })
+	press(t, func() error { return h.Resume(t.Context()) })
 	s.ends(nil)
 }
 
@@ -260,7 +260,7 @@ func TestAResumeThatTheDiskDoesNotTake(t *testing.T) {
 	s.was()
 	h.Fails(func() error { return errFull })
 	for n := range 2 {
-		press(t, func() error { return h.Job.ResumeCopy(t.Context(), h.Here()) })
+		press(t, func() error { return h.Resume(t.Context()) })
 		if now := h.Pauses("library-full", ""); !reflect.DeepEqual(now, paused) {
 			t.Errorf("after the resume the copy is %+v, and was %+v", now, paused)
 		}
@@ -275,6 +275,6 @@ func TestAResumeThatTheDiskDoesNotTake(t *testing.T) {
 	}
 	s.unasked()
 	h.Fails(nil)
-	press(t, func() error { return h.Job.ResumeCopy(t.Context(), h.Here()) })
+	press(t, func() error { return h.Resume(t.Context()) })
 	s.ends(nil)
 }

@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/acoseac/1-bit-bridge/internal/cloudcopy"
 )
 
 // idAttrRe finds every literal id attribute in a template's SOURCE bytes.
@@ -111,6 +113,7 @@ func TestNoTemplateRepeatsAnID(t *testing.T) {
 // invisible here. The two tests cover disjoint halves of the same rule.
 func TestRenderedPagesHaveNoDuplicateIDs(t *testing.T) {
 	srv, _, _ := newTestServer(t)
+	srv.deps.CloudCopy = cloudcopy.WithoutLock() // /cloud is one sentence without it
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
@@ -119,7 +122,7 @@ func TestRenderedPagesHaveNoDuplicateIDs(t *testing.T) {
 	pages := append([]string{
 		"/", "/stats", "/library", "/library/duplicates",
 		"/jobs", "/devices", "/upnp", "/data", "/settings",
-		"/diagnostics", "/login",
+		"/diagnostics", "/cloud", "/login",
 	}, playerRoutes...)
 
 	for _, p := range pages {

@@ -41,15 +41,15 @@ var routes = []struct{ method, route, body string }{
 	{http.MethodPost, "sign-in", ""},
 	{http.MethodPost, "sign-out", ""},
 	{http.MethodGet, "plan", ""},
-	{http.MethodGet, "plan/files?group=to-send", ""},
+	{http.MethodGet, "plan/files?plan=any&group=to-send", ""},
 	{http.MethodPost, "plan", `{"sources": ["Music"]}`},
-	{http.MethodPost, "plan/cancel", ""},
+	{http.MethodPost, "plan/cancel", `{"plan": "any"}`},
 	{http.MethodGet, "copy", ""},
-	{http.MethodGet, "copy/files?outcome=copied", ""},
+	{http.MethodGet, "copy/files?plan=any&outcome=copied", ""},
 	{http.MethodPost, "copy", `{"plan": "any"}`},
-	{http.MethodPost, "copy/pause", ""},
-	{http.MethodPost, "copy/resume", ""},
-	{http.MethodPost, "copy/cancel", ""},
+	{http.MethodPost, "copy/pause", copyNamed("any", "2000-01-01T00:00:00Z")},
+	{http.MethodPost, "copy/resume", copyNamed("any", "2000-01-01T00:00:00Z")},
+	{http.MethodPost, "copy/cancel", copyNamed("any", "2000-01-01T00:00:00Z")},
 }
 
 // console is a bridge's console on a port of its own.
@@ -271,20 +271,22 @@ func TestTheConsoleForgetsASignOutNobodyConfirms(t *testing.T) {
 	r.ToActive()
 	c := newConsole(t, r.Job, nil)
 	c.says("sign-out", `{"forget": true}`, http.StatusConflict, "cloud_copy_not_ending")
-	c.says("status", "", http.StatusOK, cloudcopy.StateSignedIn)
+	if got := c.says("status", "", http.StatusOK, cloudcopy.StateSignedIn); got["mayForget"] != nil {
+		t.Errorf("a sign-in that nobody ends offers to be forgotten: %v", got)
+	}
 
 	r.Script.On(cloudcopy.PathRevoke, cloudcopy.Lost)
 	c.says("sign-out", `{"forget": false}`, http.StatusAccepted, cloudcopy.StateEnding)
 	r.Waits(5 * time.Second)
 	got := c.says("status", "", http.StatusOK, cloudcopy.StateEnding)
 	if got["reason"] != "unreachable" || !strings.Contains(got["message"].(string), "may still exist in your account") ||
-		!strings.Contains(got["next"].(string), "tries again by itself") {
+		!strings.Contains(got["next"].(string), "tries again by itself") || got["mayForget"] != true {
 		t.Errorf("a sign-out the service has not confirmed: %v", got)
 	}
 	c.says("sign-in", "", http.StatusConflict, "cloud_copy_taken")
 
 	got = c.says("sign-out", `{"forget": true}`, http.StatusOK, cloudcopy.StateSignedOut)
-	if got["reason"] != "forgotten" || !strings.Contains(got["next"].(string), "Remove this bridge in your 1-bit Cloud account") {
+	if got["reason"] != "forgotten" || !strings.Contains(got["next"].(string), "Remove this bridge in your 1-bit Cloud account") || got["mayForget"] != nil {
 		t.Errorf("a sign-out that was forgotten: %v", got)
 	}
 	r.Rests()
@@ -339,14 +341,16 @@ func TestAPressTakesNoOtherBody(t *testing.T) {
 	r := cloudcopy.NewRig(t)
 	r.ToActive()
 	c := newConsole(t, r.Job, nil)
+	name := copyNamed("any", "2000-01-01T00:00:00Z")
 	sentences := map[string]bool{}
 	for route, bodies := range map[string][]string{
 		"sign-in":     {`[]`, `"x"`, `{"name":"x"}`, `{"forget":true}`, `{}{}`, `{} x`, `{`, ` `},
 		"sign-out":    {`[true]`, `true`, `{"forget":"yes"}`, `{"forget":1}`, `{"forget":true,"other":1}`, `{"forget":true}{}`, `{"forget":true`, `{"forget":true}` + strings.Repeat(" ", 1<<20)},
 		"copy":        {`[]`, `"any"`, `{"plan":1}`, `{"plan":["any"]}`, `{"id":"any"}`, `{"plan":"any","sources":["Music"]}`, `{"plan":"any"}{}`, `{"plan":"any"`},
-		"copy/pause":  {`[]`, `{"plan":"any"}`, `{}{}`},
-		"copy/resume": {`[]`, `{"plan":"any"}`, `{}{}`},
-		"copy/cancel": {`[]`, `{"plan":"any"}`, `{}{}`},
+		"plan/cancel": {`[]`, `{"plan":1}`, `{"id":"any"}`, `{"plan":"any","startedAt":"2000-01-01T00:00:00Z"}`, `{"plan":"any"}{}`},
+		"copy/pause":  {`[]`, `{"plan":"any","startedAt":1}`, `{"planId":"any"}`, name + `{}`},
+		"copy/resume": {`{"plan":"any","startedAt":"today"}`, name + ` x`},
+		"copy/cancel": {`{"plan":"any","startedAt":""}`, strings.Replace(name, "}", `,"reason":"x"}`, 1)},
 	} {
 		for _, body := range bodies {
 			got := c.says(route, body, http.StatusBadRequest, "bad-json")

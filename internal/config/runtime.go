@@ -679,6 +679,8 @@ func Clone(cfg *Config) *Config {
 		out.Output.LoopbackPort = &v
 	}
 	out.Output.Player = cfg.Output.Player.clone()
+	out.CloudCopy = cfg.CloudCopy.clone()
+	out.filedCloudCopy = cfg.filedCloudCopy.clone()
 	if cfg.envSet != nil {
 		out.envSet = append([]string(nil), cfg.envSet...)
 	}

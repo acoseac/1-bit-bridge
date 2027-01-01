@@ -27,15 +27,15 @@ var cloudCopyRoutes = []struct {
 	{http.MethodPost, "/api/cloud-copy/sign-in", "{}", http.StatusNotFound, http.StatusServiceUnavailable},
 	{http.MethodPost, "/api/cloud-copy/sign-out", "{}", http.StatusNotFound, http.StatusServiceUnavailable},
 	{http.MethodGet, "/api/cloud-copy/plan", "", http.StatusNotFound, http.StatusOK},
-	{http.MethodGet, "/api/cloud-copy/plan/files?group=to-send", "", http.StatusNotFound, http.StatusServiceUnavailable},
+	{http.MethodGet, "/api/cloud-copy/plan/files?plan=any&group=to-send", "", http.StatusNotFound, http.StatusServiceUnavailable},
 	{http.MethodPost, "/api/cloud-copy/plan", `{"sources": ["Music"]}`, http.StatusNotFound, http.StatusServiceUnavailable},
-	{http.MethodPost, "/api/cloud-copy/plan/cancel", "{}", http.StatusNotFound, http.StatusServiceUnavailable},
+	{http.MethodPost, "/api/cloud-copy/plan/cancel", `{"plan": "any"}`, http.StatusNotFound, http.StatusServiceUnavailable},
 	{http.MethodGet, "/api/cloud-copy/copy", "", http.StatusNotFound, http.StatusOK},
-	{http.MethodGet, "/api/cloud-copy/copy/files?outcome=copied", "", http.StatusNotFound, http.StatusServiceUnavailable},
+	{http.MethodGet, "/api/cloud-copy/copy/files?plan=any&outcome=copied", "", http.StatusNotFound, http.StatusServiceUnavailable},
 	{http.MethodPost, "/api/cloud-copy/copy", `{"plan": "any"}`, http.StatusNotFound, http.StatusServiceUnavailable},
-	{http.MethodPost, "/api/cloud-copy/copy/pause", "{}", http.StatusNotFound, http.StatusServiceUnavailable},
-	{http.MethodPost, "/api/cloud-copy/copy/resume", "{}", http.StatusNotFound, http.StatusServiceUnavailable},
-	{http.MethodPost, "/api/cloud-copy/copy/cancel", "{}", http.StatusNotFound, http.StatusServiceUnavailable},
+	{http.MethodPost, "/api/cloud-copy/copy/pause", `{"plan": "any", "startedAt": "2000-01-01T00:00:00Z"}`, http.StatusNotFound, http.StatusServiceUnavailable},
+	{http.MethodPost, "/api/cloud-copy/copy/resume", `{"plan": "any", "startedAt": "2000-01-01T00:00:00Z"}`, http.StatusNotFound, http.StatusServiceUnavailable},
+	{http.MethodPost, "/api/cloud-copy/copy/cancel", `{"plan": "any", "startedAt": "2000-01-01T00:00:00Z"}`, http.StatusNotFound, http.StatusServiceUnavailable},
 }
 
 // TestTheHomeNetworkIsOfferedNoCloudSignIn: the console asks for no password on
@@ -44,33 +44,41 @@ var cloudCopyRoutes = []struct {
 // a copy of it. Every one of the routes is refused there, before anything of the
 // state is looked at, and answers on the loopback socket.
 func TestTheHomeNetworkIsOfferedNoCloudSignIn(t *testing.T) {
-	policy := testLANPolicy(t, testLANAddr, testLANNet, 7789, "")
-	for _, on := range []bool{false, true} {
-		srv, _, _ := newTestServer(t)
-		if on {
-			srv.deps.CloudCopy = cloudcopy.WithoutLock()
-		}
-		for _, route := range cloudCopyRoutes {
-			r := lanRequest(policy, route.method, "http://"+testLANHost+route.path, testLANPeer, testLANHost, strings.NewReader(route.body))
-			// As the console's own page there asks, so that the refusal is this
-			// route's and not the Origin check's.
-			r.Header.Set("Origin", "http://"+testLANHost)
-			r.Header.Set("Content-Type", "application/json")
-			requireRefusal(t, serveTo(srv, r), http.StatusForbidden, "cloud_copy_not_here")
+	srv, _, _ := newTestServer(t)
+	requireCloudRoutes(t, srv, "This bridge copies no music to 1-bit Cloud.")
+	srv.deps.CloudCopy = cloudcopy.WithoutLock()
+	requireCloudRoutes(t, srv, "")
+}
 
-			r = loopbackRequest(route.method, "http://127.0.0.1:7789"+route.path, "127.0.0.1:7789", strings.NewReader(route.body))
-			r.Header.Set("Content-Type", "application/json")
-			rr := serveTo(srv, r)
-			switch {
-			case !on:
-				requireRefusal(t, rr, route.off, "cloud_copy_disabled")
-			case route.withoutALock != http.StatusOK:
-				requireRefusal(t, rr, route.withoutALock, "cloud_copy_unavailable")
-			default:
-				var st struct{ State string }
-				if err := json.Unmarshal(rr.Body.Bytes(), &st); err != nil || rr.Code != http.StatusOK || st.State != cloudcopy.StateUnavailable {
-					t.Errorf("%s on the loopback socket: %d %s (%v)", route.path, rr.Code, rr.Body, err)
-				}
+// requireCloudRoutes fails the test unless each of the routes is refused on the home-network
+// socket, before anything else, and answers on the loopback socket: where the feature is not
+// offered with 404 and the sentence says, and where it is, which "" stands for, as a bridge
+// without its lock does.
+func requireCloudRoutes(t *testing.T, srv *Server, says string) {
+	t.Helper()
+	policy := testLANPolicy(t, testLANAddr, testLANNet, 7789, "")
+	for _, route := range cloudCopyRoutes {
+		r := lanRequest(policy, route.method, "http://"+testLANHost+route.path, testLANPeer, testLANHost, strings.NewReader(route.body))
+		// As the console's own page there asks, so that the refusal is this
+		// route's and not the Origin check's.
+		r.Header.Set("Origin", "http://"+testLANHost)
+		r.Header.Set("Content-Type", "application/json")
+		requireRefusal(t, serveTo(srv, r), http.StatusForbidden, "cloud_copy_not_here")
+
+		r = loopbackRequest(route.method, "http://127.0.0.1:7789"+route.path, "127.0.0.1:7789", strings.NewReader(route.body))
+		r.Header.Set("Content-Type", "application/json")
+		rr := serveTo(srv, r)
+		switch {
+		case says != "":
+			if got := requireRefusal(t, rr, route.off, "cloud_copy_disabled"); got != says {
+				t.Errorf("%s %s says %q, want %q", route.method, route.path, got, says)
+			}
+		case route.withoutALock != http.StatusOK:
+			requireRefusal(t, rr, route.withoutALock, "cloud_copy_unavailable")
+		default:
+			var st struct{ State string }
+			if err := json.Unmarshal(rr.Body.Bytes(), &st); err != nil || rr.Code != http.StatusOK || st.State != cloudcopy.StateUnavailable {
+				t.Errorf("%s on the loopback socket: %d %s (%v)", route.path, rr.Code, rr.Body, err)
 			}
 		}
 	}
@@ -115,8 +123,8 @@ func TestAMixThatCannotBeReadIsNoEmptyMix(t *testing.T) {
 }
 
 // requireRefusal fails the test unless rr is the console's refusal with status
-// and code, in words, and not to be cached.
-func requireRefusal(t *testing.T, rr *httptest.ResponseRecorder, status int, code string) {
+// and code, in words, and not to be cached. It answers the words.
+func requireRefusal(t *testing.T, rr *httptest.ResponseRecorder, status int, code string) string {
 	t.Helper()
 	var said struct{ Error, Message string }
 	if err := json.Unmarshal(rr.Body.Bytes(), &said); err != nil || rr.Code != status || said.Error != code || said.Message == "" {
@@ -125,4 +133,5 @@ func requireRefusal(t *testing.T, rr *httptest.ResponseRecorder, status int, cod
 	if got := rr.Header().Get("Cache-Control"); got != "no-store" {
 		t.Errorf("Cache-Control is %q, want no-store", got)
 	}
+	return said.Message
 }

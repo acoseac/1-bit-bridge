@@ -59,6 +59,7 @@ func TestEveryAdminPageRenders(t *testing.T) {
 		"stats":       "/stats",
 		"library":     "/library",
 		"upload":      "/upload",
+		"cloud":       "/cloud",
 		"duplicates":  "/library/duplicates",
 		"jobs":        "/jobs",
 		"devices":     "/devices",

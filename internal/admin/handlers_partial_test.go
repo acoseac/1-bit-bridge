@@ -47,6 +47,7 @@ func TestPartialBoostRendersContentOnly(t *testing.T) {
 		{"/history", "history", "server", `class="page history"`},
 		{"/diagnostics", "diagnostics", "server", `class="diagnostics-page"`},
 		{"/upnp", "upnp", "server", `class="page upnp"`},
+		{"/cloud", "cloud", "server", `class="page page-cloud"`},
 	}
 
 	for _, tc := range cases {

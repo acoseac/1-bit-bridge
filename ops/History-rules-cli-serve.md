@@ -1020,6 +1020,21 @@
   off; `printKept` lists the switch kept. **Don't drop an opt-out written
   off: the enrichment switches, or the update check's.**
   (`TestARewriteKeepsTheUpdateCheckSwitchWrittenOff`.)
+  **So is 1-bit Cloud's switch, off and on** (2027-01-01, backlog B2059):
+  `priorCloudCopy` reads `cloudCopy.enabled` from the file's bytes on its
+  own (`readPriorSwitch`), so no variable's value reaches the file. Unlike
+  the three opt-outs it is kept as it was written, an on as an on. An off
+  that got lost would turn the copying to 1-bit Cloud on without a word,
+  since absent is on. An on is what counts where the environment names
+  another setting that a control plane decides (`Config.CloudCopyOffered`);
+  a file that names one itself is not rewritten at all. A file without the
+  switch gets none, and no empty block: a release from before the key does
+  not start with one. One that does not read, or a block that is no block,
+  keeps nothing and is named by its line, never its value, and
+  `warnCloudCopyNotKept` says that without it the console offers the
+  copying, and how to turn that off; `printKept` lists the switch kept.
+  **Don't drop 1-bit Cloud's switch, off or on, or write one into a file
+  without it.** (`TestARewriteKeepsTheCloudCopySwitch`.)
   `TestInitRewriteKeepsTheTLSPairItsConfigNames` and its siblings run the
   real initCmd twice over one `--dir` and assert the exit code, the saved
   config and the fingerprint at the paths `resolveCertPaths` finds.

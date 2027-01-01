@@ -19,9 +19,10 @@ var (
 	ErrNotSignedIn = errors.New("cloudcopy: not signed in")
 	// ErrPlanning: one plan is made at a time.
 	ErrPlanning = errors.New("cloudcopy: a plan is being made")
-	// ErrNoPlan: no plan is here that holds, or another than the last page was of.
+	// ErrNoPlan: no plan is here that holds, or another than the one that was named.
 	ErrNoPlan = errors.New("cloudcopy: no such plan")
-	// ErrNoGroup: a plan has no such group, or a page of it no such place.
+	// ErrNoGroup: a plan has no such group, or a page of it no such place, or no
+	// plan was named.
 	ErrNoGroup = errors.New("cloudcopy: no such group, or no such place in it")
 )
 
@@ -325,14 +326,20 @@ func (j *Job) Plan(here Here, choice Choice) error {
 	return nil
 }
 
-// CancelPlan ends the plan that is being made, where one is.
-func (j *Job) CancelPlan() error {
+// CancelPlan ends the making of the plan called id, and refuses where another is the newest:
+// whoever pressed can have last looked before somebody else began that one. One that is not
+// being made stays as it is.
+func (j *Job) CancelPlan(id string) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if j.broken != "" {
 		return ErrUnavailable
 	}
-	if p := j.plans; p.last != nil && p.last.State == PlanMaking {
+	p := j.plans
+	if p.last == nil || p.last.ID != id {
+		return ErrNoPlan
+	}
+	if p.last.State == PlanMaking {
 		over := *p.last
 		over.State = PlanCancelled
 		p.last, p.order = &over, nil
@@ -441,10 +448,10 @@ func (m *making) make(ctx context.Context) {
 		}
 	})
 	if err != nil {
-		logger.Warn("cloud copy: "+h.words().is, "reason", h.Reason, "cause", fsutil.ErrorWithoutPath(err))
+		logger.Warn("cloud copy: the plan has stopped: "+h.words().is, "reason", h.Reason, "cause", fsutil.ErrorWithoutPath(err))
 		return
 	}
-	logger.Info("cloud copy: "+h.words().is, "files", files, "toSend", h.Groups[GroupToSend].Count, "bytes", h.Groups[GroupToSend].Bytes)
+	logger.Info("cloud copy: the plan is ready", "files", files, "toSend", h.Groups[GroupToSend].Count, "bytes", h.Groups[GroupToSend].Bytes)
 }
 
 func (m *making) run(ctx context.Context) (err error) {

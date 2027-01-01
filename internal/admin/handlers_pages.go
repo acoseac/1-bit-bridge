@@ -99,7 +99,10 @@ type pageData struct {
 	// from the home-network socket's state at this page load (consolelan.Line),
 	// "" for none.
 	ConsoleLANLine string
-	Data           any
+	// CloudListed says that the menu has the entry of the page "1-bit Cloud"
+	// (backlog B2023), which it has where that page has something to offer.
+	CloudListed bool
+	Data        any
 }
 
 // playerNavEntry maps a player sub-section to the sidebar entry that
@@ -271,6 +274,7 @@ func (s *Server) renderPageStatus(w http.ResponseWriter, r *http.Request, active
 		Managed:         managedControlSet(cfg),
 		Socket:          pageSocket(r),
 		ConsoleLANLine:  s.consoleLANLine(),
+		CloudListed:     s.cloudShut(r) == "",
 		Data:            data,
 	}
 

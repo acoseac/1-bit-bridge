@@ -231,7 +231,7 @@ func envBindings() []envBinding {
 // and a bridge that quietly stopped doing something is much harder to
 // notice than one that ignored an override and said so. The warning names
 // the variable alone (unparseableBoolEnv, unparseableIntEnv). The opt-outs
-// (switchEnvPaths) read the other way: off is what they are for, so they
+// (readsAsSwitch) read the other way: off is what they are for, so they
 // take the file's spellings of on and off, and anything else as off. The
 // direct-media leaves fail closed instead (failsClosed, applyFailClosed): a
 // value that does not parse, white space alone included, sets the leaf's
@@ -292,7 +292,7 @@ func (c *Config) applyEnvOverridesAs(warn bool) {
 const (
 	unparseableBoolEnv = "ignoring unparseable boolean env var"
 	unparseableIntEnv  = "ignoring unparseable integer env var"
-	// unreadableSwitchEnv is an opt-out's (switchEnvPaths): its value is
+	// unreadableSwitchEnv is an opt-out's (readsAsSwitch): its value is
 	// taken as off, never ignored.
 	unreadableSwitchEnv = "an opt-out env var that reads as neither on nor off is taken as off"
 )
@@ -308,6 +308,16 @@ var switchEnvPaths = map[string]bool{
 	"enrich.enabled":       true,
 	"enrich.deezerEnabled": true,
 	"update.checkEnabled":  true,
+}
+
+// readsAsSwitch reports whether the variable of the setting at path reads as
+// the opt-outs' do: switchEnvPaths' three, and cloudCopy.enabled, which is on
+// where nobody wrote it, so that a misspelt off would leave it on (backlog
+// B2059). It is none of the set, which also decides how a save writes a key:
+// an on of the three is written as no key, and both of this one's values stay
+// in the file as they were written (filedEnvValues).
+func readsAsSwitch(path string) bool {
+	return switchEnvPaths[path] || path == "cloudCopy.enabled"
 }
 
 // parseSwitchEnv reads an opt-out's variable as yaml.v3 reads a bool key,
@@ -422,7 +432,7 @@ func (c *Config) applyEnvValueAs(b envBinding, name, raw string, warn bool) bool
 	case reflect.Pointer:
 		switch b.elemKind {
 		case reflect.Bool:
-			if switchEnvPaths[b.YAMLPath] {
+			if readsAsSwitch(b.YAMLPath) {
 				on, set := readSwitchEnvAs(name, raw, warn)
 				if set {
 					fv.Set(reflect.ValueOf(&on))
