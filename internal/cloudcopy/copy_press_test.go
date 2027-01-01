@@ -758,6 +758,7 @@ func TestASignOutRightAfterAPress(t *testing.T) {
 	press(t, func() error { _, err := h.Job.SignOut(t.Context(), false); return err })
 	release()
 	h.Idles()
+	h.Rests() // the account service has heard of it: the end of the test would cut that off
 	comes(t, "the end of the database", func() bool { return len(places(t, h)) == 0 })
 	if st, was := h.Copy(), s.was(); st.State != cloudcopy.CopyNone || len(was) != 0 {
 		t.Errorf("after the sign-out the copy is %s, and the library is asked %q", brief(st), was)
