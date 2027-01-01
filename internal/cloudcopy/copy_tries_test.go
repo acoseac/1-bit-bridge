@@ -373,7 +373,7 @@ func TestALargeCopy(t *testing.T) {
 	})
 	passing(h)
 	began := time.Now()
-	press(t, func() error { return h.Job.ResumeCopy(t.Context(), h.Here()) })
+	press(t, func() error { return h.Resume(t.Context()) })
 	st := h.Comes(cloudcopy.CopyFinished, cloudcopy.CopyPaused, cloudcopy.CopyStopped)
 	took := time.Since(began)
 	mu.Lock()

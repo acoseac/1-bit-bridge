@@ -96,7 +96,7 @@ func TestTheConsoleShowsWhatACopyWouldTake(t *testing.T) {
 
 	c.asks(http.MethodGet, "plan", "", http.StatusOK, cloudcopy.PlanNone)
 	c.asks(http.MethodGet, "plan/files?plan=any&group=to-send", "", http.StatusConflict, "cloud_copy_no_plan")
-	c.says("plan/cancel", "", http.StatusOK, cloudcopy.PlanNone)
+	c.says("plan/cancel", planNamed("any"), http.StatusConflict, "cloud_copy_no_plan")
 	if was := there.was(); len(was) != 0 {
 		t.Errorf("looks at the plan ask the library %v", was)
 	}
@@ -137,11 +137,11 @@ func TestTheConsoleShowsWhatACopyWouldTake(t *testing.T) {
 		}
 	}
 
-	c.says("plan/cancel", "{}", http.StatusOK, cloudcopy.PlanReady) // there is nothing to cancel
+	c.says("plan/cancel", planNamed(h.Status().ID), http.StatusOK, cloudcopy.PlanReady) // there is nothing to cancel
 	held = there.holds("check")
 	c.plans(cloudcopy.ChoiceSources, "Music")
 	cloudcopy.Within(t, held.Here, "the check")
-	c.says("plan/cancel", "", http.StatusOK, cloudcopy.PlanCancelled)
+	c.says("plan/cancel", planNamed(h.Status().ID), http.StatusOK, cloudcopy.PlanCancelled)
 	stays(t, h, h.Status(), 2)
 	close(held.Go)
 	c.plans(cloudcopy.ChoiceSources, "Music")
@@ -561,6 +561,6 @@ func TestTheConsoleAfterARestart(t *testing.T) {
 		t.Errorf("after the sign-out the plan says %v", got)
 	}
 	c.says("plan", `{"sources": ["Music"]}`, http.StatusConflict, "cloud_copy_not_signed_in")
-	c.says("plan/cancel", "", http.StatusOK, cloudcopy.PlanNone)
+	c.says("plan/cancel", planNamed(was.ID), http.StatusConflict, "cloud_copy_no_plan")
 	c.asks(http.MethodGet, "plan/files?plan="+was.ID+"&group=to-send", "", http.StatusConflict, "cloud_copy_no_plan")
 }

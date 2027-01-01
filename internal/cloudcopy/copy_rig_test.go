@@ -462,6 +462,19 @@ func (h *Home) Begin() {
 	}
 }
 
+// Name is what a press on the copy that is here calls it, and the name of none where none is.
+func (h *Home) Name() (of CopyName) {
+	if st := h.Job.CopyStatus(); st.StartedAt != nil {
+		of = CopyName{st.PlanID, *st.StartedAt}
+	}
+	return of
+}
+
+// Pause, Resume and Cancel press on the copy that is here.
+func (h *Home) Pause(ctx context.Context) error  { return h.Job.PauseCopy(ctx, h.Name()) }
+func (h *Home) Resume(ctx context.Context) error { return h.Job.ResumeCopy(ctx, h.Here(), h.Name()) }
+func (h *Home) Cancel(ctx context.Context) error { return h.Job.CancelCopy(ctx, h.Name()) }
+
 // Copy is what the console says of the copy now, or would.
 func (h *Home) Copy() (st CopyStatus) {
 	if h.Over != nil {

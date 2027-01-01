@@ -110,14 +110,22 @@ func (s *Server) apiCloudCopyMakePlan(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, job.PlanStatus(r.Context(), s.copyHere()))
 }
 
-// apiCloudCopyCancelPlan handles POST /api/cloud-copy/plan/cancel. Where no plan
-// is being made it changes nothing.
+// apiCloudCopyCancelPlan handles POST /api/cloud-copy/plan/cancel. The plan is named as
+// for a start, so a press on a page that shows an earlier one ends nothing. Where it is not
+// being made this changes nothing.
 func (s *Server) apiCloudCopyCancelPlan(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Plan string `json:"plan"`
+	}
 	job := s.cloudCopy(w, r)
-	if job == nil || !decodeCloudCopyBody(w, r, &struct{}{}) {
+	if job == nil || !decodeCloudCopyBody(w, r, &body) {
 		return
 	}
-	if err := job.CancelPlan(); err != nil {
+	if body.Plan == "" {
+		writeError(w, http.StatusBadRequest, "bad_request", "name the plan to cancel, by the id that it has in GET /api/cloud-copy/plan")
+		return
+	}
+	if err := job.CancelPlan(body.Plan); err != nil {
 		refuseCopy(w, r, job, err)
 		return
 	}

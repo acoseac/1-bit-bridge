@@ -52,31 +52,43 @@ func (s *Server) apiCloudCopyStart(w http.ResponseWriter, r *http.Request) {
 	answerCopy(w, r, job, http.StatusAccepted, job.StartCopy(r.Context(), s.copyHere(), body.Plan))
 }
 
-// apiCloudCopyPause handles POST /api/cloud-copy/copy/pause. Where no copy is under way
-// it changes nothing.
+// apiCloudCopyPause handles POST /api/cloud-copy/copy/pause. Where the copy is not under
+// way it changes nothing.
 func (s *Server) apiCloudCopyPause(w http.ResponseWriter, r *http.Request) {
-	job := s.cloudCopy(w, r)
-	if job != nil && decodeCloudCopyBody(w, r, &struct{}{}) {
-		answerCopy(w, r, job, http.StatusOK, job.PauseCopy(r.Context()))
-	}
+	s.pressCopy(w, r, http.StatusOK, func(job *cloudcopy.Job, of cloudcopy.CopyName) error {
+		return job.PauseCopy(r.Context(), of)
+	})
 }
 
 // apiCloudCopyResume handles POST /api/cloud-copy/copy/resume, for a copy that is
 // paused, whatever paused it.
 func (s *Server) apiCloudCopyResume(w http.ResponseWriter, r *http.Request) {
-	job := s.cloudCopy(w, r)
-	if job != nil && decodeCloudCopyBody(w, r, &struct{}{}) {
-		answerCopy(w, r, job, http.StatusAccepted, job.ResumeCopy(r.Context(), s.copyHere()))
-	}
+	s.pressCopy(w, r, http.StatusAccepted, func(job *cloudcopy.Job, of cloudcopy.CopyName) error {
+		return job.ResumeCopy(r.Context(), s.copyHere(), of)
+	})
 }
 
-// apiCloudCopyCancel handles POST /api/cloud-copy/copy/cancel. Where no copy is left to
-// end it changes nothing.
+// apiCloudCopyCancel handles POST /api/cloud-copy/copy/cancel. Where the copy has ended it
+// changes nothing.
 func (s *Server) apiCloudCopyCancel(w http.ResponseWriter, r *http.Request) {
+	s.pressCopy(w, r, http.StatusOK, func(job *cloudcopy.Job, of cloudcopy.CopyName) error {
+		return job.CancelCopy(r.Context(), of)
+	})
+}
+
+// pressCopy handles a press on the copy that its body names, as the page that was pressed
+// has it drawn: by then it can be another one that is here.
+func (s *Server) pressCopy(w http.ResponseWriter, r *http.Request, status int, press func(*cloudcopy.Job, cloudcopy.CopyName) error) {
+	var of cloudcopy.CopyName
 	job := s.cloudCopy(w, r)
-	if job != nil && decodeCloudCopyBody(w, r, &struct{}{}) {
-		answerCopy(w, r, job, http.StatusOK, job.CancelCopy(r.Context()))
+	if job == nil || !decodeCloudCopyBody(w, r, &of) {
+		return
 	}
+	if of.Plan == "" || of.Began.IsZero() {
+		writeError(w, http.StatusBadRequest, "bad_request", "name the copy, with the planId that it has in GET /api/cloud-copy/copy as plan, and with its startedAt")
+		return
+	}
+	answerCopy(w, r, job, status, press(job, of))
 }
 
 // answerCopy answers a press on the copy: what refused it, or the copy as it is now,

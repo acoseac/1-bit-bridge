@@ -234,6 +234,11 @@ func TestTheWholeWayOnTheCloudPage(t *testing.T) { cloudScenario(t, 25) }
 // screen, also where another sign-in's plan has the same figures by then.
 func TestTheStartSendsThePlanThatIsDrawn(t *testing.T) { cloudScenario(t, 12) }
 
+// TestEachPressNamesWhatIsDrawn: Pause, Resume and the two that cancel send the name of the
+// copy or the plan that stands on the screen, also where another window has begun the next one
+// since, of the same plan too, and the time in that name as the bridge wrote it.
+func TestEachPressNamesWhatIsDrawn(t *testing.T) { cloudScenario(t, 17) }
+
 // TestAPlanThatChangedStartsNothing: between the drawing and the press a plan can end, lack
 // the room, or give way to another. The page says so in one line and draws what is there.
 func TestAPlanThatChangedStartsNothing(t *testing.T) { cloudScenario(t, 16) }

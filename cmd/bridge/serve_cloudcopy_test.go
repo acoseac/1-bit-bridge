@@ -205,12 +205,15 @@ func ownLog(t *testing.T) string {
 	return path
 }
 
+// anyCopy is the body of a press on a copy that no bridge here has.
+const anyCopy = `{"plan": "any", "startedAt": "2000-01-01T00:00:00Z"}`
+
 // What the console asks about 1-bit Cloud, below /api/cloud-copy/, and each of its
 // presses with a body that its route takes.
 var (
 	cloudReads   = []string{"status", "plan", "plan/files?plan=any&group=to-send", "copy", "copy/files?plan=any&outcome=copied"}
-	cloudPresses = map[string]string{"sign-in": "{}", "sign-out": "{}", "plan": `{"sources": ["Music"]}`, "plan/cancel": "{}",
-		"copy": `{"plan": "any"}`, "copy/pause": "{}", "copy/resume": "{}", "copy/cancel": "{}"}
+	cloudPresses = map[string]string{"sign-in": "{}", "sign-out": "{}", "plan": `{"sources": ["Music"]}`, "plan/cancel": `{"plan": "any"}`,
+		"copy": `{"plan": "any"}`, "copy/pause": anyCopy, "copy/resume": anyCopy, "copy/cancel": anyCopy}
 )
 
 // refuses fails the test unless every route about 1-bit Cloud answers code with the

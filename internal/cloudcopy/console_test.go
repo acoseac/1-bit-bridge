@@ -43,13 +43,13 @@ var routes = []struct{ method, route, body string }{
 	{http.MethodGet, "plan", ""},
 	{http.MethodGet, "plan/files?plan=any&group=to-send", ""},
 	{http.MethodPost, "plan", `{"sources": ["Music"]}`},
-	{http.MethodPost, "plan/cancel", ""},
+	{http.MethodPost, "plan/cancel", `{"plan": "any"}`},
 	{http.MethodGet, "copy", ""},
 	{http.MethodGet, "copy/files?plan=any&outcome=copied", ""},
 	{http.MethodPost, "copy", `{"plan": "any"}`},
-	{http.MethodPost, "copy/pause", ""},
-	{http.MethodPost, "copy/resume", ""},
-	{http.MethodPost, "copy/cancel", ""},
+	{http.MethodPost, "copy/pause", copyNamed("any", "2000-01-01T00:00:00Z")},
+	{http.MethodPost, "copy/resume", copyNamed("any", "2000-01-01T00:00:00Z")},
+	{http.MethodPost, "copy/cancel", copyNamed("any", "2000-01-01T00:00:00Z")},
 }
 
 // console is a bridge's console on a port of its own.
@@ -341,14 +341,16 @@ func TestAPressTakesNoOtherBody(t *testing.T) {
 	r := cloudcopy.NewRig(t)
 	r.ToActive()
 	c := newConsole(t, r.Job, nil)
+	name := copyNamed("any", "2000-01-01T00:00:00Z")
 	sentences := map[string]bool{}
 	for route, bodies := range map[string][]string{
 		"sign-in":     {`[]`, `"x"`, `{"name":"x"}`, `{"forget":true}`, `{}{}`, `{} x`, `{`, ` `},
 		"sign-out":    {`[true]`, `true`, `{"forget":"yes"}`, `{"forget":1}`, `{"forget":true,"other":1}`, `{"forget":true}{}`, `{"forget":true`, `{"forget":true}` + strings.Repeat(" ", 1<<20)},
 		"copy":        {`[]`, `"any"`, `{"plan":1}`, `{"plan":["any"]}`, `{"id":"any"}`, `{"plan":"any","sources":["Music"]}`, `{"plan":"any"}{}`, `{"plan":"any"`},
-		"copy/pause":  {`[]`, `{"plan":"any"}`, `{}{}`},
-		"copy/resume": {`[]`, `{"plan":"any"}`, `{}{}`},
-		"copy/cancel": {`[]`, `{"plan":"any"}`, `{}{}`},
+		"plan/cancel": {`[]`, `{"plan":1}`, `{"id":"any"}`, `{"plan":"any","startedAt":"2000-01-01T00:00:00Z"}`, `{"plan":"any"}{}`},
+		"copy/pause":  {`[]`, `{"plan":"any","startedAt":1}`, `{"planId":"any"}`, name + `{}`},
+		"copy/resume": {`{"plan":"any","startedAt":"today"}`, name + ` x`},
+		"copy/cancel": {`{"plan":"any","startedAt":""}`, strings.Replace(name, "}", `,"reason":"x"}`, 1)},
 	} {
 		for _, body := range bodies {
 			got := c.says(route, body, http.StatusBadRequest, "bad-json")

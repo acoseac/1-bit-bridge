@@ -316,7 +316,7 @@ func TestADiskThatHangsInTheLastLook(t *testing.T) {
 			release() // the pause may have been written down before the call hung
 			h.Look(time.Minute)
 			s.looks.Store(nil)
-			press(t, func() error { return h.Job.ResumeCopy(t.Context(), h.Here()) })
+			press(t, func() error { return h.Resume(t.Context()) })
 			s.ends(nil)
 		})
 	}
@@ -355,6 +355,6 @@ func TestAFolderThatIsAwayInTheLastLookOfAComparison(t *testing.T) {
 	}
 	h.Touches(func(string) {})
 	back()
-	press(t, func() error { return h.Job.ResumeCopy(t.Context(), h.Here()) })
+	press(t, func() error { return h.Resume(t.Context()) })
 	s.ends(nil)
 }

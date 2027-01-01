@@ -326,14 +326,20 @@ func (j *Job) Plan(here Here, choice Choice) error {
 	return nil
 }
 
-// CancelPlan ends the plan that is being made, where one is.
-func (j *Job) CancelPlan() error {
+// CancelPlan ends the making of the plan called id, and refuses where another is the newest:
+// whoever pressed can have last looked before somebody else began that one. One that is not
+// being made stays as it is.
+func (j *Job) CancelPlan(id string) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if j.broken != "" {
 		return ErrUnavailable
 	}
-	if p := j.plans; p.last != nil && p.last.State == PlanMaking {
+	p := j.plans
+	if p.last == nil || p.last.ID != id {
+		return ErrNoPlan
+	}
+	if p.last.State == PlanMaking {
 		over := *p.last
 		over.State = PlanCancelled
 		p.last, p.order = &over, nil

@@ -136,7 +136,7 @@ func TestAPlanEndsWhereverItIs(t *testing.T) {
 					h.Rests()
 					state, reason = cloudcopy.PlanStopped, "restarted"
 				} else {
-					if err := h.Job.CancelPlan(); err != nil {
+					if err := h.Job.CancelPlan(h.Status().ID); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -218,7 +218,7 @@ func TestALookThatOutlivesItsPlan(t *testing.T) {
 		})
 		h.Plan("Music")
 		end := cloudcopy.Within(t, until, "the look for the song that is lost")
-		if err := h.Job.CancelPlan(); err != nil {
+		if err := h.Job.CancelPlan(h.Status().ID); err != nil {
 			t.Fatal(err)
 		}
 		h.Search(func() {})
@@ -281,7 +281,7 @@ func TestNothingWaitsForTheLibraryOrADisk(t *testing.T) {
 	h.Plan("Music")
 	cloudcopy.Within(t, x.in, "the call to the disk")
 	free("while the disk is asked")
-	if err := h.Job.CancelPlan(); err != nil {
+	if err := h.Job.CancelPlan(h.Status().ID); err != nil {
 		t.Fatal(err)
 	}
 	x.release()

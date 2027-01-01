@@ -681,7 +681,11 @@ function initCloud() {
     press(el("sign"), "sign", entry ? "sign-in" : "sign-out", {});
   });
   on(el("forget"), "click", () => press(el("forget"), "sign", "sign-out", { forget: true }));
-  on(el("plan-cancel"), "click", () => press(el("plan-cancel"), "plan", "plan/cancel", {}));
+  // A press is for the plan or the copy that is drawn, and names it. Another window can have
+  // ended that one since, and begun the next, which the bridge then leaves alone. The time is
+  // sent as the string that it came as: a Date would lose the end of it.
+  const drawn = () => ({ plan: now.copy.planId, startedAt: now.copy.startedAt });
+  on(el("plan-cancel"), "click", () => press(el("plan-cancel"), "plan", "plan/cancel", { plan: now.plan.id }));
   on(el("start"), "click", async () => {
     const start = el("start");
     if (!await press(start, "copy", "copy", { plan: start.dataset.plan })) return;
@@ -689,11 +693,11 @@ function initCloud() {
     chosen.playlists.clear();
   });
   on(el("pause"), "click", () => {
-    press(el("pause"), "copy", GOES.includes(now.copy.state) ? "copy/pause" : "copy/resume", {});
+    press(el("pause"), "copy", GOES.includes(now.copy.state) ? "copy/pause" : "copy/resume", drawn());
   });
   on(el("stop"), "click", () => {
     if (!confirm("Cancel the copy? What was copied stays in your library in 1-bit Cloud.")) return;
-    press(el("stop"), "copy", "copy/cancel", {});
+    press(el("stop"), "copy", "copy/cancel", drawn());
   });
 
   // The second click of a double click and an Enter that is held down are no presses of

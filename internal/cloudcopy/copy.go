@@ -19,7 +19,7 @@ var (
 	ErrNothingToCopy = errors.New("cloudcopy: nothing to copy")
 	// ErrNotPaused: only a copy that is paused can be resumed.
 	ErrNotPaused = errors.New("cloudcopy: no copy is paused")
-	// ErrNoCopy: no copy is here, or another than that of the plan that was named.
+	// ErrNoCopy: no copy is here, or another than the press or the list of files named.
 	ErrNoCopy = errors.New("cloudcopy: no such copy")
 )
 
@@ -74,6 +74,14 @@ func (h copyHead) as(state string, why *stopped) *copyHead {
 	return &h
 }
 
+// CopyName is what a press on a copy calls it: by what CopyStatus says of it. Its plan
+// alone does not name it, since a copy that was cancelled can be begun again with the same
+// one. It is the same through a pause, a resume and a restart of the bridge.
+type CopyName struct {
+	Plan  string    `json:"plan"`      // CopyStatus.PlanID
+	Began time.Time `json:"startedAt"` // CopyStatus.StartedAt
+}
+
 // StartCopy begins the copy of the plan called id: the one that is ready, holds and
 // was looked at. Nothing but this press ever has a file sent, and no file that is
 // not in that plan's groups GroupToSend and GroupThere is touched by it.
@@ -107,6 +115,10 @@ func (j *Job) StartCopy(ctx context.Context, here Here, id string) error {
 			if before.State == CopyCancelled { // and may owe these their later try
 				again += h.Outcomes[OutcomeUnreadable].Count + h.Outcomes[OutcomeUnknown].Count
 			}
+			// Two that begin at one reading of the clock have two names all the same.
+			if d := now.Sub(before.Began); d >= 0 && d < time.Microsecond {
+				h.Began = before.Began.Add(-time.Nanosecond)
+			}
 		}
 		if h.left().Count+again == 0 {
 			return nil, ErrNothingToCopy
@@ -120,13 +132,12 @@ func (h *copyHead) left() tally { return h.Left[GroupToSend].and(h.Left[GroupThe
 // PauseCopy has the copy stop where it is until somebody resumes it. One that is
 // not under way stays as it is. A second press on a pause that is not on the disk yet
 // tries that again at once.
-func (j *Job) PauseCopy(ctx context.Context) error {
-	return j.pressCopy(ctx, Here{}, func(p *planner) (*copyHead, error) {
-		switch h := p.copy; {
-		case h == nil:
-		case h.State == CopyRunning, h.State == CopyWaiting:
+func (j *Job) PauseCopy(ctx context.Context, of CopyName) error {
+	return j.pressOn(ctx, Here{}, of, func(h *copyHead) (*copyHead, error) {
+		switch h.State {
+		case CopyRunning, CopyWaiting:
 			return h.as(CopyPausing, nil), nil
-		case h.State == CopyPausing:
+		case CopyPausing:
 			return h.in(CopyPausing), nil
 		}
 		return nil, nil
@@ -134,24 +145,36 @@ func (j *Job) PauseCopy(ctx context.Context) error {
 }
 
 // ResumeCopy has a copy go on that is paused, or is being paused, for whatever reason.
-func (j *Job) ResumeCopy(ctx context.Context, here Here) error {
-	return j.pressCopy(ctx, here, func(p *planner) (*copyHead, error) {
-		if h := p.copy; h != nil && (h.State == CopyPaused || h.State == CopyPausing) {
+func (j *Job) ResumeCopy(ctx context.Context, here Here, of CopyName) error {
+	return j.pressOn(ctx, here, of, func(h *copyHead) (*copyHead, error) {
+		if h.State == CopyPaused || h.State == CopyPausing {
 			return h.as(CopyRunning, nil), nil
 		}
 		return nil, ErrNotPaused
 	})
 }
 
-// CancelCopy ends the copy, where one is under way or paused. What was copied stays
+// CancelCopy ends the copy, where it is under way or paused. What was copied stays
 // in the library. A second press on a cancel that is not on the disk yet tries that
 // again at once.
-func (j *Job) CancelCopy(ctx context.Context) error {
-	return j.pressCopy(ctx, Here{}, func(p *planner) (*copyHead, error) {
-		if h := p.copy; h != nil && !h.over() {
+func (j *Job) CancelCopy(ctx context.Context, of CopyName) error {
+	return j.pressOn(ctx, Here{}, of, func(h *copyHead) (*copyHead, error) {
+		if !h.over() {
 			return h.as(CopyCancelling, nil), nil
 		}
 		return nil, nil
+	})
+}
+
+// pressOn is pressCopy for the copy called of, and refuses a press that any other one would
+// take for its own: whoever pressed can have last looked before somebody else cancelled that
+// copy and began the next.
+func (j *Job) pressOn(ctx context.Context, here Here, of CopyName, change func(*copyHead) (*copyHead, error)) error {
+	return j.pressCopy(ctx, here, func(p *planner) (*copyHead, error) {
+		if h := p.copy; h == nil || h.plan.ID != of.Plan || !h.Began.Equal(of.Began) {
+			return nil, ErrNoCopy
+		}
+		return change(p.copy)
 	})
 }
 

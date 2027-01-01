@@ -600,6 +600,43 @@ S.TestTheStartSendsThePlanThatIsDrawn = async () => {
   same("and then no longer", buttons(again)[1], "Copy 312 files");
 };
 
+S.TestEachPressNamesWhatIsDrawn = async () => {
+  // The time as the bridge writes it, to the billionth of a second, which no Date here holds.
+  const begun = (state, id, second) => ({ copy: copy(state, id, {}, undefined, { startedAt: `2027-01-02T10:00:0${second}.123456789Z` }) });
+  const ofPlan = (world) => ({ plan: world.plan.id });
+  const ofCopy = (world) => ({ plan: world.copy.planId, startedAt: world.copy.startedAt });
+  for (const [what, words, route, name, one, another, taken] of [
+    ["the plan's Cancel", "Cancel", "plan/cancel", ofPlan, { plan: making("a") }, { plan: making("b") }, { plan: plan("cancelled", "b") }],
+    ["Pause", "Pause", "copy/pause", ofCopy, begun("running", "a", 1), begun("running", "b", 2), begun("paused", "b", 2)],
+    ["Resume", "Resume", "copy/resume", ofCopy, begun("paused", "a", 1), begun("paused", "b", 2), begun("running", "b", 2)],
+    ["Cancel, of two copies of one plan", "Cancel", "copy/cancel", ofCopy, begun("running", "a", 1), begun("running", "a", 2), begun("cancelled", "a", 2)],
+  ]) {
+    const world = new World({ sign: inside(), ...one });
+    const tab = await world.open();
+    const [first, second] = [name(world), name({ ...world, ...another })];
+    world.on[`POST ${route}`] = ({ body }) => {
+      if (JSON.stringify(body) !== JSON.stringify(name(world))) return refuse(409, "cloud_copy_another");
+      Object.assign(world, taken);
+      return route.startsWith("plan") ? world.plan : world.copy;
+    };
+    const stood = buttons(tab);
+
+    // Another window has ended it and begun the next, and this one has not looked since.
+    Object.assign(world, another);
+    await press(world, tab, words);
+    same(`${what}: names the one that is drawn`, world.sent(), [[route, first]]);
+    same(`${what}: which another is not, and the page says so beside that one`, [text(tab, "fault"), buttons(tab)], ["Not done. The bridge says: the bridge on cloud_copy_another.", stood]);
+    Object.assign(world, one);
+    await anew(world, tab);
+    await press(world, tab, words);
+    same(`${what}: and the one that a look has brought since`, world.sent().slice(1), [[route, first]]);
+    Object.assign(world, another);
+    await anew(world, tab);
+    await press(world, tab, words);
+    same(`${what}: each time`, [world.sent().slice(2), text(tab, "fault"), buttons(tab) + "" !== stood + ""], [[[route, second]], "", true]);
+  }
+};
+
 S.TestAPlanThatChangedStartsNothing = async () => {
   for (const [what, now, shows, code] of [
     ["one that no longer holds", { plan: plan("stopped", "a", { reason: "other-folders" }) }, ["Sign out", "Make a new plan"], "cloud_copy_no_plan"],
@@ -1514,7 +1551,7 @@ S.TestACopyThatIsBeingPaused = async () => {
     const [world, tab] = await begin({ copy: copy("pausing", "a") });
     world.on["POST copy/resume"] = () => (world.copy = copy("running", "a"));
     await press(world, tab, "Resume");
-    same("one that is resumed meanwhile", [world.sent(), buttons(tab)], [[["copy/resume", {}]], ["Sign out", "Pause", "Cancel"]]);
+    same("one that is resumed meanwhile", [world.sent(), buttons(tab)], [[["copy/resume", { plan: "a", startedAt: when(0) }]], ["Sign out", "Pause", "Cancel"]]);
   }
   {
     const [world, tab] = await begin({ copy: copy("pausing", "a") });
@@ -1524,7 +1561,7 @@ S.TestACopyThatIsBeingPaused = async () => {
     same("a cancel asks first", [tab.asked, world.sent()], [["Cancel the copy? What was copied stays in your library in 1-bit Cloud."], []]);
     tab.yes = true;
     await press(world, tab, "Cancel");
-    same("one that is cancelled meanwhile", [world.sent(), text(tab, "copy-message"), buttons(tab)], [[["copy/cancel", {}]], on("cancelling"), ["Sign out"]]);
+    same("one that is cancelled meanwhile", [world.sent(), text(tab, "copy-message"), buttons(tab)], [[["copy/cancel", { plan: "a", startedAt: when(0) }]], on("cancelling"), ["Sign out"]]);
   }
   {
     const [world, tab] = await begin({});
