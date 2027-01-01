@@ -339,7 +339,7 @@ func TestAFileThatCannotBeRead(t *testing.T) {
 func TestNothingLeftToCommit(t *testing.T) {
 	a, l, h := pair(t)
 	h.write("a.flac", music("a", 2*aChunk))
-	l.on("chunk", meanwhile(func() { h.write("a.flac", music("another", 2*aChunk)) }))
+	l.on("chunk", meanwhile(func() { should(t, rewrite(h.path("a.flac"), time.Second)) }))
 	h.becomes("changed", h.batch("a.flac"))
 	l.asks("create a@0 a@1 delete")
 	if len(h.saves) != 3 || h.saves[2].Commit {

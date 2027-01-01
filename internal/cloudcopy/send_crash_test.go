@@ -127,7 +127,7 @@ func TestASaveThatFailsEndsTheRun(t *testing.T) {
 func TestTheRecordSaysWhatTheNextRunNeeds(t *testing.T) {
 	a, l, h := pair(t)
 	batch, want := mixed(a, h, "Album")
-	l.on("chunk", pass, pass, pass, meanwhile(func() { h.write("Album/even.flac", music("another", aChunk)) }))
+	l.on("chunk", pass, pass, pass, meanwhile(func() { should(t, rewrite(h.path("Album/even.flac"), time.Second)) }))
 	h.becomes(strings.Replace(want, "copied copied", "copied changed", 1), batch)
 	if len(h.saves) != 4 {
 		t.Fatalf("%d saves, want 4", len(h.saves))
@@ -386,7 +386,7 @@ func TestARestartWithAFileStillToSettle(t *testing.T) {
 				h.now = func() time.Time { return clock }
 				h.write("a.flac", music("a", aChunk+1))
 				h.write("b.flac", music("b", aChunk+1))
-				change := meanwhile(func() { h.write("b.flac", music("another", aChunk+1)) })
+				change := meanwhile(func() { should(t, rewrite(h.path("b.flac"), time.Second)) })
 				if ended {
 					l.on("commit", change)
 				} else {
