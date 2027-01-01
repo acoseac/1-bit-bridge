@@ -80,14 +80,14 @@ func signOut(t *testing.T, h *cloudcopy.Home) {
 	closed(t, filepath.Join(h.Dir, cloudcopy.PlanFileName))
 }
 
-// noPlan requires that h, which is not signed in, says nothing of a plan and
-// makes none.
-func noPlan(t *testing.T, h *cloudcopy.Home) {
+// noPlan requires that h, which is not signed in, says nothing of a plan, nor of the
+// files of the one called was, and makes none.
+func noPlan(t *testing.T, h *cloudcopy.Home, was string) {
 	t.Helper()
 	if st := h.Status(); st.State != cloudcopy.PlanNone || st.Before != nil || st.Next != "Sign in to 1-bit Cloud first." {
 		t.Errorf("after the sign-out the plan says %+v", st)
 	}
-	if _, err := h.Job.PlanFiles(t.Context(), h.Here(), cloudcopy.GroupToSend, ""); !errors.Is(err, cloudcopy.ErrNoPlan) {
+	if _, err := h.Job.PlanFiles(t.Context(), h.Here(), was, cloudcopy.GroupToSend, ""); !errors.Is(err, cloudcopy.ErrNoPlan) {
 		t.Errorf("its files are answered %v", err)
 	}
 	if err := h.Job.Plan(h.Here(), cloudcopy.Choice{}); !errors.Is(err, cloudcopy.ErrNotSignedIn) {
@@ -102,16 +102,16 @@ func TestASignInTakesItsPlanWithIt(t *testing.T) {
 	h := newCloud(t).home()
 	h.Songs("Music/1.flac")
 	h.Plan("Music")
-	h.Ready()
+	was, _ := h.Ready()
 	left := kept(t, h)
 	x := hangs(h, "Music")
 	h.Plan("Music")
 	cloudcopy.Within(t, x.in, "the call to the disk")
 	signOut(t, h)
-	noPlan(t, h)
+	noPlan(t, h, was.ID)
 	x.release()
 	cloudcopy.Within(t, x.over, "the end of the call to the disk")
-	noPlan(t, h)
+	noPlan(t, h, was.ID)
 
 	h.Stop()
 	if left[cloudcopy.PlanFileName] == "" {
@@ -120,7 +120,7 @@ func TestASignInTakesItsPlanWithIt(t *testing.T) {
 	keeps(t, h, left)
 	h.Start()
 	h.Rests()
-	noPlan(t, h)
+	noPlan(t, h, was.ID)
 	comes(t, "the end of the plan that came back", func() bool { return len(places(t, h)) == 0 })
 }
 
@@ -132,7 +132,7 @@ func TestAPlanOfAnotherSignInIsNone(t *testing.T) {
 	h.Songs("Music/1.flac")
 	h.Plan("Music")
 	want := cloudcopy.Files{cloudcopy.GroupToSend: {"Music/1.flac"}}
-	h.Holds(want)
+	made := h.Holds(want)
 	restart := func(change map[string]any) {
 		t.Helper()
 		h.Stop()
@@ -154,7 +154,7 @@ func TestAPlanOfAnotherSignInIsNone(t *testing.T) {
 	} {
 		restart(change)
 		h.Stopped("other-sign-in", "")
-		if _, err := h.Job.PlanFiles(t.Context(), h.Here(), cloudcopy.GroupToSend, ""); !errors.Is(err, cloudcopy.ErrNoPlan) {
+		if _, err := h.Job.PlanFiles(t.Context(), h.Here(), made.ID, cloudcopy.GroupToSend, ""); !errors.Is(err, cloudcopy.ErrNoPlan) {
 			t.Errorf("%v: its files are answered %v", change, err)
 		}
 		restart(mine)
@@ -236,7 +236,7 @@ func TestAnotherFileInThePlansPlace(t *testing.T) {
 				h.Holds(cloudcopy.Files{cloudcopy.GroupToSend: {"Music/1.flac"}})
 			}
 			signOut(t, h)
-			noPlan(t, h)
+			noPlan(t, h, "any")
 			if is := own(); what == "a link" && len(is) != 1 || what != "a link" && len(is) != 0 {
 				t.Errorf("after the sign-out %q is left", is)
 			}

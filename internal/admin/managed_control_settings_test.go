@@ -24,6 +24,7 @@ var controlImpliedFields = []struct {
 	{config.ManagedControlUpdates, "updateQuietHours", `{"updateQuietHours":"01:00-02:00"}`},
 	{config.ManagedControlUpdates, "updateCheckEnabled", `{"updateCheckEnabled":false}`},
 	{config.ManagedControlRestart, "updateAutoInstall", `{"updateAutoInstall":true}`},
+	{config.ManagedControlRestart, "cloudCopyEnabled", `{"cloudCopyEnabled":true}`},
 	{config.ManagedControlBackups, "backupIntervalHours", `{"backupIntervalHours":1}`},
 	{config.ManagedControlBackups, "backupKeep", `{"backupKeep":10000}`},
 }

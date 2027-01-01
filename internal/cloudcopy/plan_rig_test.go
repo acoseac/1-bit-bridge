@@ -388,13 +388,13 @@ func (h *Home) Status() (st PlanStatus) {
 	return h.Job.PlanStatus(context.Background(), h.Here())
 }
 
-// Page is a part of a group, as Status is the state.
-func (h *Home) Page(group, after string) (p PlanPage, err error) {
+// Page is a part of a group of the plan called plan, as Status is the state.
+func (h *Home) Page(plan, group, after string) (p PlanPage, err error) {
 	if h.Over != nil {
-		h.Over("plan/files?group="+url.QueryEscape(group)+"&after="+url.QueryEscape(after), &p)
+		h.Over("plan/files?plan="+url.QueryEscape(plan)+"&group="+url.QueryEscape(group)+"&after="+url.QueryEscape(after), &p)
 		return p, nil
 	}
-	return h.Job.PlanFiles(context.Background(), h.Here(), group, after)
+	return h.Job.PlanFiles(context.Background(), h.Here(), plan, group, after)
 }
 
 // Ended waits until no plan is being made, and answers what became of the last.
@@ -452,8 +452,8 @@ func (h *Home) Ready() (PlanStatus, Files) {
 	for _, g := range groups {
 		var count, bytes int64
 		for after, last := "", ""; ; {
-			page, err := h.Page(g.Group, after)
-			if err != nil || page.Group != g.Group || len(page.Files) > pageOf || page.Next != "" && len(page.Files) != pageOf {
+			page, err := h.Page(st.ID, g.Group, after)
+			if err != nil || page.Plan != st.ID || page.Group != g.Group || len(page.Files) > pageOf || page.Next != "" && len(page.Files) != pageOf {
 				h.t.Fatalf("a page of %s: %v, %d files, next %q", g.Group, err, len(page.Files), page.Next)
 			}
 			for _, f := range page.Files {

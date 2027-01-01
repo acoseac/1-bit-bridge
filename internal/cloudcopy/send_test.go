@@ -6,6 +6,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/cloudcopy"
 )
@@ -77,7 +78,7 @@ func TestEveryOutcome(t *testing.T) {
 
 	// Every file has two chunks, sent in the batch's order.
 	l.on("chunk", pass, pass, pass, pass, pass, pass, pass, pass, // copied, received, there before, other bytes
-		pass, meanwhile(func() { h.write("changed.flac", music("another", aChunk+9)) }), // changed
+		pass, meanwhile(func() { should(t, rewrite(h.path("changed.flac"), time.Second)) }), // changed
 		pass, spoiled, spoiled, // damaged, at its second chunk
 		pass, pass, // failed
 		pass, before(func() { // unknown

@@ -70,9 +70,9 @@ func needsModes(t *testing.T) {
 func stays(t *testing.T, h *cloudcopy.Home, st cloudcopy.PlanStatus, files int) {
 	t.Helper()
 	if st.Before == nil || st.Before.State != cloudcopy.PlanReady {
-		t.Errorf("the plan before is %+v", st.Before)
+		t.Fatalf("the plan before is %+v", st.Before)
 	}
-	if page, err := h.Page(cloudcopy.GroupToSend, ""); err != nil || len(page.Files) != files {
+	if page, err := h.Page(st.Before.ID, cloudcopy.GroupToSend, ""); err != nil || len(page.Files) != files {
 		t.Errorf("the plan before lists %d files (%v), want %d", len(page.Files), err, files)
 	}
 }

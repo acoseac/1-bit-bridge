@@ -112,6 +112,7 @@ func TestPrimaryNavHighlightsEveryEntry(t *testing.T) {
 		{"/diagnostics", "diagnostics"},
 		{"/history", "history"},
 		{"/output", "output"},
+		{"/cloud", "cloud"},
 	} {
 		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
 		req.RemoteAddr = "127.0.0.1:54321"

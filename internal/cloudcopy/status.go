@@ -42,7 +42,7 @@ var stateWords = map[string]said{
 	StateWaiting: {"This bridge is waiting for you to approve its code.",
 		"Open the 1-bit app, signed in to your account, and approve the code there."},
 	StateFetching: {"You approved this bridge, and it is fetching its permission.", "Wait a moment."},
-	StateSignedIn: {"This bridge is signed in to 1-bit Cloud. It copies the music of a plan that you start, and nothing else.", ""},
+	StateSignedIn: {"This bridge is signed in to 1-bit Cloud. It copies only what you choose and start here.", ""},
 	StateEnding: {"The permission may still exist in your account: 1-bit Cloud has not confirmed yet that it is over.",
 		"This bridge tries again by itself. If you cannot wait, have it forget the sign-in, and remove this bridge in your account."},
 }
@@ -95,6 +95,9 @@ type Status struct {
 	// NotSaved: a write of this state has failed, or, for a sign-out, the disk
 	// does not have it yet.
 	NotSaved bool `json:"notSaved,omitempty"`
+	// MayForget: SignOut takes a forget now. StateEnding alone does not say so,
+	// since it stands on until the disk has the end that the service confirmed.
+	MayForget bool `json:"mayForget,omitempty"`
 }
 
 // Status answers at once: it asks neither the service nor the disk.
@@ -113,7 +116,7 @@ func (j *Job) status() Status {
 	rec, st := j.rec, Status{State: StateEnding, Reason: j.trouble, NotSaved: j.disk != ""}
 	switch {
 	case rec.step == stepNone || rec.step == stepEnding:
-		st.NotSaved = !j.saved
+		st.NotSaved, st.MayForget = !j.saved, rec.step == stepEnding
 		if rec.step == stepNone && j.saved {
 			st.State = StateSignedOut
 		}

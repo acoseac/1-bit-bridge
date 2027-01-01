@@ -79,7 +79,7 @@ func TestACloseThatHangs(t *testing.T) {
 		t.Run(fmt.Sprintf("close %d, a cancel", n), func(t *testing.T) {
 			s, _ := hangs(t, time.Minute)
 			h := s.home
-			press(t, func() error { return h.Job.CancelCopy(t.Context()) })
+			press(t, func() error { return h.Cancel(t.Context()) })
 			if d := disk(t, h); d.State != cloudcopy.CopyCancelled {
 				t.Errorf("the disk says that the copy is %q", d.State)
 			}
@@ -100,7 +100,7 @@ func TestACloseThatHangs(t *testing.T) {
 			s.judged(h.Pauses("disk-not-answering", "Music"))
 			back()
 			h.Look(time.Minute)
-			press(t, func() error { return h.Job.ResumeCopy(t.Context(), h.Here()) })
+			press(t, func() error { return h.Resume(t.Context()) })
 			s.ends(nil)
 		})
 	}
@@ -156,7 +156,7 @@ func TestAFileIsClosedOnce(t *testing.T) {
 					return
 				}
 				before := h.Presses()
-				go func() { defer close(over); should(t, h.Job.PauseCopy(t.Context())) }()
+				go func() { defer close(over); should(t, h.Pause(t.Context())) }()
 				for by := time.Now().Add(time.Minute); h.Presses() == before && time.Now().Before(by); {
 					time.Sleep(time.Millisecond)
 				}
@@ -165,7 +165,7 @@ func TestAFileIsClosedOnce(t *testing.T) {
 			cloudcopy.Within(t, over, "the answer to the pause")
 			s.judged(h.Pauses("", ""))
 			comes(t, all, closed)
-			press(t, func() error { return h.Job.ResumeCopy(t.Context(), h.Here()) })
+			press(t, func() error { return h.Resume(t.Context()) })
 			s.ends(nil)
 			comes(t, all, closed)
 		})
@@ -188,7 +188,7 @@ func TestAFileIsClosedOnce(t *testing.T) {
 				h.Begin()
 				cloudcopy.Within(t, in, "the reading")
 				if pressed {
-					press(t, func() error { return h.Job.PauseCopy(t.Context()) })
+					press(t, func() error { return h.Pause(t.Context()) })
 					h.Pauses("", "")
 				} else {
 					h.Pauses("disk-not-answering", "Music")
@@ -196,7 +196,7 @@ func TestAFileIsClosedOnce(t *testing.T) {
 				comes(t, all, closed)
 				back()
 				h.Look(time.Minute)
-				press(t, func() error { return h.Job.ResumeCopy(t.Context(), h.Here()) })
+				press(t, func() error { return h.Resume(t.Context()) })
 				s.ends(nil)
 				comes(t, all, closed)
 			})

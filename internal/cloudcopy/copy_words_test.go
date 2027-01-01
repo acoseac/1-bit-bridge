@@ -39,19 +39,19 @@ func TestTheWordsOfACopy(t *testing.T) {
 			if w.is == copyWords[state].is || w.next == "" || strings.Contains(all, "%s") || strings.Contains(all, "  ") {
 				t.Errorf("a copy that is %s for %s says %q, and then %q", state, reason, w.is, w.next)
 			}
-			for _, no := range []string{"make the plan again", "Make the plan again", "a plan without it", "for the plan:", "the plan with it"} {
+			for _, no := range []string{"hen try again", "a copy would leave", "for this:", "what you chose went with it"} {
 				if strings.Contains(all, no) {
 					t.Errorf("a copy that is %s for %s says %q", state, reason, all)
 				}
 			}
-			does := map[string]string{CopyPaused: "esume the copy", CopyPausing: "neither full nor read-only", CopyWaiting: "goes on by itself", CopyStopped: "new plan"}[state]
+			does := map[string]string{CopyPaused: "esume the copy", CopyPausing: "neither full nor read-only", CopyWaiting: "goes on by itself", CopyStopped: "hoose again"}[state]
 			if !strings.Contains(w.next, does) {
 				t.Errorf("a copy that is %s for %s has the next step %q", state, reason, w.next)
 			}
 			if day := strings.Contains(w.is, "24 hours"); day != (state == CopyPaused && slices.Contains(passing, reason)) {
 				t.Errorf("a copy that is %s for %s says %q", state, reason, w.is)
 			}
-			if yet := strings.Contains(w.is, "a restart can have the copy go on"); yet != (state == CopyPausing) {
+			if yet := strings.Contains(w.is, "a restart can let the copy go on"); yet != (state == CopyPausing) {
 				t.Errorf("a copy that is %s for %s says %q", state, reason, w.is)
 			}
 			if strings.HasPrefix(reason, "source-") && !strings.Contains(w.is, `"Attic"`) {
@@ -64,9 +64,17 @@ func TestTheWordsOfACopy(t *testing.T) {
 			t.Errorf("a copy that is %s says %+v", state, got)
 		}
 	}
+	if next := copyWords[CopyFinished].next; next != "Read it before you remove anything at home." {
+		t.Errorf("at the end of a copy comes %q", next)
+	}
 	for _, o := range copyOutcomes {
 		if copied := strings.HasPrefix(o.is, "Copied"); copied != (o.name == OutcomeCopied) || o.is == "" {
 			t.Errorf("of a file that is %s the copy says %q", o.name, o.is)
+		}
+		// The library can have taken a file before it changed here, and replaces none: so one
+		// that changed is not said to be missing there, nor that another choice copies it.
+		if says := strings.ToLower(o.is); o.name == OutcomeChanged && (strings.Contains(says, "not copied") || strings.Contains(says, "to copy")) {
+			t.Errorf("of a file that changed here the copy says %q", o.is)
 		}
 	}
 	// Every word of a check has an outcome, and every outcome its words.

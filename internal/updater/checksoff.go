@@ -30,7 +30,10 @@ import (
 //  1. the install marker's lock (update-state.lock, LockState), which an
 //     install holds from just before its decision to after its swap
 //     (lockMarkerForUpdate), and an off-save from before its decision whether
-//     the off may be saved (ChecksOffRefused) to after the updater is told;
+//     the off may be saved (ChecksOffRefused) to after the updater is told.
+//     A save that turns cloudCopy.enabled on holds it too, from before it
+//     reads the marker to after it is published (backlog B2023,
+//     cloudCopyOnSave in cmd/bridge), and one that does both holds it once;
 //  2. the config holder's lock (config.RuntimeConfig's mutex, and the turn of
 //     bridge.yaml's own file lock that the holder's save takes), taken inside
 //     the first through RuntimeConfig.UpdateChecked, and never the other way:
@@ -145,7 +148,9 @@ func (e *installBehindError) Is(target error) bool { return target == ErrChecksO
 // LockForChecksOff takes the install marker's lock in dataDir for a save of
 // the settings that turns update checks off, first of the locks it takes
 // (the order above), and answers the hold, which its caller lets go once the
-// save is published and the updater told.
+// save is published and the updater told. A save that turns cloudCopy.enabled
+// on takes it the same way (backlog B2023) and says what refused it in words
+// of its own.
 //
 // It waits as every taker of the lock does, LockState's wait (30 s), which an
 // install's hold fits inside: its marker read, its marker writes and its

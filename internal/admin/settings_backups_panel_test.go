@@ -48,6 +48,7 @@ function initEnrichmentSource() {}
 function refreshCertInfo() {}
 function bindTailscaleRefreshButton() {}
 function refreshAutocertTile() {}
+function landOnRestart() {}
 let autocertPollTimer = null;
 function pageInterval() {}
 // What the page's form alone reads, which is not there.

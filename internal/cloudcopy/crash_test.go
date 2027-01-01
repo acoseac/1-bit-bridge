@@ -476,7 +476,8 @@ func TestASignOutWhoseWriteFails(t *testing.T) {
 
 // TestAFileThatCannotBeRemovedKeepsThePlace: the permission is over, and the
 // bridge says that its disk does not have that yet, tries again, and takes no
-// new sign-in before.
+// new sign-in before. Nothing is left to forget, so it offers no such press,
+// and one all the same changes nothing.
 func TestAFileThatCannotBeRemovedKeepsThePlace(t *testing.T) {
 	r := NewRig(t)
 	var broken atomic.Bool
@@ -489,8 +490,12 @@ func TestAFileThatCannotBeRemovedKeepsThePlace(t *testing.T) {
 	}
 	r.Waits(minWait)
 	st := r.Is(StateEnding, reasonNotSaved)
-	if !st.NotSaved || !strings.Contains(st.Message, "its permission is over") || !strings.Contains(st.Message, "may not be on this bridge's disk yet") {
+	if !st.NotSaved || !strings.Contains(st.Message, "its permission is over") || !strings.Contains(st.Message, "may not be on this bridge's disk yet") ||
+		st.MayForget {
 		t.Errorf("a removal that failed: %+v", st)
+	}
+	if got, err := r.Job.SignOut(t.Context(), true); err != nil || got != st {
+		t.Errorf("a forget where nothing is left to forget: %v, %+v, want %+v", err, got, st)
 	}
 	if _, err := r.Job.SignIn("again"); !errors.Is(err, ErrTaken) {
 		t.Errorf("a sign-in before the file is gone for good: %v", err)

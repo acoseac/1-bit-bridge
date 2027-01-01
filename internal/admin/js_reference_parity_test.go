@@ -126,7 +126,7 @@ func jsSourceFiles(t *testing.T) []string {
 	}); err != nil {
 		t.Fatalf("walk static: %v", err)
 	}
-	// Nine modules ship today, and the floor is the count rather than a
+	// Ten files ship today, and the floor is the count rather than a
 	// loose lower bound: at 5 the guard still passed after four modules
 	// disappeared. Deleting one should be a deliberate act that edits this
 	// number — the same reasoning as the declared-hook list in the sibling
@@ -137,7 +137,7 @@ func jsSourceFiles(t *testing.T) []string {
 	// regex still matching". The aggregate cannot do this job — losing
 	// views.js drops the total from 551 to 438, still above any threshold
 	// loose enough not to trip on an ordinary refactor.
-	const jsModulesShippingToday = 9
+	const jsModulesShippingToday = 10
 	if len(out) < jsModulesShippingToday {
 		t.Fatalf("found %d .js files under static/, expected at least %d — either "+
 			"the walk has stopped matching, or a module was deleted and this "+
@@ -145,6 +145,39 @@ func jsSourceFiles(t *testing.T) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+var (
+	// layoutScriptRe is a classic script layout.html loads. A module's tag
+	// says its type first, so it is none.
+	layoutScriptRe = regexp.MustCompile(`<script src="/(static/[A-Za-z0-9._/-]+\.js)\?v=`)
+	// jsTopLevelRe is a declaration at a script's top level, which stands at
+	// column zero: a closure's are indented.
+	jsTopLevelRe = regexp.MustCompile(`(?m)^(?:async\s+)?(?:function\*?|const|let|var|class)\s+([A-Za-z0-9_$]+)`)
+)
+
+// layoutScope returns the classic scripts layout.html loads and the names they
+// declare at their top level. They share one global scope: app.js calls
+// cloud.js's initCloud, and cloud.js app.js's helpers, so what one of them
+// declares there is declared for the others. A module has a scope of its own.
+func layoutScope(t *testing.T) (scripts, names map[string]bool) {
+	t.Helper()
+	scripts, names = map[string]bool{}, map[string]bool{}
+	for _, m := range layoutScriptRe.FindAllStringSubmatch(readFile(t, "templates/layout.html"), -1) {
+		scripts[m[1]] = true
+		for _, d := range jsTopLevelRe.FindAllStringSubmatch(stripJSNoise(readFile(t, m[1])), -1) {
+			names[d[1]] = true
+		}
+	}
+	if !scripts["static/app.js"] || !scripts["static/cloud.js"] {
+		t.Fatalf("layout.html loads %v as classic scripts, and not both of app.js and cloud.js: "+
+			"the scan has stopped matching its tags", scripts)
+	}
+	if !names["setDisabled"] || !names["initCloud"] || names["drawPlan"] {
+		t.Fatal("the scan of the top level misses setDisabled or initCloud, or takes drawPlan, " +
+			"which stands inside initCloud, for a name the other script could call")
+	}
+	return scripts, names
 }
 
 // TestJSDeclarationsDoesNotTreatAFunctionCallAsADeclaration is the
@@ -203,6 +236,7 @@ func TestAppJSHasNoCallsToDeletedHelpers(t *testing.T) {
 				"guard pass while checking nothing", n)
 		}
 	})
+	classic, shared := layoutScope(t)
 	for _, name := range jsSourceFiles(t) {
 		t.Run(name, func(t *testing.T) {
 			b, err := os.ReadFile(name)
@@ -234,7 +268,7 @@ func TestAppJSHasNoCallsToDeletedHelpers(t *testing.T) {
 			var missing []string
 			for c := range called {
 				switch {
-				case jsCallKeywords[c], jsKnownGlobals[c], declared[c]:
+				case jsCallKeywords[c], jsKnownGlobals[c], declared[c], classic[name] && shared[c]:
 					continue
 				}
 				if _, ok := jsScannerBlindSpots[c]; ok {

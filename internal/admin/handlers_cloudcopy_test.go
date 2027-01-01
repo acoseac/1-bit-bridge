@@ -27,15 +27,15 @@ var cloudCopyRoutes = []struct {
 	{http.MethodPost, "/api/cloud-copy/sign-in", "{}", http.StatusNotFound, http.StatusServiceUnavailable},
 	{http.MethodPost, "/api/cloud-copy/sign-out", "{}", http.StatusNotFound, http.StatusServiceUnavailable},
 	{http.MethodGet, "/api/cloud-copy/plan", "", http.StatusNotFound, http.StatusOK},
-	{http.MethodGet, "/api/cloud-copy/plan/files?group=to-send", "", http.StatusNotFound, http.StatusServiceUnavailable},
+	{http.MethodGet, "/api/cloud-copy/plan/files?plan=any&group=to-send", "", http.StatusNotFound, http.StatusServiceUnavailable},
 	{http.MethodPost, "/api/cloud-copy/plan", `{"sources": ["Music"]}`, http.StatusNotFound, http.StatusServiceUnavailable},
-	{http.MethodPost, "/api/cloud-copy/plan/cancel", "{}", http.StatusNotFound, http.StatusServiceUnavailable},
+	{http.MethodPost, "/api/cloud-copy/plan/cancel", `{"plan": "any"}`, http.StatusNotFound, http.StatusServiceUnavailable},
 	{http.MethodGet, "/api/cloud-copy/copy", "", http.StatusNotFound, http.StatusOK},
-	{http.MethodGet, "/api/cloud-copy/copy/files?outcome=copied", "", http.StatusNotFound, http.StatusServiceUnavailable},
+	{http.MethodGet, "/api/cloud-copy/copy/files?plan=any&outcome=copied", "", http.StatusNotFound, http.StatusServiceUnavailable},
 	{http.MethodPost, "/api/cloud-copy/copy", `{"plan": "any"}`, http.StatusNotFound, http.StatusServiceUnavailable},
-	{http.MethodPost, "/api/cloud-copy/copy/pause", "{}", http.StatusNotFound, http.StatusServiceUnavailable},
-	{http.MethodPost, "/api/cloud-copy/copy/resume", "{}", http.StatusNotFound, http.StatusServiceUnavailable},
-	{http.MethodPost, "/api/cloud-copy/copy/cancel", "{}", http.StatusNotFound, http.StatusServiceUnavailable},
+	{http.MethodPost, "/api/cloud-copy/copy/pause", `{"plan": "any", "startedAt": "2000-01-01T00:00:00Z"}`, http.StatusNotFound, http.StatusServiceUnavailable},
+	{http.MethodPost, "/api/cloud-copy/copy/resume", `{"plan": "any", "startedAt": "2000-01-01T00:00:00Z"}`, http.StatusNotFound, http.StatusServiceUnavailable},
+	{http.MethodPost, "/api/cloud-copy/copy/cancel", `{"plan": "any", "startedAt": "2000-01-01T00:00:00Z"}`, http.StatusNotFound, http.StatusServiceUnavailable},
 }
 
 // TestTheHomeNetworkIsOfferedNoCloudSignIn: the console asks for no password on

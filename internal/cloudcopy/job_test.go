@@ -183,7 +183,7 @@ func TestARevokeThatFailsForgetsNothing(t *testing.T) {
 	for i, reason := range []string{reasonUnreachable, reasonFailing, reasonFailing, reasonFailing, reasonFailing, reasonFailing, reasonBusy} {
 		r.Waits(wait)
 		st := r.Is(StateEnding, reason)
-		if !strings.Contains(st.Message, "may still exist in your account") || !strings.Contains(st.Next, "tries again") || st.NotSaved {
+		if !strings.Contains(st.Message, "may still exist in your account") || !strings.Contains(st.Next, "tries again") || st.NotSaved || !st.MayForget {
 			t.Errorf("answer %d: %+v", i, st)
 		}
 		if f := r.File(); f["step"] != stepEnding || f["deviceSecret"] != RecordedSecret || f["uploadToken"] != nil {
@@ -207,7 +207,7 @@ func TestARevokeThatFailsForgetsNothing(t *testing.T) {
 func TestForgettingIsAPressOfItsOwn(t *testing.T) {
 	r := NewRig(t)
 	r.ToActive()
-	if st, err := r.Job.SignOut(t.Context(), true); !errors.Is(err, ErrNotEnding) || st.State != StateSignedIn {
+	if st, err := r.Job.SignOut(t.Context(), true); !errors.Is(err, ErrNotEnding) || st.State != StateSignedIn || st.MayForget {
 		t.Fatalf("forgetting with no sign-out before it: %v, %+v", err, st)
 	}
 	r.Script.On(PathRevoke, Lost)
@@ -217,7 +217,7 @@ func TestForgettingIsAPressOfItsOwn(t *testing.T) {
 	r.Waits(minWait)
 	r.Asks("revoke")
 	st, err := r.Job.SignOut(t.Context(), true)
-	if err != nil || st.State != StateSignedOut || st.Reason != reasonForgotten {
+	if err != nil || st.State != StateSignedOut || st.Reason != reasonForgotten || st.MayForget {
 		t.Fatalf("forgetting: %v, %+v", err, st)
 	}
 	saysSo(t, st)

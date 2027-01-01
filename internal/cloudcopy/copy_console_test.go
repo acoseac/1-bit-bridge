@@ -49,17 +49,17 @@ func TestTheConsoleCopiesAPlan(t *testing.T) {
 	mine, had := under(t, h.Music), there.files()
 
 	c.asks(http.MethodGet, "copy", "", http.StatusOK, cloudcopy.CopyNone)
-	c.asks(http.MethodGet, "copy/files?outcome=copied", "", http.StatusConflict, "cloud_copy_no_copy")
-	c.says("copy/pause", "", http.StatusOK, cloudcopy.CopyNone)
-	c.says("copy/cancel", "{}", http.StatusOK, cloudcopy.CopyNone)
-	c.says("copy/resume", "", http.StatusConflict, "cloud_copy_not_paused")
+	c.asks(http.MethodGet, "copy/files?plan=any&outcome=copied", "", http.StatusConflict, "cloud_copy_no_copy")
+	for _, press := range []string{"copy/pause", "copy/resume", "copy/cancel"} {
+		c.says(press, copyNamed("any", "2000-01-01T00:00:00Z"), http.StatusConflict, "cloud_copy_no_copy")
+	}
 	c.says("copy", `{"plan": "any"}`, http.StatusConflict, "cloud_copy_no_plan")
 	held := there.holds("capacity")
 	c.plans(cloudcopy.ChoiceSources, "Music")
 	cloudcopy.Within(t, held.Here, "the question for the room")
 	c.says("copy", `{"plan": "any"}`, http.StatusConflict, "cloud_copy_planning")
-	c.asks(http.MethodGet, "plan/files?group=to-send", "", http.StatusConflict, "cloud_copy_no_plan")
-	c.asks(http.MethodGet, "copy/files?outcome=copied", "", http.StatusConflict, "cloud_copy_no_copy")
+	c.asks(http.MethodGet, "plan/files?plan=any&group=to-send", "", http.StatusConflict, "cloud_copy_no_plan")
+	c.asks(http.MethodGet, "copy/files?plan=any&outcome=copied", "", http.StatusConflict, "cloud_copy_no_copy")
 	close(held.Go)
 	h.Ready()
 	start := c.planned(h)
@@ -80,22 +80,26 @@ func TestTheConsoleCopiesAPlan(t *testing.T) {
 		t.Errorf("the copy of the plan %v says %v", plan, got)
 	}
 	c.says("copy", start, http.StatusConflict, "cloud_copy_copying")
-	c.says("copy/resume", "", http.StatusConflict, "cloud_copy_not_paused")
+	c.onCopy("resume", http.StatusConflict, "cloud_copy_not_paused")
 	c.says("plan", `{"sources": ["Music"]}`, http.StatusConflict, "cloud_copy_copying")
-	c.says("copy/pause", "{}", http.StatusOK, cloudcopy.CopyPaused)
+	c.onCopy("pause", http.StatusOK, cloudcopy.CopyPaused)
 	close(held.Go)
 	c.says("copy", start, http.StatusConflict, "cloud_copy_copying")
 	c.says("plan", `{"sources": ["Music"]}`, http.StatusConflict, "cloud_copy_copying")
-	c.says("copy/resume", "{}", http.StatusAccepted, cloudcopy.CopyRunning)
+	c.onCopy("resume", http.StatusAccepted, cloudcopy.CopyRunning)
 	h.Finishes(cloudcopy.Fates{cloudcopy.OutcomeCopied: {"Music/A/1.flac", "Music/A/2.flac", "Music/B/5.flac"}})
-	c.says("copy/pause", "", http.StatusOK, cloudcopy.CopyFinished)
-	c.says("copy/cancel", "", http.StatusOK, cloudcopy.CopyFinished)
-	c.says("copy/resume", "", http.StatusConflict, "cloud_copy_not_paused")
+	c.onCopy("pause", http.StatusOK, cloudcopy.CopyFinished)
+	c.onCopy("cancel", http.StatusOK, cloudcopy.CopyFinished)
+	c.onCopy("resume", http.StatusConflict, "cloud_copy_not_paused")
 	c.says("copy", start, http.StatusConflict, "cloud_copy_nothing_to_copy")
-	for _, query := range []string{"", "?outcome=", "?outcome=to-send", "?outcome=copied&after=x"} {
-		c.asks(http.MethodGet, "copy/files"+query, "", http.StatusBadRequest, "bad_request")
+	mineToRead := "copy/files?plan=" + plan["id"].(string)
+	for _, query := range []string{"copy/files", "copy/files?outcome=copied", "copy/files?plan=&outcome=copied",
+		mineToRead, mineToRead + "&outcome=", mineToRead + "&outcome=to-send", mineToRead + "&outcome=copied&after=x"} {
+		c.asks(http.MethodGet, query, "", http.StatusBadRequest, "bad_request")
 	}
-	c.asks(http.MethodGet, "copy/files?outcome=copied&after=another-1", "", http.StatusConflict, "cloud_copy_no_copy")
+	for _, query := range []string{"copy/files?plan=any&outcome=copied", mineToRead + "&outcome=copied&after=another-1"} {
+		c.asks(http.MethodGet, query, "", http.StatusConflict, "cloud_copy_no_copy")
+	}
 
 	maps.Copy(had, map[string]string{"A/1.flac": "the song Music/A/1.flac", "B/5.flac": "the song Music/B/5.flac"})
 	if now := there.files(); !maps.Equal(now, had) {
@@ -136,15 +140,15 @@ func TestTheConsoleCancelsACopy(t *testing.T) {
 	cloudcopy.Within(t, second.Here, "the second file")
 	h.Pressed(20 * time.Millisecond)
 	h.Fails(func() error { return errors.New("this test's disk is full") })
-	c.says("copy/cancel", "", http.StatusAccepted, cloudcopy.CopyCancelling)
-	c.says("copy/pause", "", http.StatusAccepted, cloudcopy.CopyCancelling)
+	c.onCopy("cancel", http.StatusAccepted, cloudcopy.CopyCancelling)
+	c.onCopy("pause", http.StatusAccepted, cloudcopy.CopyCancelling)
 	c.says("copy", start, http.StatusConflict, "cloud_copy_copying")
 	h.Fails(nil)
 	h.Pressed(time.Hour)
 	close(second.Go)
 	h.Comes(cloudcopy.CopyCancelled)
 	h.Leaves()
-	c.says("copy/cancel", "", http.StatusOK, cloudcopy.CopyCancelled)
+	c.onCopy("cancel", http.StatusOK, cloudcopy.CopyCancelled)
 	if left := there.sessions(); len(left) != 0 {
 		t.Errorf("%d sessions are left at the library", len(left))
 	}
@@ -156,7 +160,7 @@ func TestTheConsoleCancelsACopy(t *testing.T) {
 	held := there.holds("chunk")
 	c.says("copy", start, http.StatusAccepted, cloudcopy.CopyRunning)
 	cloudcopy.Within(t, held.Here, "the second file")
-	c.says("copy/cancel", "{}", http.StatusOK, cloudcopy.CopyCancelled)
+	c.onCopy("cancel", http.StatusOK, cloudcopy.CopyCancelled)
 	close(held.Go)
 	c.says("copy", start, http.StatusAccepted, cloudcopy.CopyRunning)
 	h.Finishes(cloudcopy.Fates{cloudcopy.OutcomeCopied: {"Music/1.flac", "Music/2.flac", "Music/3.flac"}})
@@ -225,7 +229,7 @@ func TestTheConsolePausesACopy(t *testing.T) {
 				return errFull
 			})
 			for range 2 {
-				c.says("copy/pause", "", http.StatusAccepted, cloudcopy.CopyPausing)
+				c.onCopy("pause", http.StatusAccepted, cloudcopy.CopyPausing)
 				c.asks(http.MethodGet, "copy", "", http.StatusOK, cloudcopy.CopyPausing)
 			}
 			c.says("copy", start, http.StatusConflict, "cloud_copy_copying")
@@ -234,14 +238,14 @@ func TestTheConsolePausesACopy(t *testing.T) {
 			h.Fails(nil)
 			h.Pressed(time.Hour)
 			for range 2 {
-				c.says("copy/pause", "{}", http.StatusOK, cloudcopy.CopyPaused)
+				c.onCopy("pause", http.StatusOK, cloudcopy.CopyPaused)
 				c.asks(http.MethodGet, "copy", "", http.StatusOK, cloudcopy.CopyPaused)
 			}
 			h.Fails(func() error { return errFull })
-			c.says("copy/resume", "", http.StatusAccepted, cloudcopy.CopyPaused)
+			c.onCopy("resume", http.StatusAccepted, cloudcopy.CopyPaused)
 			h.Fails(nil)
 			passing(h)
-			c.says("copy/resume", "", http.StatusAccepted, cloudcopy.CopyRunning)
+			c.onCopy("resume", http.StatusAccepted, cloudcopy.CopyRunning)
 			h.Finishes(cloudcopy.Fates{cloudcopy.OutcomeCopied: {"Music/1.flac", "Music/2.flac"}})
 		})
 	}

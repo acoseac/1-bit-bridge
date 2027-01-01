@@ -53,7 +53,7 @@ func gets(t *testing.T, h *cloudcopy.Home, there func() bool, again func()) {
 		}
 		if st := h.Copy(); st.State == cloudcopy.CopyPaused && st.Reason == "disk-not-answering" && !there() {
 			again()
-			press(t, func() error { return h.Job.ResumeCopy(t.Context(), h.Here()) })
+			press(t, func() error { return h.Resume(t.Context()) })
 		}
 		return false
 	})
@@ -159,7 +159,7 @@ func TestALibraryFolderThatGoesInTheMiddleOfACopy(t *testing.T) {
 			if err := kind.undo(h); err != nil {
 				t.Fatal(err)
 			}
-			if err := h.Job.ResumeCopy(t.Context(), h.Here()); err != nil {
+			if err := h.Resume(t.Context()); err != nil {
 				t.Fatal(err)
 			}
 			s.ends(nil)
@@ -187,19 +187,19 @@ func TestADiskThatHangsInTheMiddleOfACopy(t *testing.T) {
 			gets(t, h, hasCome(in), func() {})
 			if n%2 == 0 {
 				s.judged(h.Pauses("disk-not-answering", "Music"))
-				if err := h.Job.ResumeCopy(t.Context(), h.Here()); err != nil {
+				if err := h.Resume(t.Context()); err != nil {
 					t.Fatal(err)
 				}
 				s.judged(h.Pauses("disk-not-answering", "Music"))
 			} else {
-				if err := h.Job.PauseCopy(t.Context()); err != nil {
+				if err := h.Pause(t.Context()); err != nil {
 					t.Fatal(err)
 				}
 				s.judged(h.Pauses("", ""))
 			}
 			release()
 			h.Look(time.Minute)
-			if err := h.Job.ResumeCopy(t.Context(), h.Here()); err != nil {
+			if err := h.Resume(t.Context()); err != nil {
 				t.Fatal(err)
 			}
 			s.ends(nil)
@@ -238,7 +238,7 @@ func TestAReadingThatComesBackLate(t *testing.T) {
 				h.Ready()
 				passing(h)
 				h.Batches(1, 1<<30)
-				resumes := func() { press(t, func() error { return h.Job.ResumeCopy(t.Context(), h.Here()) }) }
+				resumes := func() { press(t, func() error { return h.Resume(t.Context()) }) }
 
 				// The library has received the first file, and has no room for the other.
 				var stored atomic.Bool
@@ -278,7 +278,7 @@ func TestAReadingThatComesBackLate(t *testing.T) {
 				resumes()
 				cloudcopy.Within(t, in, "the reading of the first file")
 				if pressed {
-					press(t, func() error { return h.Job.PauseCopy(t.Context()) })
+					press(t, func() error { return h.Pause(t.Context()) })
 					h.Pauses("", "")
 				} else {
 					h.Pauses("disk-not-answering", "Music")
