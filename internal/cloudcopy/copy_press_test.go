@@ -95,15 +95,15 @@ func TestAPauseAtAnyMoment(t *testing.T) {
 }
 
 // TestACancelAtAnyMoment is on the disk once it is answered. After it the library is asked
-// for one thing alone, the end of the session that is there, and for nothing where none is;
-// and no restart goes on with the copy. What was copied stays. The same plan can be begun
-// again for the files that are left.
+// for one thing alone, the end of the session that the disk names then, and for nothing where
+// it names none; none is left there, and no restart goes on with the copy. What was copied
+// stays. The same plan can be begun again for the files that are left.
 func TestACancelAtAnyMoment(t *testing.T) {
 	for _, n := range some(steps(t)) {
 		t.Run(fmt.Sprintf("at step %d", n+1), func(t *testing.T) {
 			t.Parallel()
 			s := scenes(t)
-			h, open := s.home, 0
+			h, named := s.home, 0
 			cancelled := h.PressAt(n+1, func() {
 				if err := h.Job.CancelCopy(t.Context()); err != nil {
 					t.Errorf("the cancel is answered %v", err)
@@ -113,7 +113,15 @@ func TestACancelAtAnyMoment(t *testing.T) {
 					return false
 				}
 				s.was()
-				open = len(s.sessions())
+				h.On(func(step string) {
+					if step != cloudcopy.StepWritten {
+						return
+					}
+					if d, err := h.Kept(); err != nil || d.State == cloudcopy.CopyCancelled && d.Session != "" {
+						should(t, err)
+						named = 1
+					}
+				})
 				return true
 			})
 			s.begins()
@@ -125,7 +133,7 @@ func TestACancelAtAnyMoment(t *testing.T) {
 			h.Leaves()
 			h.On(nil)
 			s.wholly(h.Copy())
-			if was, want := s.was(), []string{"delete"}[:open]; !slices.Equal(was, want) {
+			if was, want := s.was(), []string{"delete"}[:named]; !slices.Equal(was, want) {
 				t.Errorf("after the cancel the library was asked %q, want %q", was, want)
 			}
 			if left := s.sessions(); len(left) != 0 {

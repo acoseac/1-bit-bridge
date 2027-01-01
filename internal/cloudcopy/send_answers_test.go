@@ -579,9 +579,10 @@ func TestALongListIsRead(t *testing.T) {
 	l.asks("create list a@0 commit")
 }
 
-// TestTheStepsOfARun: the caller is asked for a pause before every chunk and
-// every part of a digest and for the library before every request, and each
-// save comes before the request that rests on it.
+// TestTheStepsOfARun: the caller is asked before every file that is opened to be
+// read or sent, for a pause before every chunk and every part of a digest, and for
+// the library before every request, and each save comes before the request that
+// rests on it.
 func TestTheStepsOfARun(t *testing.T) {
 	_, l, h := pair(t)
 	h.write("a.flac", music("a", 1<<20+1)) // a digest in two parts, and seventeen chunks
@@ -591,17 +592,17 @@ func TestTheStepsOfARun(t *testing.T) {
 	then, steps := h.at, []string{}
 	h.at = func(step string) {
 		then(step)
-		if step == "ask" || step == "pause" {
+		if step == "ask" || step == "pause" || step == "next" {
 			step = fmt.Sprintf("%s:%d", step, len(strings.Fields(l.requests())))
 		}
 		steps = append(steps, step)
 	}
 	h.becomes("copied changed", batch)
-	want := []string{"ask:0", "pause:0", "pause:0", "pause:0", "save", "saved", "ask:0", "save", "saved"}
+	want := []string{"ask:0", "next:0", "pause:0", "pause:0", "next:0", "pause:0", "save", "saved", "ask:0", "save", "saved", "next:1"}
 	for sent := 1; sent <= 17; sent++ {
 		want = append(want, fmt.Sprintf("pause:%d", sent), fmt.Sprintf("ask:%d", sent))
 	}
-	want = append(want, "save", "saved", "ask:18", "save", "saved", "ask:19")
+	want = append(want, "next:18", "save", "saved", "ask:18", "save", "saved", "ask:19")
 	if got, want := strings.Join(steps, " "), strings.Join(want, " "); got != want {
 		t.Errorf("the steps were\n  %s\nwant\n  %s", got, want)
 	}

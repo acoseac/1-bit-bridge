@@ -266,6 +266,7 @@ func TestMemoryDoesNotGrowWithAFile(t *testing.T) {
 			return cloudcopy.Library{URL: cloudcopy.Named(srv.URL), Token: cloudcopy.NewSecret("token")}, "sign-in", true
 		},
 		SaveRecord: func(cloudcopy.SessionRecord) error { return nil },
+		Next:       func(context.Context) error { return nil },
 		Pause:      func(context.Context) { most = max(most, now()); looks++ },
 		Sleep: func(context.Context, time.Duration, cloudcopy.SessionError) {
 			t.Error("there was something to wait for")

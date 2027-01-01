@@ -543,6 +543,7 @@ type home struct {
 	moved   int      // how often the engine said that something has
 	now     func() time.Time
 	at      func(step string) // told each step of the engine, on its goroutine, before it is taken
+	next    func() error      // what it is answered before it opens a file, where a test has something to say
 	trust   *tls.Config
 }
 
@@ -673,6 +674,13 @@ func (h *home) send(ctx context.Context, batch []cloudcopy.BatchFile) (results [
 			}
 			h.record, h.saves = &rec, append(h.saves, rec)
 			h.at("saved")
+			return nil
+		},
+		Next: func(context.Context) error {
+			h.at("next")
+			if h.next != nil {
+				return h.next()
+			}
 			return nil
 		},
 		Pause: func(context.Context) { h.at("pause") },

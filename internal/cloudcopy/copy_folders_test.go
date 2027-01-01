@@ -1,0 +1,214 @@
+package cloudcopy_test
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/acoseac/1-bit-bridge/internal/cloudcopy"
+)
+
+// The library folders of the bridge become others while a copy waits, or is between two
+// files: nothing goes out of them from then on. And what ends a reading is what the copy
+// stops for, never an outcome of a file.
+
+// peek is a file that may be looked at, and not read.
+type peek struct {
+	cloudcopy.Handle
+	t    testing.TB
+	name string
+}
+
+func (p peek) ReadAt(into []byte, at int64) (int, error) {
+	p.t.Errorf("%s is opened and read for a plan that does not hold any more", p.name)
+	return p.Handle.ReadAt(into, at)
+}
+
+// turn has the library folders of the bridge be those called names from now on, as its
+// settings page does. What the copy opens of the music after that it may look at alone. It
+// is for any goroutine.
+func (s *scene) turn(names ...string) {
+	var roots []string
+	for _, name := range names {
+		roots = append(roots, s.home.At(name))
+	}
+	s.home.Opens(func(name string, open cloudcopy.Handle) cloudcopy.Handle { return peek{open, s.t, name} })
+	s.home.Resolver.SetRoots(roots)
+}
+
+// TestNoMusicGoesOutOfAFolderThatWasTakenOut of the bridge while the copy waits, whatever the
+// library could not do just then, or between two files of one batch. The copy stops, and gives
+// its session up: the library has none of the files then, and was sent nothing of a later one.
+func TestNoMusicGoesOutOfAFolderThatWasTakenOut(t *testing.T) {
+	inWait := func(what string) func(*scene) {
+		return func(s *scene) {
+			s.answers(what, refusal(http.StatusServiceUnavailable, "storage_unavailable", "Retry-After", "60"), nil)
+			s.home.Hands.Free(func(d time.Duration) {
+				if d == time.Minute {
+					s.turn("More")
+				}
+			})
+		}
+	}
+	for name, c := range map[string]struct {
+		do   func(*scene)
+		asks string
+	}{
+		"in the wait for a word of the files":   {inWait("check"), "check"},
+		"in the wait for the room":              {inWait("capacity"), "check capacity"},
+		"in the wait for a session":             {inWait("create"), "check capacity create"},
+		"in the wait in the middle of a file":   {inWait("chunk"), "check capacity create chunk delete"},
+		"in the wait for the files to be there": {inWait("commit"), "check capacity create chunk chunk chunk chunk commit delete"},
+		"between two files": {func(s *scene) {
+			chunks := 0
+			s.home.On(func(step string) {
+				if step == cloudcopy.StepAsked && s.last() == "chunk" {
+					if chunks++; chunks == 3 {
+						s.turn("More")
+					}
+				}
+			})
+		}, "check capacity create chunk chunk chunk delete"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := pair2(t)
+			s.home.Put("More/9.flac", "a song of another folder")
+			c.do(s)
+			s.home.Begin()
+			if st := s.home.Stops("other-folders"); st.Left.Count != 2 {
+				t.Errorf("%d files are left", st.Left.Count)
+			}
+			s.home.Leaves()
+			if got := strings.Join(s.was(), " "); got != c.asks {
+				t.Errorf("the library was asked\n  %s\nwant\n  %s", got, c.asks)
+			}
+			if got := s.files(); !maps.Equal(got, s.had) {
+				t.Errorf("the library holds %d files, and had %d", len(got), len(s.had))
+			}
+			s.open(0)
+		})
+	}
+}
+
+// reading is a file that has read come before each reading of it.
+type reading struct {
+	cloudcopy.Handle
+	read func()
+}
+
+func (f reading) ReadAt(into []byte, at int64) (int, error) {
+	f.read()
+	return f.Handle.ReadAt(into, at)
+}
+
+// TestNoFileIsComparedOutOfAFolderThatWasTakenOut, while the one before it is read: that one is
+// read to its end, which the plan does not hold for any more either, and neither has an outcome.
+func TestNoFileIsComparedOutOfAFolderThatWasTakenOut(t *testing.T) {
+	c := newCloud(t)
+	h := c.home()
+	s := &scene{cloud: c, home: h}
+	for _, name := range []string{"A/1.flac", "A/2.flac"} {
+		c.got(name, "a song")
+		h.Put("Music/"+name, "a song")
+	}
+	h.Put("More/9.flac", "a song of another folder")
+	h.Index("Music/A/1.flac", "Music/A/2.flac")
+	h.Plan("Music")
+	h.Holds(cloudcopy.Files{cloudcopy.GroupThere: {"Music/A/1.flac", "Music/A/2.flac"}})
+	passing(h)
+	h.Opens(func(name string, open cloudcopy.Handle) cloudcopy.Handle {
+		return reading{open, sync.OnceFunc(func() { s.turn("More") })}
+	})
+	h.Begin()
+	if st := h.Stops("other-folders"); st.Left.Count != 2 {
+		t.Errorf("%d files are left", st.Left.Count)
+	}
+}
+
+// TestFoldersThatStayHaveNothingMoreAsked: the library is asked for each thing once, and for what
+// it could not do just then once more. What the copy asks itself before it opens a file, and
+// after a wait, no library hears of.
+func TestFoldersThatStayHaveNothingMoreAsked(t *testing.T) {
+	s := pair2(t)
+	var mu sync.Mutex
+	refused := map[string]bool{}
+	s.on(func(w http.ResponseWriter, r *http.Request, library http.Handler) {
+		what := asking(r)
+		mu.Lock()
+		first := !refused[what]
+		refused[what] = true
+		mu.Unlock()
+		if first {
+			refusal(http.StatusServiceUnavailable, "storage_unavailable", "Retry-After", "60")(w, r)
+			return
+		}
+		library.ServeHTTP(w, r)
+	})
+	s.home.Begin()
+	s.home.Finishes(s.want)
+	const want = "check check capacity capacity create create chunk chunk chunk chunk chunk commit commit"
+	if got := strings.Join(s.was(), " "); got != want {
+		t.Errorf("the library was asked\n  %s\nwant\n  %s", got, want)
+	}
+}
+
+// TestADiskThatHangsInTheLastLook, of a session that has ended with its commit and of one that
+// has not: the copy is paused for that, about the library folder, also where the disk is back
+// before anything is written down. No file is called unreadable for it, and once the copy is
+// resumed all of them are copied, with no byte sent twice.
+func TestADiskThatHangsInTheLastLook(t *testing.T) {
+	for _, ended := range []bool{true, false} {
+		t.Run(fmt.Sprintf("its session has ended: %v", ended), func(t *testing.T) {
+			s := pair2(t)
+			h, last := s.home, 1
+			if !ended { // the first commit brings in one file, and two more bring in nothing
+				last = 3
+				looks := func(paths []string) error {
+					if len(paths) == 1 && filepath.Base(paths[0]) == "2.flac" {
+						return errors.New("no")
+					}
+					return nil
+				}
+				s.looks.Store(&looks)
+			}
+			out := make(chan struct{})
+			release := sync.OnceFunc(func() { close(out) })
+			t.Cleanup(release)
+			var armed, hangs atomic.Bool
+			h.Touches(func(string) {
+				if armed.Swap(false) {
+					hangs.Store(true)
+					<-out
+				}
+			})
+			commits := 0
+			h.On(func(step string) {
+				switch {
+				case step == cloudcopy.StepAsked && s.last() == "commit":
+					commits++
+					armed.Store(commits == last)
+				case step == cloudcopy.StepWrite && hangs.Load():
+					release()
+				}
+			})
+			h.Look(20 * time.Millisecond)
+			h.Begin()
+			st := h.Pauses("disk-not-answering", "Music")
+			if fates, _ := h.Fates(st); len(fates) != 0 || st.Left.Count != 2 || !hangs.Load() {
+				t.Errorf("the copy came to %v, with %d files left; the disk hung: %v", fates, st.Left.Count, hangs.Load())
+			}
+			h.On(nil)
+			h.Look(time.Minute)
+			s.looks.Store(nil)
+			press(t, func() error { return h.Job.ResumeCopy(t.Context(), h.Here()) })
+			s.ends(nil)
+		})
+	}
+}

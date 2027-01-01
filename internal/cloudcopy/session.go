@@ -1,6 +1,7 @@
 package cloudcopy
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -72,6 +73,10 @@ type Batch struct {
 	// disk. The caller drops the record in the step in which it writes the
 	// outcomes down itself, never earlier; the engine never does.
 	SaveRecord func(SessionRecord) error
+	// Next is asked before a file is opened to be read for its digest, and before it is
+	// opened to be sent: an error ends the run there, with that error. A look at a file,
+	// of which nothing goes out, does not ask.
+	Next func(context.Context) error
 	// Pause is asked before every chunk and every part of a digest, and may
 	// take its time: somebody is listening.
 	Pause func(context.Context)
@@ -133,9 +138,10 @@ type session struct {
 // Send brings the files of a batch into the library in one upload session. It
 // answers one result for each file, in their order, and nil once every file
 // has its outcome and the library holds nothing that nobody will finish. It
-// answers the context's error where the caller stopped it, and a SessionError
-// for everything else; the files without an outcome are unknown then, and the
-// next call goes on from the record. A library that cannot just now ends no run:
+// answers the context's error where the caller stopped it, or Next's, and a
+// SessionError for everything else; the files without an outcome are unknown then,
+// and the next call goes on from the record. What is found once the caller has
+// stopped it is written down nowhere. A library that cannot just now ends no run:
 // it is asked again after a wait of the caller's (Batch.Sleep).
 //
 // It holds no lock over a read, a request or a call of the caller's, and logs
@@ -195,15 +201,13 @@ func (s *session) run(ctx context.Context) error {
 		if err == nil {
 			err = s.readAgain(ctx)
 		}
-		s.lastLook()
-		return err
+		return s.lastLook(ctx, err)
 	}
 	ended, err := s.work(ctx)
 	if err == nil {
 		err = s.readAgain(ctx)
 	}
-	s.lastLook()
-	if err == nil && s.rec.Session != "" {
+	if err = s.lastLook(ctx, err); err == nil && s.rec.Session != "" {
 		err = s.save()
 	}
 	if err != nil || ended {
@@ -239,10 +243,12 @@ func (s *session) readAgain(ctx context.Context) error {
 }
 
 // lastLook looks once more at every file that this run has read and the library
-// has. Every run ends with it, however it ended: after the library's answer
+// has. Every run ends with it, for err or for none: after the library's answer
 // other files may have been read, or sent again, which takes hours where
-// somebody is listening, and in that time a file can change at home.
-func (s *session) lastLook() {
+// somebody is listening, and in that time a file can change at home. It answers what
+// the run ends with: a look that the caller's end cut off says nothing of its file, and
+// such a run writes none of this down.
+func (s *session) lastLook(ctx context.Context, err error) error {
 	for i, f := range s.rec.Files {
 		if s.files[i].read && (f.Outcome == OutcomeCopied || f.Outcome == OutcomeReceived) {
 			if err := s.files[i].look(); err != nil {
@@ -250,6 +256,7 @@ func (s *session) lastLook() {
 			}
 		}
 	}
+	return cmp.Or(err, ctx.Err())
 }
 
 // work has every file settled, and reports whether the session has ended with
@@ -493,6 +500,9 @@ func (s *session) known(ctx context.Context, i int) error {
 	if s.files[i].read {
 		return nil
 	}
+	if err := s.batch.Next(ctx); err != nil {
+		return err
+	}
 	digest, err := s.files[i].digest(s.buf[:digestPart], func() error { return s.pause(ctx) })
 	switch {
 	case ctx.Err() != nil:
@@ -534,10 +544,12 @@ func (s *session) send(ctx context.Context, i int) error {
 	if err := s.known(ctx, i); err != nil || f.Outcome != "" {
 		return err
 	}
+	if err := s.batch.Next(ctx); err != nil {
+		return err
+	}
 	h, err := file.open(false)
 	if err != nil {
-		s.lose(i, err)
-		return nil
+		return s.loses(ctx, i, err)
 	}
 	defer h.Close()
 	for refused, stuck := false, 0; file.at < f.Size; {
@@ -550,8 +562,7 @@ func (s *session) send(ctx context.Context, i int) error {
 			if err == io.EOF {
 				err = errChanged // cut short
 			}
-			s.lose(i, err)
-			return nil
+			return s.loses(ctx, i, err)
 		}
 		err := s.put(ctx, i, chunk)
 		switch why := about(err); {
@@ -560,8 +571,7 @@ func (s *session) send(ctx context.Context, i int) error {
 			// The bytes are not those of the digest, the chunk's own or, with
 			// the last one, the whole file's.
 			if err := file.look(); err != nil {
-				s.lose(i, err)
-				return nil
+				return s.loses(ctx, i, err)
 			}
 			if refused {
 				s.settle(i, OutcomeDamaged, "")
@@ -589,7 +599,7 @@ func (s *session) send(ctx context.Context, i int) error {
 		}
 	}
 	if err := file.look(); err != nil {
-		s.lose(i, err)
+		return s.loses(ctx, i, err)
 	}
 	return nil
 }
@@ -728,6 +738,15 @@ func (s *session) lose(i int, err error) {
 	}
 	s.files[i].err = err
 	s.settle(i, OutcomeUnreadable, fsutil.ErrorWithoutPath(err))
+}
+
+// loses is lose, unless the caller has stopped the run: that can be all that is wrong with
+// the file then, and it is what the run ends with.
+func (s *session) loses(ctx context.Context, i int, err error) error {
+	if ctx.Err() == nil {
+		s.lose(i, err)
+	}
+	return ctx.Err()
 }
 
 // save has the caller write the record down. The next request waits for it,

@@ -578,13 +578,13 @@ func TestAPlanThatDoesNotHoldStopsTheCopy(t *testing.T) {
 				left := n + 1
 				h.On(func(string) {
 					if left--; left == 0 {
-						h.Resolver.SetRoots([]string{h.At("Music"), h.At("More")})
+						s.turn("Music", "More")
 					}
 				})
 				s.begins()
 			}
 			st := h.Comes(cloudcopy.CopyStopped, cloudcopy.CopyFinished)
-			if st.State == cloudcopy.CopyFinished { // the last batch was under way
+			if st.State == cloudcopy.CopyFinished { // the last file was open already: no other is read after that (peek)
 				s.ends(nil)
 				return
 			}

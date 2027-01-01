@@ -391,7 +391,8 @@ func (c *copying) work(ctx context.Context) error {
 // later waits for d, or where d is 0 for half as long again as the last time, and
 // says meanwhile that the copy waits, and why. What the library has received is
 // asked about in between. After a day without a step forward it answers why, which
-// pauses the copy.
+// pauses the copy; and after any wait, that the plan does not hold any more, where
+// it does not: somebody may have taken its library folder out of the bridge meanwhile.
 func (c *copying) later(ctx context.Context, d time.Duration, why *stopped) error {
 	if err := ctx.Err(); err != nil {
 		return err // which ended the request, and no trouble of the library's
@@ -422,6 +423,9 @@ func (c *copying) later(ctx context.Context, d time.Duration, why *stopped) erro
 			step = min(step, max(0, c.due.Sub(now)))
 		}
 		if err := c.wait(ctx, step); err != nil {
+			return err
+		}
+		if err := c.holds(ctx); err != nil {
 			return err
 		}
 		if asks { // also where the day is over before their time: the last word is theirs

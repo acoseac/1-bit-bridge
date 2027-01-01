@@ -194,7 +194,7 @@ func (c *copying) short(need int64, room capacity) int64 {
 func (c *copying) send(ctx context.Context, files []file) error {
 	r := c.reading(ctx)
 	defer r.halt(nil)
-	b := Batch{Library: c.current, Pause: c.pace, Moved: c.moved, Now: c.now, limits: c.seams.limits,
+	b := Batch{Library: c.current, Next: r.next, Pause: c.pace, Moved: c.moved, Now: c.now, limits: c.seams.limits,
 		Sleep: func(ctx context.Context, d time.Duration, why SessionError) {
 			if err := c.later(ctx, d, waiting(why)); err != nil {
 				r.halt(err)
@@ -251,9 +251,9 @@ func (c *copying) send(ctx context.Context, files []file) error {
 }
 
 // anew is rec, where an earlier run of a batch stopped, for the next run. What that one
-// found wrong at home with a file of its session may have been its own end, by a disk
-// that went away or by a press: the file is judged again. What it found wrong with one
-// that has no id there yet, it found before it ended (session.known).
+// found wrong at home with a file of its session may have been the trouble of a moment, and
+// the library still has what was sent of it: the file is judged again. One without an id is
+// no file of that session, and stays what it was found to be.
 func anew(rec *SessionRecord) *SessionRecord {
 	if rec == nil {
 		return nil
@@ -347,8 +347,9 @@ func (c *copying) follow(ctx context.Context) error {
 
 // compare gives each of files the outcome that the library's word for it comes to.
 // What the library has by a receipt is read here whole, and held to its digest there,
-// by the tests that Send goes by: the last look at each comes when all are read. Where
-// it answers an error, nothing that it found counts.
+// by the tests that Send goes by: the plan has to hold before each is opened, and the last
+// look at each comes when all are read. Where it answers an error, nothing that it found
+// counts.
 func (c *copying) compare(ctx context.Context, files []file) error {
 	r := c.reading(ctx)
 	defer r.halt(nil)
@@ -366,6 +367,9 @@ func (c *copying) compare(ctx context.Context, files []file) error {
 		f.outcome, f.reason, f.digest = as, shorten(f.word.Reason), ""
 		if as != OutcomeCopied && as != OutcomeReceived {
 			continue
+		}
+		if r.next(r.ctx) != nil {
+			return context.Cause(r.ctx)
 		}
 		src := &source{BatchFile: r.file(*f)}
 		is, err := src.digest(c.part, func() error { c.pace(r.ctx); return r.ctx.Err() })
@@ -392,7 +396,8 @@ func (c *copying) compare(ctx context.Context, files []file) error {
 }
 
 // reading is one go at files of the music, for the engine or for a comparison. A disk
-// that does not answer ends it, with that for its cause.
+// that does not answer ends it, and a plan that does not hold any more, with that for its
+// cause.
 type reading struct {
 	*copying
 	ctx  context.Context
@@ -402,6 +407,16 @@ type reading struct {
 func (c *copying) reading(ctx context.Context) *reading {
 	ctx, halt := context.WithCancelCause(ctx)
 	return &reading{c, ctx, halt}
+}
+
+// next comes before a file is opened to be sent or compared: hours may have gone by since
+// the last, and its library folder been taken out of the bridge.
+func (r *reading) next(ctx context.Context) error {
+	err := r.holds(ctx)
+	if err != nil {
+		r.halt(err)
+	}
+	return err
 }
 
 // disk is touch for a file in library folder i. Where it finds something wrong and the
