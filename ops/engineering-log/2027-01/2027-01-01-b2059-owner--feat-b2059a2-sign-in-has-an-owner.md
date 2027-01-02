@@ -40,6 +40,11 @@ read, all of it goes on from where it was, with no press, and that time is no pa
 An ending goes on all the same, and a pause, a cancel and a sign-out are taken as ever. A file that has just been sent gets its
 last look too. That compares its size and its times, nothing goes out, and what has arrived is written down at once.
 
+A `null` counts as a file that cannot be read, though the store writes one itself where the bridge stops and it found no file:
+on a bridge that never paired a device, and after the file was deleted by hand. A phone's sign-in that meets a `null` is not
+ended by it. It waits, with nothing asked or sent, until a device is paired, which writes a whole list, or until somebody signs
+out on the console.
+
 ### Hearing of "Stop"
 
 Whoever presses "Stop" for this bridge in the app ends the permission at the account service, and nobody tells the bridge. It
@@ -78,13 +83,13 @@ was written down first:
 
 | Break | What failed |
 |---|---|
-| the owner is lost at the `ack` | 194 cases, in all six tests |
-| a phone's cancel looks at the plan's name before it asks whose the sign-in is | 85 cases, 31 of them in `TestWhoMayPress`: "no such plan" where it should be the one refusal |
+| the owner is lost at the `ack` | 196 cases, in all six tests |
+| a phone's cancel looks at the plan's name before it asks whose the sign-in is | 86 cases, 31 of them in `TestWhoMayPress`: "no such plan" where it should be the one refusal |
 | a phone's code stays in the console's answers | `TestWhoSeesTheCode` |
 | the read trusts a file whose size and date it knows | `TestPairedReadsTheFileItself`, and the case of that file in `TestPairingStoreReplaced` |
-| a list that cannot be read counts as one without the pairing | 23 cases of `TestPairingStoreReplaced` and every step of `TestACopyWaitsForThePairingsAtAnyMoment` |
-| a list that cannot be read is answered as no library | 20 cases of `TestPairingStoreReplaced` and every step of `TestACopyWaitsForThePairingsAtAnyMoment` |
-| a file without a byte counts as an empty list | 8 cases of `TestPairingStoreReplaced`, 19 steps of `TestACopyWaitsForThePairingsAtAnyMoment`, and one case each of `TestEachFormOfThePairingsFile` and `TestAPairingsFileThatIsNotThere` |
+| a list that cannot be read counts as one without the pairing | 25 cases of `TestPairingStoreReplaced` and every step of `TestACopyWaitsForThePairingsAtAnyMoment` |
+| a list that cannot be read is answered as no library | 22 cases of `TestPairingStoreReplaced` and every step of `TestACopyWaitsForThePairingsAtAnyMoment` |
+| a file without a byte counts as an empty list | 9 cases of `TestPairingStoreReplaced`, 19 steps of `TestACopyWaitsForThePairingsAtAnyMoment`, and one case each of `TestEachFormOfThePairingsFile` and `TestAPairingsFileThatIsNotThere` |
 | the owner is dropped as the ending begins | 24 cases, 10 of them in `TestWhoMayPress` |
 | a start does not look at the pairing | 5 cases of `TestPairingEndsTheSignIn` and 2 of `TestPairingStoreReplaced` |
 | the question is a `redeem` | 27 cases of `TestStopThenOpen` and 7 in two others |
@@ -92,9 +97,10 @@ was written down first:
 | a phone is shown what an earlier sign-in left | 4 cases of `TestWhoMayPress` |
 | a sign-out and a list answer without asking again after their wait | the two cases of `TestWhoMayPress` in which the sign-in changes hands meanwhile |
 | the store tells nobody that it removed a pairing | `TestTheEndOfAPairingIsTold` and 13 cases of `TestPairingEndsTheSignIn` |
-| no look at a plan, at a copy that begins or goes on, at a sign-in (each alone) | 1, 3 and 13 cases of `TestPairingEndsTheSignIn`, and for the sign-in 12 more in two others |
-| one of the ten places does not wait (each alone) | from 1 to 34 cases of `TestPairingStoreReplaced` and `TestACopyWaitsForThePairingsAtAnyMoment` |
+| no look at a plan, at a copy that begins or goes on, at a sign-in (each alone) | 1, 3 and 13 cases of `TestPairingEndsTheSignIn`, and for the sign-in 13 more in two others |
+| one of the ten places does not wait (each alone) | from 1 to 35 cases of `TestPairingStoreReplaced` and `TestACopyWaitsForThePairingsAtAnyMoment` |
 | the time without a readable list counts for the copy's day | the case of a wait that is longer than a day, in `TestPairingStoreReplaced` |
+| a list that can be read again, and lacks the pairing, ends nothing | the case of a `null` and then a list without it, in `TestPairingStoreReplaced`; no test before that case was added |
 | the page asks without a sign-in, does not ask when it is shown again, or drops an answer that came beside a press (each alone) | `TestTheCloudPageAsksWhetherThePermissionStands` |
 | the page keeps an older code beside a phone's sign-in, or offers no Cancel (each alone) | `TestAPhonesSignInOnTheCloudPage` |
 | the new route skips the home network's refusal, or takes any body (each alone) | `TestTheHomeNetworkIsOfferedNoCloudSignIn`, `TestAPressTakesNoOtherBody` |

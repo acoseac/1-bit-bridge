@@ -581,6 +581,14 @@ func TestPairingStoreReplaced(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
+		{"by a null, and then by a list that lacks it", func(t *testing.T, r *cloudcopy.Rig, _ []byte, _ string) {
+			puts(t, r.Paired, []byte("null\n")) // as the store itself leaves it where it stops and found no file
+			r.Look()
+			suspended(t, r)
+			if _, _, err := r.Phones.Mint("a phone that is paired since"); err != nil {
+				t.Fatal(err)
+			}
+		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

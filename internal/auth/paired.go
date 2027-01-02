@@ -87,10 +87,10 @@ func (s *Store) wholeList(ctx context.Context) ([]Token, error) {
 	return tokens, nil
 }
 
-// parsePairings reads a whole list of pairings, or says what in it no write of
-// this store puts there, quoting nothing of the file. One row without its id or
-// its hash condemns the list: what is left of a damaged file proves of no pairing
-// that it is gone.
+// parsePairings reads a whole list of pairings, or says why the file holds none,
+// quoting nothing of it. One row without its id or its hash condemns the list: what
+// is left of a damaged file proves of no pairing that it is gone. A null is no list
+// either, though this store writes one itself where it stops and found no file.
 func parsePairings(data []byte) ([]Token, error) {
 	if !bytes.HasPrefix(bytes.TrimSpace(data), []byte("[")) {
 		return nil, errors.New("the file holds no list")
