@@ -241,7 +241,7 @@ func TestHowMuchRoomIsMissing(t *testing.T) { cloudScenario(t, 13) }
 
 // TestTheWholeWayOnTheCloudPage is the way from "Sign in" to the end of a copy, every line
 // of the page at each step, and one request for each press.
-func TestTheWholeWayOnTheCloudPage(t *testing.T) { cloudScenario(t, 25) }
+func TestTheWholeWayOnTheCloudPage(t *testing.T) { cloudScenario(t, 26) }
 
 // TestTheStartSendsThePlanThatIsDrawn: the press names the plan whose figures stand on the
 // screen, also where another sign-in's plan has the same figures by then.
@@ -269,7 +269,7 @@ func TestAPlanWhosePressGotNoAnswer(t *testing.T) { cloudScenario(t, 36) }
 
 // TestAListOfFilesNamesItsPlan: in its first request as in the next, and one of another plan
 // is thrown away and how things stand read again.
-func TestAListOfFilesNamesItsPlan(t *testing.T) { cloudScenario(t, 25) }
+func TestAListOfFilesNamesItsPlan(t *testing.T) { cloudScenario(t, 26) }
 
 // TestAnOlderAnswerNeverReplacesANewerOne: a slow look after a press, two looks, one of an
 // earlier choice, and the lists that one chooses from.
