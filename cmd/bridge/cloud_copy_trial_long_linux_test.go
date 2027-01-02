@@ -21,10 +21,44 @@ func TestCloudCopyTrialLong(t *testing.T) {
 		run  func(*testing.T, string)
 	}{
 		{"interruptions", trialManyInterruptions},
+		{"presses", trialEachPress},
+		{"slow store", trialSlowStore},
+		{"changes", trialEachChange},
+		{"edges of a size", trialEdges},
+		{"five gigabytes", trialFiveGigabytes},
+		{"many files", trialManyFiles},
+		{"slow line", trialSlowLine(1<<20, 1)},
 	} {
 		t.Run(strings.ReplaceAll(c.name, " ", "_"), func(t *testing.T) {
 			t.Parallel()
 			c.run(t, program)
+		})
+	}
+}
+
+// trialEachPress is every press at every place, one pair of bridges for each.
+func trialEachPress(t *testing.T, program string) {
+	for _, k := range trialPresses {
+		t.Run(strings.ReplaceAll(k.name, " ", "_"), func(t *testing.T) {
+			t.Parallel()
+			trialPressed(k)(t, program)
+		})
+	}
+}
+
+// trialEachChange is every change of a file and of a folder at every moment, one
+// pair of bridges for each moment of a file and for each change of a folder.
+func trialEachChange(t *testing.T, program string) {
+	for _, at := range trialMoments {
+		t.Run("a_file_"+strings.ReplaceAll(at.name, " ", "_"), func(t *testing.T) {
+			t.Parallel()
+			trialFilesChange(at)(t, program)
+		})
+	}
+	for _, k := range trialFolderChanges {
+		t.Run(strings.ReplaceAll(k.name, " ", "_"), func(t *testing.T) {
+			t.Parallel()
+			trialFolderChanged(k)(t, program)
 		})
 	}
 }

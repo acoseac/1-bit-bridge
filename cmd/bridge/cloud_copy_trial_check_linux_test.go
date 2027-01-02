@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -38,7 +39,7 @@ type trialTree map[string]trialFile
 // trialRead reads a library folder whole, its bytes too.
 func trialRead(root string) (trialTree, error) {
 	tree := trialTree{}
-	err := filepath.WalkDir(root, func(p string, e fs.DirEntry, err error) error {
+	err := filepath.WalkDir(root, func(p string, _ fs.DirEntry, err error) error {
 		if err != nil || p == root {
 			return err
 		}
@@ -49,22 +50,27 @@ func trialRead(root string) (trialTree, error) {
 		if rel == trialStaging {
 			return fs.SkipDir
 		}
-		info, err := e.Info()
-		if err != nil {
-			return err
-		}
-		f := trialFile{kind: info.Mode().Type(), mtime: info.ModTime()}
-		switch {
-		case f.kind == 0:
-			f.size = info.Size()
-			f.sum, err = trialSum(p)
-		case f.kind&fs.ModeSymlink != 0:
-			f.sum, err = os.Readlink(p)
-		}
-		tree[rel] = f
+		tree[rel], err = trialEntry(p)
 		return err
 	})
 	return tree, err
+}
+
+// trialEntry reads what lies at p.
+func trialEntry(p string) (f trialFile, err error) {
+	info, err := os.Lstat(p)
+	if err != nil {
+		return f, err
+	}
+	f.kind, f.mtime = info.Mode().Type(), info.ModTime()
+	switch {
+	case f.kind == 0:
+		f.size = info.Size()
+		f.sum, err = trialSum(p)
+	case f.kind&fs.ModeSymlink != 0:
+		f.sum, err = os.Readlink(p)
+	}
+	return f, err
 }
 
 func trialSum(p string) (string, error) {
@@ -114,6 +120,9 @@ type trialResult struct {
 	versions               map[string][]trialVersion // by the folder's name and the path
 	// unplanned are the files at home that no plan speaks of, by folder and path.
 	unplanned map[string]bool
+	// unlisted says that there are numbers of the copy and no lists: these go with
+	// the sign-in.
+	unlisted bool
 }
 
 // trialStays are the groups of a plan whose files Home is not to send, since
@@ -123,10 +132,11 @@ var trialStays = []string{"there-not-compared", "there-same-size", "other-file-t
 // judge returns what is wrong with a run, nothing where all is well.
 func (x *trialResult) judge() (wrong []string) {
 	say := func(format string, args ...any) { wrong = append(wrong, fmt.Sprintf(format, args...)) }
+	had := x.had()
 
 	// Each file called copied is there, with the bytes that it had at home.
 	for _, f := range x.outcomes["copied"] {
-		was, ok := x.atHome(f)
+		was, ok := had.at(f)
 		there, in := x.library[f.Path]
 		switch {
 		case !ok || was == "":
@@ -155,20 +165,26 @@ func (x *trialResult) judge() (wrong []string) {
 	}
 
 	// Nothing is there that Home did not send, with bytes that Home had.
+	into := map[string]bool{}
+	for p := range x.sent {
+		for dir := path.Dir(p); dir != "." && !into[dir]; dir = path.Dir(dir) {
+			into[dir] = true
+		}
+	}
 	for _, p := range slices.Sorted(maps.Keys(x.library)) {
 		now := x.library[p]
 		if _, before := x.libraryBefore[p]; before {
 			continue
 		}
 		if now.kind.IsDir() {
-			if !slices.ContainsFunc(slices.Collect(maps.Keys(x.sent)), func(s string) bool { return strings.HasPrefix(s, p+"/") }) {
+			if !into[p] {
 				say("the folder %q is in the library, and nothing was sent into it", p)
 			}
 			continue
 		}
 		if _, sent := x.sent[p]; !sent {
 			say("%q is in the library, and Home did not send it", p)
-		} else if !x.everHad(p, now.sum) {
+		} else if !had.ever(p, now.sum) {
 			say("%q is in the library with bytes that Home never had", p)
 		}
 	}
@@ -201,48 +217,56 @@ func (x *trialResult) judge() (wrong []string) {
 	return append(append(wrong, x.numbers()...), x.names()...)
 }
 
-// atHome is the SHA-256 that a file had at home when its outcome was found.
-func (x *trialResult) atHome(f trialListed) (string, bool) {
-	i := slices.Index(x.folders, f.Source)
-	if i < 0 {
-		return "", false
+// trialHad is what the files at home were during a run, by the name that each has
+// in the library.
+type trialHad map[string][]struct {
+	source   string
+	versions []trialVersion
+}
+
+func (x *trialResult) had() trialHad {
+	all := trialHad{}
+	add := func(source, rel string, versions []trialVersion) {
+		name := trialNamed(rel)
+		all[name] = append(all[name], struct {
+			source   string
+			versions []trialVersion
+		}{source, versions})
 	}
-	for rel, now := range x.homeBefore[i] {
-		if trialNamed(rel) != f.Path {
-			continue
-		}
-		if versions := x.versions[f.Source+"/"+rel]; len(versions) == 0 {
-			return now.sum, true
+	for i, tree := range x.homeBefore {
+		for rel, f := range tree {
+			if _, changed := x.versions[x.folders[i]+"/"+rel]; !changed && !f.kind.IsDir() {
+				add(x.folders[i], rel, []trialVersion{{sum: f.sum}})
+			}
 		}
 	}
 	for key, versions := range x.versions {
-		if source, rel, _ := strings.Cut(key, "/"); source != f.Source || trialNamed(rel) != f.Path {
+		source, rel, _ := strings.Cut(key, "/")
+		add(source, rel, versions)
+	}
+	return all
+}
+
+// at is the SHA-256 that a file had at home when its outcome was found.
+func (h trialHad) at(f trialListed) (sum string, ok bool) {
+	for _, one := range h[f.Path] {
+		if one.source != f.Source {
 			continue
 		}
-		sum, ok := "", false
-		for _, v := range versions {
+		for _, v := range one.versions {
 			if !v.from.After(f.At) {
 				sum, ok = v.sum, true
 			}
 		}
-		return sum, ok
 	}
-	return "", false
+	return sum, ok
 }
 
-// everHad reports whether a file at home had these bytes under that name at
-// some time of the run.
-func (x *trialResult) everHad(name, sum string) bool {
-	for _, tree := range x.homeBefore {
-		for rel, f := range tree {
-			if trialNamed(rel) == name && f.sum == sum {
-				return true
-			}
-		}
-	}
-	for key, versions := range x.versions {
-		if _, rel, _ := strings.Cut(key, "/"); trialNamed(rel) == name &&
-			slices.ContainsFunc(versions, func(v trialVersion) bool { return v.sum == sum }) {
+// ever reports whether a file at home had these bytes under that name at some
+// time of the run.
+func (h trialHad) ever(name, sum string) bool {
+	for _, one := range h[name] {
+		if slices.ContainsFunc(one.versions, func(v trialVersion) bool { return v.sum == sum }) {
 			return true
 		}
 	}
@@ -262,7 +286,7 @@ func (x *trialResult) numbers() (wrong []string) {
 	}
 	for _, o := range x.copy.Outcomes {
 		copied.Count, copied.Bytes = copied.Count+o.Count, copied.Bytes+o.Bytes
-		if n := int64(len(x.outcomes[o.Outcome])); n != o.Count {
+		if n := int64(len(x.outcomes[o.Outcome])); n != o.Count && !x.unlisted {
 			wrong = append(wrong, fmt.Sprintf("the copy counts %d files as %s and lists %d", o.Count, o.Outcome, n))
 		}
 	}
@@ -352,11 +376,13 @@ func (r *trialRig) result(b *trialBefore) *trialResult {
 	for _, root := range r.home.roots {
 		x.folders = append(x.folders, filepath.Base(root))
 	}
-	for _, g := range x.plan.Groups {
-		x.groups[g.Group] = r.listed("plan", x.plan.ID, "group", g.Group)
-	}
-	for _, o := range x.copy.Outcomes {
-		x.outcomes[o.Outcome] = r.listed("copy", x.copy.PlanID, "outcome", o.Outcome)
+	if x.unlisted = r.status().State != "signed-in"; !x.unlisted {
+		for _, g := range x.plan.Groups {
+			x.groups[g.Group] = r.listed("plan", x.plan.ID, "group", g.Group)
+		}
+		for _, o := range x.copy.Outcomes {
+			x.outcomes[o.Outcome] = r.listed("copy", x.copy.PlanID, "outcome", o.Outcome)
+		}
 	}
 	x.sent = r.line.sent()
 	for name, n := range b.sent {

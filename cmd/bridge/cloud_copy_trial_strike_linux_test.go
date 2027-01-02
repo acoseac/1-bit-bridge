@@ -19,15 +19,20 @@ type trialStrike struct {
 	hits    string        // "home", "library" or "line"
 	request int           // the request of the run that it falls on, from 1
 	at      string        // where in that request: "its start", "its middle" or "its answer"
-	late    time.Duration // and how much later
+	held    bool          // the request waits there until the strike has fallen
+	late    time.Duration // where it does not, how much later the strike falls, most often between two requests
 	down    time.Duration // how long what was hit stays away
 }
 
-// trialStrikeOf is the strike of a seed on a run of so many requests.
+// trialStrikeOf is the strike of a seed on a run of so many requests. Six seeds
+// in a row have each of the three hit both ways.
 func trialStrikeOf(seed uint64, requests int) trialStrike {
 	pick := rand.New(rand.NewPCG(seed, 2087))
-	s := trialStrike{seed: seed, hits: []string{"home", "library", "line"}[seed%3], request: 1 + pick.IntN(requests),
-		at: []string{"its start", "its middle", "its answer"}[pick.IntN(3)], late: time.Duration(pick.IntN(40)) * time.Millisecond}
+	s := trialStrike{seed: seed, hits: []string{"home", "library", "line"}[seed%3], held: seed%2 == 0, request: 1 + pick.IntN(requests),
+		at: []string{"its start", "its middle", "its answer"}[pick.IntN(3)]}
+	if late := time.Duration(pick.IntN(40)) * time.Millisecond; !s.held {
+		s.late = late
+	}
 	if pick.IntN(4) == 0 {
 		s.down = time.Duration(pick.IntN(7000)) * time.Millisecond
 	}
@@ -35,7 +40,11 @@ func trialStrikeOf(seed uint64, requests int) trialStrike {
 }
 
 func (s trialStrike) String() string {
-	return fmt.Sprintf("seed %d: %s, %v after %s of request %d, away for %v", s.seed, s.hits, s.late, s.at, s.request, s.down)
+	when := "at " + s.at
+	if !s.held {
+		when = fmt.Sprintf("%v after %s", s.late, s.at)
+	}
+	return fmt.Sprintf("seed %d: %s, %s of request %d, away for %v", s.seed, s.hits, when, s.request, s.down)
 }
 
 // strikes has the strike fall on the run that begins now, and returns what is
@@ -43,7 +52,15 @@ func (s trialStrike) String() string {
 func (r *trialRig) strikes(s trialStrike) <-chan struct{} {
 	n, come, fallen := 0, make(chan struct{}), make(chan struct{})
 	f := trialFault{on: func(*trialAsk) bool { n++; return n == s.request }}
-	falls := func(*trialAsk) { close(come) }
+	falls := func(a *trialAsk) {
+		close(come)
+		if s.held {
+			select {
+			case <-fallen:
+			case <-a.gone:
+			}
+		}
+	}
 	switch s.at {
 	case "its start":
 		f.ask = falls

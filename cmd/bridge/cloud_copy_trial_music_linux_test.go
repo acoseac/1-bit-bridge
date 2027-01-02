@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -114,33 +115,52 @@ func trialMP3(tags trialTags, noise []byte) []byte {
 	return out
 }
 
+// trialBlock is how many bytes of one channel stand together in a DSF file.
+const trialBlock = 4096
+
 // trialDSF is the noise as DSD64 in stereo, and a tag behind it.
 func trialDSF(tags trialTags, noise []byte) []byte {
-	const block = 4096
-	blocks := max(1, (len(noise)+2*block-1)/(2*block))
-	data := make([]byte, blocks*2*block)
+	blocks := max(1, (len(noise)+2*trialBlock-1)/(2*trialBlock))
+	data := make([]byte, blocks*2*trialBlock)
 	copy(data, noise)
 	tag := trialID3(tags, nil)
+	return slices.Concat(trialDSFHead(int64(blocks), len(tag)), data, tag)
+}
+
+// trialDSFHead is what stands in front of the music of a DSF file, which has that
+// many blocks for each of its two channels, and a tag of so many bytes behind them.
+func trialDSFHead(blocks int64, tag int) []byte {
 	var out bytes.Buffer
 	le := func(v ...any) {
 		for _, one := range v {
 			_ = binary.Write(&out, binary.LittleEndian, one)
 		}
 	}
-	behind := 28 + 52 + 12 + len(data)
+	music := blocks * 2 * trialBlock
+	behind := 28 + 52 + 12 + music
 	out.WriteString("DSD ")
-	le(uint64(28), uint64(behind+len(tag)), uint64(behind))
+	le(uint64(28), uint64(behind+int64(tag)), uint64(behind))
 	out.WriteString("fmt ")
-	le(uint64(52), uint32(1), uint32(0), uint32(2), uint32(2), uint32(2822400), uint32(1), uint64(blocks*block*8), uint32(block), uint32(0))
+	le(uint64(52), uint32(1), uint32(0), uint32(2), uint32(2), uint32(2822400), uint32(1), uint64(blocks*trialBlock*8), uint32(trialBlock), uint32(0))
 	out.WriteString("data")
-	le(uint64(12 + len(data)))
-	out.Write(data)
-	out.Write(tag)
+	le(uint64(12 + music))
 	return out.Bytes()
 }
 
 // trialWAV is the noise as 16 bits at 44.1 kHz in stereo.
 func trialWAV(tags trialTags, noise []byte) []byte {
+	data := append(noise, make([]byte, (4-len(noise)%4)%4)...)
+	return trialRIFF(trialInfo(tags), data)
+}
+
+// trialSized is a WAV file of exactly size bytes.
+func trialSized(tags trialTags, size int, seed uint64) []byte {
+	info := trialInfo(tags)
+	return trialRIFF(info, trialNoise(size-len(trialRIFF(info, nil)), seed))
+}
+
+// trialInfo is the tags of a WAV file.
+func trialInfo(tags trialTags) []byte {
 	var info bytes.Buffer
 	info.WriteString("INFO")
 	word := func(id, s string) {
@@ -155,8 +175,7 @@ func trialWAV(tags trialTags, noise []byte) []byte {
 	word("INAM", tags.title)
 	word("IPRD", tags.album)
 	word("IART", "The Trial")
-	data := append(noise, make([]byte, (4-len(noise)%4)%4)...)
-	return trialRIFF(info.Bytes(), data)
+	return info.Bytes()
 }
 
 func trialRIFF(info, data []byte) []byte {
@@ -171,9 +190,7 @@ func trialRIFF(info, data []byte) []byte {
 		_ = binary.Write(&form, binary.LittleEndian, v)
 	}
 	chunk("fmt ", form.Bytes())
-	if info != nil {
-		chunk("LIST", info)
-	}
+	chunk("LIST", info)
 	chunk("data", data)
 	out := append([]byte("RIFF"), binary.LittleEndian.AppendUint32(nil, uint32(4+body.Len()))...)
 	return append(append(out, "WAVE"...), body.Bytes()...)
