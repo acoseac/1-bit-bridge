@@ -455,8 +455,9 @@ func (r *trialRig) words(usual map[trialLogged]bool) {
 	r.t.Helper()
 	for _, b := range []*trialBridge{r.home, r.library} {
 		for _, line := range b.printed() {
+			// These are the lines of serve alone: the command that makes a token at
+			// Library is given the grant, and prints the token.
 			for _, secret := range r.account.secrets() {
-				// Library's operator names the grant in a command of Library's.
 				if strings.Contains(line, secret) {
 					r.finds("%s printed something that nobody is to see: %s", b.name, line)
 				}

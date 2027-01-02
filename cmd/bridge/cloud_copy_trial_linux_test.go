@@ -11,7 +11,7 @@ package main
 //   - What came of a run is judged by code that shares nothing with the feature
 //     and reads the disks (cloud_copy_trial_check_linux_test.go).
 //
-// A plain run takes the short form. The long forms take hours and run alone:
+// A plain run takes the short form. The long forms take 40 minutes and run alone:
 //
 //	go test ./cmd/bridge -run '^TestCloudCopyTrialLong$' -cloudtrial=long -count=1 -v -timeout 6h
 //
@@ -289,7 +289,7 @@ type trialBridge struct {
 	mu      sync.Mutex
 	run     *trialRun
 	outputs []*trialOutput
-	most    int64 // the most memory that one of its processes had, in bytes
+	most    int64 // the most memory that a look at one of its processes found, in bytes
 }
 
 // trialRun is one process of a bridge.
@@ -418,7 +418,8 @@ func (b *trialBridge) launch() *trialRun {
 	return run
 }
 
-// kill ends the process as a power cut does, and waits for its end.
+// kill ends the process wherever it is, with nothing tidied up, and waits for its
+// end. What it had written stays, which a power cut would not promise.
 func (b *trialBridge) kill() { b.end((*os.Process).Kill) }
 
 // stop ends it as a service manager does, which has to go in time.
@@ -492,15 +493,15 @@ func (b *trialBridge) watch(run *trialRun) {
 	}
 }
 
-// peak is the most memory that one of this bridge's processes has had so far.
+// peak is the most memory that one of this bridge's processes had at any look.
 func (b *trialBridge) peak() int64 {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.most
 }
 
-// trialMemory is the most memory that the process at proc has had resident,
-// less the pages of files, which the kernel takes back when it likes.
+// trialMemory is the memory that the process at proc has resident now, less the
+// pages of files, which the kernel takes back when it likes.
 func trialMemory(proc string) int64 {
 	raw, err := os.ReadFile(proc + "/status")
 	if err != nil {
