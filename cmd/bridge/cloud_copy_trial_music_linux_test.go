@@ -243,7 +243,7 @@ func trialM4A(tags trialTags, noise []byte) []byte {
 	return bytes.Join([][]byte{kind, heard, film, box("free", noise)}, nil)
 }
 
-// put writes one file into a library folder of Home's, an hour old, as the
+// put writes one file into a library folder of either bridge, an hour old, as the
 // trial's own doing.
 func (r *trialRig) put(root, rel string, data []byte) {
 	r.t.Helper()
@@ -301,9 +301,9 @@ func trialSpoil(t *testing.T, p string, keepTime bool) {
 	}
 }
 
-// album writes an album of n songs into a library folder of Home's, one of each
-// kind in turn, each with size bytes of its own beside what the kind needs, and
-// returns their paths and tags as Library should have them.
+// album writes an album of n songs into a library folder of either bridge, one of
+// each kind in turn, each with size bytes of its own beside what the kind needs,
+// and returns their paths and tags as Library should have them.
 func (r *trialRig) album(root, name string, n, size int, seed uint64) map[string]trialTags {
 	r.t.Helper()
 	songs := map[string]trialTags{}
