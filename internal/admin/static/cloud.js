@@ -5,9 +5,10 @@
 // Three GETs say how the sign-in, the plan and the copy stand, and ask nobody but this bridge.
 // The page shows that, and keeps nothing of its own but what is being chosen. Whether 1-bit
 // Cloud still has the permission is asked for once, as the page is opened or shown again
-// (stands). What the page starts adds files to a library elsewhere and can't be called back, so
-// the press that starts a copy names the plan whose figures are drawn. Names and reasons come
-// from files, from phones and from other servers: they are set as text, never as markup.
+// (stands), and the GETs say what came of it where that takes long. What the page starts adds
+// files to a library elsewhere and can't be called back, so the press that starts a copy names
+// the plan whose figures are drawn. Names and reasons come from files, from phones and from
+// other servers: they are set as text, never as markup.
 
 "use strict";
 
@@ -17,7 +18,7 @@ function initCloud() {
   const signal = pageSignal(); // ends when the page is left, and everything below with it
 
   const FAST = 2_000; // between two looks at what goes on by itself,
-  const SLOW = 15_000; // and at a copy that waits or is paused
+  const SLOW = 15_000; // and at a copy that waits or is paused, or for an answer that takes long
   const READ = 15_000; // the longest wait for a read,
   const PRESS = 60_000; // and for the answer to a press
   const RIPE = 600; // a plan that has just come up can't be started for so long
@@ -132,19 +133,23 @@ function initCloud() {
 
   // pace is when to ask again: soon where something ends by itself, and not at all where
   // only a press can change something. A sign-in with a reason beside it waits for something
-  // that passes by itself.
+  // that passes by itself, and one that the bridge is checking can turn out to be over.
   function pace() {
     const { sign, plan, copy } = now;
     if (["asking", "waiting", "fetching", "ending"].includes(sign.state)) return FAST;
     if (["signed-out", "unavailable"].includes(sign.state)) return 0;
     if (plan.state === "making" || ["running", "pausing", "cancelling"].includes(copy.state)) return FAST;
     if (awaited && Date.now() < awaited.until) return FAST;
-    const rests = sign.state === "signed-in" && !sign.reason && ["none", ...OVER].includes(copy.state) &&
+    const rests = sign.state === "signed-in" && !sign.reason && !sign.checking && ["none", ...OVER].includes(copy.state) &&
       ["none", "ready", "cancelled", "stopped"].includes(plan.state);
     return rests ? 0 : SLOW;
   }
 
-  const again = (ms) => { if (ms) timer = setTimeout(look, ms); };
+  // again has the next look come after ms, and no other one before it; with 0 none comes.
+  const again = (ms) => {
+    clearTimeout(timer);
+    if (ms) timer = setTimeout(look, ms);
+  };
 
   // look reads the three again, but not while nobody sees the page or a press is out. The
   // sign-in comes last: a sign-out takes the plan and the copy with it, so whoever finds
@@ -196,15 +201,22 @@ function initCloud() {
 
   // stands has a bridge that is signed in ask 1-bit Cloud whether the permission still stands:
   // whoever ended it in their account did so without this bridge. Nothing here waits for the
-  // answer, and nothing is said of a question that failed, which changes nothing.
+  // answer, and nothing is said of a question that failed, which changes nothing. The bridge
+  // answers after ten seconds without knowing, if it has to: then the next looks say what came
+  // of it, and those ask nobody else.
   async function stands() {
     owed = false;
     if (now.sign.state !== "signed-in") return;
     try {
       const sign = stated(await within(READ, (s) => API.post("/api/cloud-copy/stands", {}, s), signal));
-      if (sign.state === "signed-in" || signal.aborted) return;
-      owed = pressing; // no look goes out beside a press, so the answer to that brings it up again
-      look();
+      if (signal.aborted) return;
+      if (sign.state !== "signed-in") {
+        owed = pressing; // no look goes out beside a press, so the answer to that brings it up again
+        look();
+      } else if (sign.checking) {
+        now.sign = { ...now.sign, checking: true };
+        if (!pressing && !stale) again(pace()); // or else the next look is on its way already
+      }
     } catch {
       // The next look says what is wrong, if anything is.
     }

@@ -255,9 +255,10 @@ func (j *Job) await(ctx context.Context, c <-chan struct{}, most time.Duration) 
 
 // Stands has the service say whether the permission still stands, which its owner
 // can have ended in their account, and answers the status once it has, or after
-// pressWait. Only its word that the permission is over changes anything. Calls that
-// come together share one question, one that comes moments after the last is
-// answered without any, and without a sign-in nobody is asked.
+// pressWait, with Checking in it then. Only its word that the permission is over
+// changes anything. Calls that come together share one question, one that comes
+// moments after the last is answered without any, and without a sign-in nobody is
+// asked.
 func (j *Job) Stands(ctx context.Context, by Caller) (Status, error) {
 	if answered := j.wonder(by); answered != nil {
 		j.await(ctx, answered, pressWait)

@@ -1908,6 +1908,14 @@ S.TestTheCloudPageFollowsAQuestionThatIsOut = async () => {
     await answer.go();
     same("nor is anything after a sign-out that came before the answer", [await during(world, 10 * MINUTE), screen(tab)], [[], drawn]);
   }
+  {
+    const [world, tab, answer] = await late({ copy: copy("paused", "a") });
+    world.on["POST copy/resume"] = world.on["GET status"] = () => LOST;
+    await press(world, tab, "Resume");
+    delete world.on["GET status"];
+    await answer.go();
+    same("where the last look failed the next one comes as soon as ever", [await during(world, 2 * SECOND), asked(world)], [looks(1), 1]);
+  }
 
   // A page that nobody sees reads nothing, and begins anew when it is shown again, as ever.
   for (const [what, meanwhile] of [["before the answer", true], ["after it", false]]) {

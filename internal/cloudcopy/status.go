@@ -118,6 +118,9 @@ type Status struct {
 	// MayForget: SignOut takes a forget now. StateEnding alone does not say so,
 	// since it stands on until the disk has the end that the service confirmed.
 	MayForget bool `json:"mayForget,omitempty"`
+	// Checking: whether the permission still stands was asked (Stands) and is not
+	// answered yet, so what State says may be over in the owner's account.
+	Checking bool `json:"checking,omitempty"`
 	// Phone is for the console: what the phone is called that the sign-in belongs
 	// to, by its pairing. The name is the phone's own text, whatever it holds.
 	Phone string `json:"phone,omitempty"`
@@ -142,7 +145,7 @@ func (j *Job) status(by Caller) Status {
 	}
 	own := by.phone == j.rec.byToken // a console's sign-in has none, as the console has
 	o := j.outline(own)
-	st := Status{State: o.State, Reason: o.Reason, Message: o.Message, Next: o.Next, NotSaved: o.NotSaved, MayForget: o.MayForget}
+	st := Status{State: o.State, Reason: o.Reason, Message: o.Message, Next: o.Next, NotSaved: o.NotSaved, MayForget: o.MayForget, Checking: j.standing != nil}
 	switch taken := !j.free(); {
 	case j.broken != "":
 	case !by.console:
