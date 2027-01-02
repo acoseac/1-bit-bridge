@@ -218,11 +218,14 @@ func (h *planHead) stale(lib Library, roots []string, epoch string) string {
 // PlanStatus answers from this bridge's own state, and asks neither the library
 // nor a disk of the music. A plan that was ready and does not hold any more has
 // stopped, for that reason, and says nothing else. A phone hears of no plan that an
-// earlier sign-in left.
+// earlier sign-in left, and one whose sign-in it is not is refused before anything is read.
 func (j *Job) PlanStatus(ctx context.Context, by Caller, here Here) (PlanStatus, error) {
 	if j.broken != "" {
 		st := j.Status(by)
 		return PlanStatus{State: st.State, Reason: st.Reason, Message: st.Message, Next: st.Next}, nil
+	}
+	if err := j.allows(by); err != nil {
+		return PlanStatus{}, err
 	}
 	epoch, unread := here.Store.BackupEpoch(ctx)
 	roots := here.Resolver.Roots()
