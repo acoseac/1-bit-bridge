@@ -168,6 +168,22 @@ func (r *Rig) Sure() {
 // StillPaired is the wait of whatever is asked or sent for a phone, until its pairing is known.
 func (r *Rig) StillPaired(ctx context.Context) error { return r.Job.stillPaired(ctx, nil) }
 
+// Awaits returns once somebody is in that wait. Whoever it is looks once more at what is known,
+// and waits on.
+func (r *Rig) Awaits() {
+	r.t.Helper()
+	r.until("a wait for the pairings", func() bool {
+		r.Job.mu.Lock()
+		defer r.Job.mu.Unlock()
+		select {
+		case r.Job.known <- struct{}{}: // which takes somebody who listens there
+			return true
+		default:
+			return false
+		}
+	})
+}
+
 // Missing has wait stand between the two looks for a file of the paired devices that is not
 // there, in place of a few seconds, in this run of the bridge and in those after it.
 func (r *Rig) Missing(wait func(ctx context.Context) error) {
