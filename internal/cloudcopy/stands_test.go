@@ -415,7 +415,9 @@ func anAnswerAfterAnotherSignIn(t *testing.T) {
 	}
 }
 
-// anAnswerThatIsLate: a page that waits for one is told after 10 seconds what is known then.
+// anAnswerThatIsLate: a page that waits for one is told after 10 seconds what is known then, and
+// not once the question itself is given up, which takes three times as long. Here the real clock
+// runs; that the wait is of 10 seconds exactly is inVain's.
 func anAnswerThatIsLate(t *testing.T) {
 	t.Parallel()
 	r := cloudcopy.NewRig(t)
@@ -424,7 +426,7 @@ func anAnswerThatIsLate(t *testing.T) {
 	question := r.Script.Hold(cloudcopy.PathAck, r.Script.Recorded("ack, again"))
 	start := time.Now()
 	st, err := r.As(r.By).Stands(t.Context())
-	if took := time.Since(start); err != nil || st.State != cloudcopy.StateSignedIn || st.Reason != "" || took < 10*time.Second {
+	if took := time.Since(start); err != nil || st.State != cloudcopy.StateSignedIn || st.Reason != "" || !isOut(t, st) || took < 10*time.Second || took > 25*time.Second {
 		t.Errorf("after %v the question is answered %+v, %v", took, st, err)
 	}
 	close(question.Go)
@@ -486,8 +488,11 @@ func thePagesReads(t *testing.T) {
 		}
 	}
 	r.Asks()
-	r.Script.Answer("ack, over", "revoke")
+	r.Script.Answer("ack, over")
+	told := r.Script.Hold(cloudcopy.PathRevoke, r.Script.Recorded("revoke"))
 	c.says("stands", "{}", http.StatusOK, cloudcopy.StateEnding)
+	cloudcopy.Within(t, told.Here, "the word to the account service")
+	close(told.Go)
 	r.Rests()
 	r.Asks("ack", "revoke")
 	if st := c.says("status", "", http.StatusOK, cloudcopy.StateSignedOut); st["reason"] != "over" {
