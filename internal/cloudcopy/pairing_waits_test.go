@@ -199,7 +199,9 @@ func aLastWordWaits(t *testing.T) {
 	}
 	mend()
 	h.Rig.Look()
-	comes(t, "the end of the session", func() bool { return len(s.sessions()) == 0 })
+	// The bridge asks once. Whether the library gets its files away at that moment is the
+	// library's own matter: Windows refuses it while anything has one of them open.
+	comes(t, "the question that ends the session", func() bool { return s.count() > 0 })
 	h.Leaves()
 	if d, asked := disk(t, h), s.was(); d.Session != "" || !slices.Equal(asked, []string{"delete"}) {
 		t.Errorf("once the file can be read the disk has the session %q, and the library was asked %q", d.Session, asked)
