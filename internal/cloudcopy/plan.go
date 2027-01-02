@@ -333,7 +333,7 @@ func (j *Job) Plan(by Caller, here Here, choice Choice) error {
 	p.last = &planHead{ID: rand.Text(), State: PlanMaking, Made: now, Kind: choice.Kind, IDs: choice.IDs, Names: choice.Names,
 		Library: lib.URL, Grant: lib.Grant}
 	p.files, p.asked = 0, 0
-	m := &making{task: p.task(here, *p.last), choice: choice}
+	m := &making{task: p.task(here, *p.last), choice: choice, copied: p.copy}
 	m.again, p.order = m.fewTimes, m.make
 	j.doubt()
 	return nil
@@ -438,7 +438,8 @@ func (p *planner) task(here Here, h planHead) task {
 type making struct {
 	task
 	choice Choice
-	max    int64 // the largest file that the library takes
+	max    int64     // the largest file that the library takes
+	copied *copyHead // the last copy, which has ended with the press at the latest; nil for none
 }
 
 // make makes the plan. It is on the disk before it is shown as ready, and takes
@@ -454,7 +455,7 @@ func (m *making) make(ctx context.Context) {
 		h.State, h.Reason, h.Folder = PlanStopped, why.reason, why.folder
 	}
 	if h.id != 0 && ctx.Err() == nil {
-		if failed := m.db.finish(ctx, &h); failed != nil && err == nil {
+		if failed := m.finish(ctx, &h); failed != nil && err == nil {
 			h.State, h.Reason, err = PlanStopped, reasonOwnFiles, failed
 		}
 	}
@@ -472,6 +473,23 @@ func (m *making) make(ctx context.Context) {
 		return
 	}
 	logger.Info("cloud copy: the plan is ready", "files", files, "toSend", h.Groups[GroupToSend].Count, "bytes", h.Groups[GroupToSend].Bytes)
+}
+
+// finish writes down what became of the plan h. With one that is ready goes the end of a copy
+// that the disk has as paused or under way, in the same step: an earlier sign-in left it, a
+// press for a plan has stopped it (Plan), and the next start would find it as it was. The
+// record of its last batch is left out, since nobody here can end another sign-in's session.
+func (m *making) finish(ctx context.Context, h *planHead) error {
+	if h.State != PlanReady || m.copied == nil || m.onDisk == nil || m.onDisk.over() {
+		return m.db.finish(ctx, h, nil)
+	}
+	bare := *m.copied
+	bare.batch, bare.record = nil, nil
+	err := m.db.finish(ctx, h, &bare)
+	if err == nil {
+		m.own, m.onDisk = &bare, &bare
+	}
+	return err
 }
 
 func (m *making) run(ctx context.Context) (err error) {

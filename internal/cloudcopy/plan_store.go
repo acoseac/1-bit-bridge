@@ -294,14 +294,19 @@ func (s *planStore) begin(ctx context.Context, h *planHead) error {
 	return err
 }
 
-// finish writes down what became of h, which has begun, with every part of it.
-func (s *planStore) finish(ctx context.Context, h *planHead) error {
+// finish writes down what became of h, which has begun, with every part of it, and in the
+// same transaction what became of the last copy, where beside is not nil.
+func (s *planStore) finish(ctx context.Context, h *planHead, beside *copyHead) error {
 	data, err := json.Marshal(h)
 	if err != nil {
 		return err
 	}
-	_, err = s.sure.ExecContext(ctx, `UPDATE plans SET head = ? WHERE id = ?`, string(data), h.id)
-	return err
+	return write(ctx, s.sure, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `UPDATE plans SET head = ? WHERE id = ?`, string(data), h.id); err != nil || beside == nil {
+			return err
+		}
+		return beside.put(ctx, tx)
+	})
 }
 
 // heads are the plans that are written down, the newest last.

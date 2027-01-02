@@ -726,7 +726,7 @@ func (h *Home) Grows(n, received, left int) {
 		of := func(count int) tally { return tally{int64(count), 7 * int64(count)} }
 		before := plan.Groups[GroupToSend]
 		plan.Groups[GroupToSend] = before.and(of(n))
-		return errors.Join(db.finish(ctx, plan), db.keep(ctx, &copyHead{plan: plan, State: CopyPaused, Began: h.Hands.Now(), Moved: h.Hands.Now(),
+		return errors.Join(db.finish(ctx, plan, nil), db.keep(ctx, &copyHead{plan: plan, State: CopyPaused, Began: h.Hands.Now(), Moved: h.Hands.Now(),
 			Left:     map[string]tally{GroupToSend: before.and(of(left))},
 			Outcomes: map[Outcome]tally{OutcomeReceived: of(received), OutcomeSameSize: of(n - received - left)}}, nil))
 	})

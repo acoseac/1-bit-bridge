@@ -132,7 +132,10 @@ func TestWhatCannotBeMadeAgainIsOnTheDisk(t *testing.T) {
 	}
 	writes := map[string]func(context.Context) error{
 		"the copy": func(ctx context.Context) error { return s.keep(ctx, &copyHead{plan: plan, State: CopyRunning}, nil) },
-		"the plan": func(ctx context.Context) error { return s.finish(ctx, plan) },
+		"the plan": func(ctx context.Context) error { return s.finish(ctx, plan, nil) },
+		"the plan beside a copy": func(ctx context.Context) error {
+			return s.finish(ctx, plan, &copyHead{plan: plan, State: CopyStopped})
+		},
 	}
 	for what, write := range writes {
 		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
