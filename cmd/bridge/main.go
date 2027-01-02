@@ -61,6 +61,7 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 	"github.com/acoseac/1-bit-bridge/internal/handshakelog"
 	"github.com/acoseac/1-bit-bridge/internal/integrity"
+	"github.com/acoseac/1-bit-bridge/internal/listenlock"
 	"github.com/acoseac/1-bit-bridge/internal/logging"
 	"github.com/acoseac/1-bit-bridge/internal/lyrics"
 	"github.com/acoseac/1-bit-bridge/internal/manifest"
@@ -2941,6 +2942,10 @@ func backupNotPrevious(ctx context.Context, bak, previous string, seams bootSeam
 }
 
 func main() {
+	// Before anything else: a bridge that is told its TCP ports is held to
+	// them from here on, or doesn't start.
+	listenlock.Hold()
+
 	// Windows-service dispatch. When SCM launches bridge.exe, os.Args
 	// is the service binary's configured ImagePath (`bridge.exe serve
 	// --config <path>`), and stdout/stderr aren't attached to a console.

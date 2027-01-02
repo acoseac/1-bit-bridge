@@ -403,8 +403,18 @@ start rather than serve another pair:
 Beyond the config-mapping vars above, the container also honours a few
 non-config env vars: **`TS_AUTHKEY`** (Tailscale `tsnet` headless auth — see
 [Tailscale (tsnet)](#tailscale-tsnet)), **`TZ`** (local timezone for the
-auto-updater quiet-hours window), and **`BRIDGE_DLNA_TRACE`** (`true` turns on
-verbose DLNA request tracing for debugging).
+auto-updater quiet-hours window), **`BRIDGE_DLNA_TRACE`** (`true` turns on
+verbose DLNA request tracing for debugging), and
+**`BRIDGE_TCP_LISTEN_PORTS`** (the only TCP ports the bridge may bind, for a
+host that several services share: one to sixteen, such as `7788,7789`, or
+`none`). With that last one set, the kernel keeps the bridge, and whatever it
+starts, from binding any other TCP port; UDP and connections out stay as they
+are. It needs Linux 6.7 or newer and, on most kernels, MPTCP off: the
+kernel's rule doesn't see MPTCP there, and Go listens with it where it is on.
+Set `net.mptcp.enabled=0` on the host. A container with a network of its own
+has a switch of its own, so pass `--sysctl net.mptcp.enabled=0` to it
+instead. A bridge that can't be held to its ports doesn't start, and says why
+in one line.
 
 ### Why env overrides
 
