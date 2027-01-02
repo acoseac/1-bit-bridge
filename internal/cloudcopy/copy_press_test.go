@@ -254,8 +254,7 @@ func TestTheBridgeCanDieInACancel(t *testing.T) {
 			var asked []string
 			if after != 3 && after != 4 { // the record had gone, and the library was not asked yet
 				asked = []string{"delete"}
-				comes(t, "the end of the session", func() bool { return len(s.sessions()) == 0 })
-				h.Leaves()
+				s.ended()
 			}
 			h.Comes(cloudcopy.CopyCancelled)
 			if was := s.was(); !slices.Equal(was, asked) {
@@ -550,6 +549,15 @@ func plans(h *cloudcopy.Home) error {
 	return h.Job.Plan(cloudcopy.Console(), h.Here(), cloudcopy.Choice{Kind: cloudcopy.ChoiceSources, IDs: []string{"Music"}, Names: []string{"Music"}, From: h.Resolver.Snapshot()})
 }
 
+// ended waits until the bridge has asked the library to end a session, which it asks once, and
+// has its answer. It does not look at the library's sessions until then: a look reads their
+// files, and on Windows the library cannot remove a file that is being read.
+func (s *scene) ended() {
+	s.t.Helper()
+	comes(s.t, "the question that ends the session", func() bool { return s.heard("delete") })
+	s.home.Leaves()
+}
+
 // open requires that the library has n sessions of this bridge that have not ended.
 func (s *scene) open(n int) {
 	s.t.Helper()
@@ -738,7 +746,8 @@ func TestASessionThatACancelLeavesBehind(t *testing.T) {
 			}
 		})
 		h.Job.Ready(h.Here())
-		comes(t, "the end of the session", func() bool { return len(s.sessions()) == 0 })
+		s.ended()
+		s.open(0)
 		h.Ready()
 	})
 	t.Run("the next start, and the one after it", func(t *testing.T) {
@@ -754,7 +763,8 @@ func TestASessionThatACancelLeavesBehind(t *testing.T) {
 		h.Stop()
 		h.Fails(nil)
 		h.Again()
-		comes(t, "the end of the session", func() bool { return len(s.sessions()) == 0 })
+		s.ended()
+		s.open(0)
 	})
 	t.Run("the next copy, under another sign-in", func(t *testing.T) {
 		s, h := leftBehind(t)

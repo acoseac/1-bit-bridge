@@ -423,6 +423,13 @@ func (c *cloud) last() string {
 	return c.asked[len(c.asked)-1].what
 }
 
+// heard is whether what is among these questions.
+func (c *cloud) heard(what string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.ContainsFunc(c.asked, func(q question) bool { return q.what == what })
+}
+
 // checks are the files of every check so far, in the order asked.
 func (c *cloud) checks() [][]asked {
 	c.mu.Lock()
