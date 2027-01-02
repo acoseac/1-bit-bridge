@@ -256,9 +256,10 @@ func (j *Job) await(ctx context.Context, c <-chan struct{}, most time.Duration) 
 // Stands has the service say whether the permission still stands, which its owner
 // can have ended in their account, and answers the status once it has, or after
 // pressWait, with Checking in it then. Only its word that the permission is over
-// changes anything. Calls that come together share one question, one that comes
-// moments after the last is answered without any, and without a sign-in nobody is
-// asked.
+// changes anything. About a phone's sign-in it is asked once a look from now on has
+// found that phone's pairing: one that is gone ends the sign-in, with no question.
+// Calls that come together share one question, one that comes moments after the last
+// is answered without any, and without a sign-in nobody is asked.
 func (j *Job) Stands(ctx context.Context, by Caller) (Status, error) {
 	if answered := j.wonder(by); answered != nil {
 		j.await(ctx, answered, pressWait)
@@ -283,6 +284,7 @@ func (j *Job) wonder(by Caller) <-chan struct{} {
 			return nil
 		}
 		j.standing = make(chan struct{})
+		j.doubt() // the last look can be as old as pairedEvery
 		j.rouse()
 	}
 	return j.standing
