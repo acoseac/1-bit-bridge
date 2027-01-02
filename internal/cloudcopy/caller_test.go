@@ -20,6 +20,7 @@ import (
 	bridgefs "github.com/acoseac/1-bit-bridge/internal/fs"
 	"github.com/acoseac/1-bit-bridge/internal/logging/loggingtest"
 	"github.com/acoseac/1-bit-bridge/internal/manifest"
+	"github.com/acoseac/1-bit-bridge/internal/sqlitetest"
 )
 
 // another is all that a phone reads of a sign-in that is not its own, whatever its step.
@@ -213,6 +214,7 @@ func TestWhoMayPress(t *testing.T) {
 		t.Run(name+" with a plan and a copy", func(t *testing.T) { t.Parallel(); aPlanAndACopy(t, mine) })
 	}
 	t.Run("two phones at once", twoPhonesAtOnce)
+	t.Run("while the index is read", whileTheIndexIsRead)
 	t.Run("changed hands", changedHands)
 	t.Run("left by another", leftByAnother)
 	t.Run("left by one that is over", leftByOneThatIsOver)
@@ -450,6 +452,57 @@ func twoPhonesAtOnce(t *testing.T) {
 		t.Errorf("the file says that the sign-in is %v's, want %s", got, r.By.ID())
 	}
 	refused(t, "the slower of two", r.As(second), here)
+}
+
+// whileTheIndexIsRead: another phone is refused before this bridge looks for anything that an
+// answer would need. A read of its index can wait for the disk, as the look of the phone whose
+// sign-in it is does here.
+func whileTheIndexIsRead(t *testing.T) {
+	h := pairOf(t, phoneA).home
+	b, _ := h.Pair(phoneB)
+	ctx, here, plan := t.Context(), h.Here(), h.Status().ID
+	// Whoever reads the epoch of the index compares it first, and the park holds that.
+	should(t, alters(manifest.DefaultDBPath(h.Dir), `ALTER TABLE backup_epoch RENAME TO epochs;
+		CREATE VIEW backup_epoch AS SELECT id, epoch FROM epochs WHERE epoch > '' COLLATE `+sqlitetest.Collation))
+	park := sqlitetest.Arm(t)
+	type answer struct {
+		st  cloudcopy.PlanStatus
+		err error
+	}
+	own := make(chan answer, 1)
+	go func() {
+		st, err := h.As(h.By).PlanStatus(ctx, here)
+		own <- answer{st, err}
+	}()
+	park.Wait(t)
+	for _, c := range []struct {
+		what  string
+		press func(a cloudcopy.Asker) error
+	}{
+		{"look at the plan", func(a cloudcopy.Asker) error { _, err := a.PlanStatus(ctx, here); return err }},
+		{"list of the plan", func(a cloudcopy.Asker) error {
+			_, err := a.PlanFiles(ctx, here, plan, cloudcopy.GroupToSend, "")
+			return err
+		}},
+		{"start of a copy", func(a cloudcopy.Asker) error { return a.StartCopy(ctx, here, plan) }},
+	} {
+		var err error
+		answered := make(chan struct{})
+		go func() { defer close(answered); err = c.press(h.As(b)) }()
+		if park.WaitUnless(t, answered) {
+			t.Fatalf("another phone's %s waits for the index", c.what)
+		}
+		if err != cloudcopy.ErrNotYours {
+			t.Errorf("another phone's %s is answered %v, want %v", c.what, err, cloudcopy.ErrNotYours)
+		}
+	}
+	if len(own) > 0 {
+		t.Error("the look of the phone whose sign-in it is did not wait for the index")
+	}
+	park.Disarm()
+	if got := cloudcopy.Within(t, own, "the answer to that look"); got.err != nil || got.st.State != cloudcopy.PlanReady {
+		t.Errorf("that look is answered %s, %v", wire(t, got.st), got.err)
+	}
 }
 
 // changedHands: a call that waits, for the disk, for a list or for the account service, looks

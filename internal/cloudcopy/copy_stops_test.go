@@ -494,7 +494,12 @@ func TestAWriteThatFailsPausesTheCopy(t *testing.T) {
 // rewrites changes the database of h's plan and copy by a connection of its own, for any
 // goroutine.
 func rewrites(h *cloudcopy.Home, change string) error {
-	db, err := sql.Open("sqlite", dsn.File(filepath.Join(h.Dir, cloudcopy.PlanFileName), "_pragma=busy_timeout(5000)"))
+	return alters(filepath.Join(h.Dir, cloudcopy.PlanFileName), change)
+}
+
+// alters is rewrites for the database at path.
+func alters(path, change string) error {
+	db, err := sql.Open("sqlite", dsn.File(path, "_pragma=busy_timeout(5000)"))
 	if err != nil {
 		return err
 	}
