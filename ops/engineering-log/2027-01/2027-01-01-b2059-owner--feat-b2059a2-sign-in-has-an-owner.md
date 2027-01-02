@@ -166,5 +166,15 @@ only to whoever leaves the page before the next look. And once each wait asked w
 copy's loop could be left out with every test green. What it still does has a case now: a copy whose library folder went before
 the wait is not called stopped while the list cannot be read.
 
-No browser ran, no phone, and nothing on Windows or macOS but the compiler. The account service was scripted throughout, from
-its recorded answers.
+No browser ran, and no phone. The account service was scripted throughout, from its recorded answers. GitHub ran the tests on
+macOS and Windows, and each found a fault in a test: one compared a folder by its name, of which macOS has two for its temporary
+folder, and one wanted an upload session gone that Windows could not delete yet, since a file of it was still open. They compare
+the folder itself now, and what the bridge asked for.
+
+Left for later (backlog B2084), none of which loses a song or sends one anywhere else:
+
+- a list that cannot be read during the pause before a retry still counts toward the day after which a copy pauses;
+- while a cancelled copy's clean-up waits for the list, the next start waits with it;
+- where the list fails a second time while the plan is looked at after a wait, the one request that waited goes out;
+- where the plan stopped holding during a wait and the library refuses the end of a settled session, the copy stops for the
+  right reason, but its counts leave out that last batch. The next plan finds those files in the library.
