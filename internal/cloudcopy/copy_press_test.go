@@ -456,6 +456,13 @@ func TestACancelWhileTheLibraryCommits(t *testing.T) {
 		return nil
 	}
 	s.looks.Store(&looks)
+	committed := make(chan struct{})
+	s.on(func(w http.ResponseWriter, r *http.Request, library http.Handler) {
+		if asking(r) == "commit" {
+			defer close(committed)
+		}
+		library.ServeHTTP(w, r)
+	})
 	h.Begin()
 	cloudcopy.Within(t, in, "the library's look before it places the second file")
 	s.was()
@@ -465,7 +472,8 @@ func TestACancelWhileTheLibraryCommits(t *testing.T) {
 		t.Errorf("after the cancel the library is asked %q", was)
 	}
 	release()
-	comes(t, "the end of the library's commit", func() bool { return len(s.sessions()) == 0 })
+	cloudcopy.Within(t, committed, "the end of the library's commit") // no look at the session before it (ended)
+	s.open(0)
 	maps.Copy(s.had, s.sent)
 	if got := s.files(); !maps.Equal(got, s.had) {
 		t.Errorf("the library holds %q", slices.Sorted(maps.Keys(got)))
