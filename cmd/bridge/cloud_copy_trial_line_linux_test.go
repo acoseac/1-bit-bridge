@@ -683,9 +683,14 @@ func (l *trialLine) library(w http.ResponseWriter, r *http.Request) {
 		a.cut()
 		panic(http.ErrAbortHandler)
 	}
-	_, err = w.Write(a.answer)
+	if len(a.answer) > 0 {
+		_, err = w.Write(a.answer)
+	}
+	if err == nil {
+		err = http.NewResponseController(w).Flush() // what the line still has was not heard
+	}
 	l.mu.Lock()
-	a.heard = err == nil || len(a.answer) == 0
+	a.heard = err == nil
 	l.mu.Unlock()
 }
 

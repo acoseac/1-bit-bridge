@@ -164,10 +164,25 @@ func trialWholeWay(t *testing.T, program string) {
 	p = r.makePlan()
 	groups(p, map[string]int64{"to-send": 3, "there-not-compared": 11, "there-same-size": 2, "other-file-there": 2})
 	r.line.fault(trialFault{on: r.line.trialOn("create", 1), ask: func(a *trialAsk) { a.spoilsDigest(refused) }})
+	// And one byte of another song goes wrong on its way, once.
+	const garbled = "Ada/Fourth/03.m4a"
+	r.line.fault(trialFault{
+		on:  func(a *trialAsk) bool { return a.Class == "chunk" && a.Name == garbled },
+		ask: func(a *trialAsk) { raw := a.whole(); raw[len(raw)/2] ^= 1 },
+	})
 	arrived := maps.Clone(fresh)
 	delete(arrived, refused)
 	held(p, arrived)
 	outcomes(map[string]int64{"copied": 12, "other": 1, "damaged": 1})
+	var pieces []int
+	for _, a := range r.line.asked("chunk") {
+		if a.Name == garbled {
+			pieces = append(pieces, a.status)
+		}
+	}
+	if len(pieces) != 3 || pieces[0] != http.StatusBadRequest {
+		t.Errorf("the two pieces of %q were answered %v, want the first refused and sent once more", garbled, pieces)
+	}
 	x := r.result(before)
 	r.judged(x)
 	for where, want := range map[string][]trialListed{title: x.outcomes["other"], longer: x.groups["other-file-there"],

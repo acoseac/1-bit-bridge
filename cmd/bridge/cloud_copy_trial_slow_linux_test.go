@@ -1,11 +1,12 @@
 package main
 
-// The slow line of the trial: 1 Mbit/s each way, 300 ms there and back, and a cut
-// every 20 seconds.
+// The lines of the trial that take their time: one of 1 Mbit/s each way, 300 ms
+// there and back and a cut every 20 seconds, and one that stands still.
 
 import (
 	"fmt"
 	"maps"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -94,4 +95,80 @@ func (r *trialRig) cutsEvery(d time.Duration) (ends func() int) {
 	})
 	r.t.Cleanup(func() { ends() })
 	return ends
+}
+
+// trialStandsStill has the connection to the library pass nothing more, either
+// way, with no end that Home could hear of, as where a router has forgotten it.
+// Home has to notice by itself and go on by another one.
+func trialStandsStill(t *testing.T, program string) {
+	for _, at := range []trialPlace{
+		{"half a piece on its way", false, "chunk", 1, false},
+		{"a piece that has arrived", false, "chunk", 1, true},
+		{"a commit that is done", false, "commit", 1, true},
+	} {
+		t.Run(strings.ReplaceAll(at.name, " ", "_"), func(t *testing.T) {
+			t.Parallel()
+			const piece = 4 << 20 // what a library asks for where nothing is set
+			r := newTrialRig(t, program, trialOptions{})
+			songs := r.album(r.home.roots[0], "Ada/Still", 3, 5<<20, 1)
+			usual := r.usual("libraryName: Home\n")
+			r.start()
+			r.signIn()
+			var once sync.Once
+			var from time.Time
+			stood := make(chan struct{})
+			still := func(a *trialAsk) {
+				once.Do(func() {
+					a.conn.stall()
+					from = time.Now()
+					close(stood)
+				})
+			}
+			f := trialFault{on: r.line.trialOn(at.class, at.nth), answer: still}
+			if !at.answer {
+				f.answer = nil
+				f.passes = func(a *trialAsk, n int64) {
+					if n >= a.Length/2 {
+						still(a)
+					}
+				}
+			}
+			r.line.fault(f)
+			before := r.before()
+			r.startCopy(r.makePlan())
+			c := r.ends(10*time.Minute, "finished", "paused", "stopped")
+			select {
+			case <-stood:
+			default:
+				t.Fatalf("the line never stood still\n%s", r.story())
+			}
+			took := time.Since(from)
+			if got := trialCounts(c.Outcomes); c.State != "finished" || got["copied"] != int64(len(songs)) || len(got) != 1 {
+				t.Errorf("the copy is %s %s with %v, want %d songs copied\n%s", c.State, c.Reason, got, len(songs), r.story())
+			}
+			var silent time.Duration
+			for _, a := range r.line.asked("") {
+				if a.At.After(from) {
+					silent = a.At.Sub(from)
+					break
+				}
+			}
+			if silent > 3*time.Minute { // it takes Home 45 seconds to notice, and some more to ask
+				t.Errorf("Home waited for %v on a line that stood still", silent.Round(time.Second))
+			}
+			x, twice := r.result(before), int64(0)
+			for _, one := range x.outcomes["copied"] {
+				twice += x.sent[one.Path] - one.Bytes
+			}
+			if twice > 0 && at.answer || twice > piece {
+				t.Errorf("%d bytes were sent twice", twice)
+			}
+			t.Logf("%s, and the line stands still: Home asks again after %v, everything is copied after %v, and %d bytes were sent twice", at.name,
+				silent.Round(time.Second), took.Round(time.Second), twice)
+			r.judged(x)
+			r.lists(songs)
+			r.words(usual)
+			r.over()
+		})
+	}
 }

@@ -22,6 +22,7 @@ func TestCloudCopyTrialLong(t *testing.T) {
 	}{
 		{"interruptions", trialManyInterruptions},
 		{"presses", trialEachPress},
+		{"line that stands still", trialStandsStill},
 		{"slow store", trialSlowStore},
 		{"changes", trialEachChange},
 		{"edges of a size", trialEdges},
