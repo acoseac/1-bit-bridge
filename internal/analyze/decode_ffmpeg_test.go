@@ -188,8 +188,8 @@ func TestProbeChannels_StaysSoxWhenNoFFmpeg(t *testing.T) {
 	forceFFmpeg(t, false)
 	bogus := filepath.Join(t.TempDir(), "missing.m4a")
 	n, ok, tool, _, _ := probeChannels(context.Background(), bogus)
-	if tool != decoderSox {
-		t.Errorf("tool = %s, want sox (no ffmpeg fallback)", tool)
+	if tool != decoderSoxLastResort {
+		t.Errorf("tool = %s (%d), want sox as the last resort (%d): there is no ffmpeg to take the file", tool, tool, decoderSoxLastResort)
 	}
 	if ok || n != 1 {
 		t.Errorf("unreadable + no fallback → (1,false), got (%d,%v)", n, ok)

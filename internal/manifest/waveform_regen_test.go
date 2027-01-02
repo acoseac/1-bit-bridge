@@ -300,7 +300,8 @@ func TestSuppressedAnalysisVersionIsTheSetsAnswerForOnePath(t *testing.T) {
 		t.Fatalf("a path with no verdicts reads suppressed (%t, %v)", ok, err)
 	}
 	for i := 0; i < AnalysisFailureThreshold(); i++ {
-		if _, err := s.RecordAnalysisFailure(ctx, base.SourcePath, "sox: truncated"); err != nil {
+		if _, err := s.RecordAnalysisFailure(ctx, base.SourcePath, "sox: truncated", RefusalOfTheFile(
+			SourceVersion{SizeBytes: base.SourceSize, MTimeNS: base.SourceMTimeNS})); err != nil {
 			t.Fatal(err)
 		}
 	}
