@@ -90,7 +90,7 @@ type Job struct {
 	doubts  uint64        // counts what asked for a look
 	looked  uint64        // and the doubts that the last look came after
 	blind   bool          // the last look could not read the pairings
-	known   chan struct{} // closed, and replaced, at each look's answer and at each press
+	known   chan struct{} // closed, and replaced, at each look's answer and with each state
 	doubted chan struct{} // wakes the goroutine that looks
 
 	// Whether the permission still stands (Stands), under mu as well.
@@ -299,7 +299,6 @@ func (j *Job) pressed(rec record, saved bool) {
 	j.plans.forget()
 	j.press++
 	j.cancel()
-	j.heard()
 	j.answered()
 	j.rouse()
 }
@@ -312,8 +311,11 @@ func (j *Job) rouse() {
 	}
 }
 
+// set makes rec the state, for a caller that holds mu. What waits for the pairing of the one
+// before asks again whether it has to: an answer of the service can have ended that one.
 func (j *Job) set(rec record, saved bool) {
 	j.rec, j.saved, j.disk, j.trouble, j.cause = rec, saved, "", "", ""
+	j.heard()
 }
 
 func (j *Job) run(ctx context.Context) {

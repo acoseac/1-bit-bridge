@@ -33,9 +33,10 @@ func (j *Job) watch(ctx context.Context) {
 }
 
 // seePairing looks once, with no lock held, and goes by what it finds unless a press came
-// meanwhile. A pairing that is gone ends the sign-in. Where the file cannot be read nothing ends,
-// and nothing is asked or sent for that phone until it can be (stillPaired). It answers how long
-// it is until the next look.
+// meanwhile. A pairing that is gone ends the sign-in as it is by then, since the service can have
+// answered during the look: one that it has ended itself stays as it is. Where the file cannot be
+// read nothing ends, and nothing is asked or sent for that phone until it can be (stillPaired). It
+// answers how long it is until the next look.
 func (j *Job) seePairing(ctx context.Context) time.Duration {
 	j.mu.Lock()
 	select {
@@ -53,6 +54,9 @@ func (j *Job) seePairing(ctx context.Context) time.Duration {
 	}
 	turned := false
 	j.settle(press, func() {
+		if !j.rec.owned() {
+			return // it is over or ends by now, and has no grant that is still to be taken back
+		}
 		turned = j.blind != (err != nil)
 		j.blind, j.looked = err != nil, doubts
 		switch {
