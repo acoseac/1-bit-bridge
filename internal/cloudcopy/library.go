@@ -321,8 +321,15 @@ func (s *session) ask(ctx context.Context, method, path string, body []byte, wan
 // askOnce sends one request of the session and has read take its answer, nil
 // where that has no body. It asks for the library first, every time, and never
 // keeps what it is told: somebody can have signed out, and in to another account,
-// while a file was read, and nothing of this session may go there.
+// while a file was read or a request held, and nothing of this session may go there.
 func (s *session) askOnce(ctx context.Context, method, path string, body []byte, want int, read func(*json.Decoder) error) error {
+	if s.batch.Hold != nil {
+		// The request that ends the session sends nothing, and comes once every file is settled:
+		// it goes out all the same, so that the caller hears what became of them.
+		if err := s.batch.Hold(ctx); err != nil && (method != http.MethodDelete || ctx.Err() != nil) {
+			return err
+		}
+	}
 	to, signIn, ok := s.batch.Library()
 	if !ok || to.URL != s.rec.Library || signIn != s.rec.SignIn {
 		return &SessionError{Kind: KindSignedOut}

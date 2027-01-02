@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -171,8 +172,25 @@ func (h *Home) PressAt(n int, do func(), in func() bool) (done <-chan struct{}) 
 	return over
 }
 
-// Came is the kind of step at which the copy came to what the last of DiesAt, DiesOnce and
-// PressAt had in store for it, "" where it has not.
+// HoldsAt holds the goroutine that copies at the n-th step from now on, here closed once it is
+// there, until goOn or the test's end.
+func (h *Home) HoldsAt(n int) (here <-chan struct{}, goOn func()) {
+	there, free := make(chan struct{}), make(chan struct{})
+	goOn = sync.OnceFunc(func() { close(free) })
+	h.t.Cleanup(goOn)
+	h.came.Store(nil)
+	h.On(func(step string) {
+		if n--; n == 0 {
+			h.came.Store(&step)
+			close(there)
+			<-free
+		}
+	})
+	return there, goOn
+}
+
+// Came is the kind of step at which the copy came to what the last of DiesAt, DiesOnce,
+// PressAt and HoldsAt had in store for it, "" where it has not.
 func (h *Home) Came() string {
 	if step := h.came.Load(); step != nil {
 		return *step
@@ -457,23 +475,25 @@ func (h *Home) Last(d time.Duration) { h.seam(func(s *seams) { s.leave = d }) }
 // Begin presses for the copy of the plan that is ready.
 func (h *Home) Begin() {
 	h.t.Helper()
-	if err := h.Job.StartCopy(context.Background(), h.Here(), h.Status().ID); err != nil {
+	if err := h.As(h.By).StartCopy(context.Background(), h.Here(), h.Status().ID); err != nil {
 		h.t.Fatalf("the copy is refused: %v", err)
 	}
 }
 
 // Name is what a press on the copy that is here calls it, and the name of none where none is.
 func (h *Home) Name() (of CopyName) {
-	if st := h.Job.CopyStatus(); st.StartedAt != nil {
+	if st := Heard(h.As(h.By).CopyStatus()); st.StartedAt != nil {
 		of = CopyName{st.PlanID, *st.StartedAt}
 	}
 	return of
 }
 
 // Pause, Resume and Cancel press on the copy that is here.
-func (h *Home) Pause(ctx context.Context) error  { return h.Job.PauseCopy(ctx, h.Name()) }
-func (h *Home) Resume(ctx context.Context) error { return h.Job.ResumeCopy(ctx, h.Here(), h.Name()) }
-func (h *Home) Cancel(ctx context.Context) error { return h.Job.CancelCopy(ctx, h.Name()) }
+func (h *Home) Pause(ctx context.Context) error { return h.As(h.By).PauseCopy(ctx, h.Name()) }
+func (h *Home) Resume(ctx context.Context) error {
+	return h.As(h.By).ResumeCopy(ctx, h.Here(), h.Name())
+}
+func (h *Home) Cancel(ctx context.Context) error { return h.As(h.By).CancelCopy(ctx, h.Name()) }
 
 // Copy is what the console says of the copy now, or would.
 func (h *Home) Copy() (st CopyStatus) {
@@ -481,7 +501,7 @@ func (h *Home) Copy() (st CopyStatus) {
 		h.Over("copy", &st)
 		return st
 	}
-	return h.Job.CopyStatus()
+	return Heard(h.As(h.By).CopyStatus())
 }
 
 // CopyPage is a part of the files with one outcome in the copy of the plan called plan,
@@ -491,7 +511,7 @@ func (h *Home) CopyPage(plan string, outcome Outcome, after string) (p CopyPage,
 		h.Over("copy/files?plan="+url.QueryEscape(plan)+"&outcome="+url.QueryEscape(string(outcome))+"&after="+url.QueryEscape(after), &p)
 		return p, nil
 	}
-	return h.Job.CopyFiles(context.Background(), plan, outcome, after)
+	return h.As(h.By).CopyFiles(context.Background(), plan, outcome, after)
 }
 
 // Comes waits until the copy is in one of states, and answers what it says then. As long
@@ -706,7 +726,7 @@ func (h *Home) Grows(n, received, left int) {
 		of := func(count int) tally { return tally{int64(count), 7 * int64(count)} }
 		before := plan.Groups[GroupToSend]
 		plan.Groups[GroupToSend] = before.and(of(n))
-		return errors.Join(db.finish(ctx, plan), db.keep(ctx, &copyHead{plan: plan, State: CopyPaused, Began: h.Hands.Now(), Moved: h.Hands.Now(),
+		return errors.Join(db.finish(ctx, plan, nil), db.keep(ctx, &copyHead{plan: plan, State: CopyPaused, Began: h.Hands.Now(), Moved: h.Hands.Now(),
 			Left:     map[string]tally{GroupToSend: before.and(of(left))},
 			Outcomes: map[Outcome]tally{OutcomeReceived: of(received), OutcomeSameSize: of(n - received - left)}}, nil))
 	})

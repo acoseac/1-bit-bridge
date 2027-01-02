@@ -132,6 +132,7 @@ type seams struct {
 	limits limits                                // the engine's
 	keep   func(write func() error) error        // writes the copy down
 	handle func(name string, open Handle) Handle // what the copy reads in place of a file of the music that it has open
+	back   func()                                // comes where a call of the Job takes mu again (Job.back)
 }
 
 // newPlanner reads the plan that j's data directory holds, and the copy. A plan that
@@ -141,8 +142,9 @@ func newPlanner(ctx context.Context, j *Job) *planner {
 	p := &planner{j: j, wake: make(chan struct{}, 1), busy: map[string]chan struct{}{}, cancel: func() {}, written: make(chan struct{}),
 		seams: seams{walk: fsutil.WalkConfigured, search: func() {}, touch: func(string) {}, look: 2 * time.Minute, listen: 2 * time.Second,
 			yield: 30 * time.Second, pause: 5 * time.Second, press: 5 * time.Second, leave: 30 * time.Second, batch: 100, bytes: 2 << 30,
-			keep: func(write func() error) error { return write() }, handle: func(_ string, open Handle) Handle { return open }}}
-	if _, ok := j.library(); !ok {
+			keep: func(write func() error) error { return write() }, handle: func(_ string, open Handle) Handle { return open }, back: func() {}}}
+	lib, ok := j.library()
+	if !ok {
 		p.drop = true
 		return p
 	}
@@ -163,7 +165,7 @@ func newPlanner(ctx context.Context, j *Job) *planner {
 		if ctx.Err() == nil {
 			logger.Warn("cloud copy: the plan cannot be read", "file", PlanFileName, "cause", fsutil.ErrorWithoutPath(err))
 		}
-		p.last = &planHead{State: PlanStopped, Reason: reasonOwnFiles}
+		p.last = &planHead{State: PlanStopped, Reason: reasonOwnFiles, Grant: lib.Grant} // nobody can tell whose it was
 		return p
 	}
 	p.db, p.copy, p.onDisk = db, p.own, p.own
@@ -180,7 +182,8 @@ func newPlanner(ctx context.Context, j *Job) *planner {
 	return p
 }
 
-// run takes up each press until ctx ends.
+// run takes up each press until ctx ends. Nothing is dropped and nothing tidied away
+// while it is open whether the phone that owns the sign-in is still paired.
 func (p *planner) run(ctx context.Context) {
 	defer func() {
 		if p.db != nil {
@@ -188,6 +191,12 @@ func (p *planner) run(ctx context.Context) {
 		}
 	}()
 	for ctx.Err() == nil {
+		p.j.mu.Lock()
+		drop := p.drop
+		p.j.mu.Unlock()
+		if drop && p.j.stillPaired(ctx, nil) != nil {
+			return
+		}
 		work, cancel := context.WithCancel(ctx)
 		p.j.mu.Lock()
 		order, drop, db := p.order, p.drop, p.db
@@ -203,7 +212,9 @@ func (p *planner) run(ctx context.Context) {
 		if order != nil {
 			order(work)
 		} else {
-			p.tidy(work)
+			if p.j.stillPaired(work, nil) == nil {
+				p.tidy(work)
+			}
 			select {
 			case <-p.wake:
 			case <-ctx.Done():
@@ -285,16 +296,16 @@ func (p *planner) forget() {
 	p.tell()
 }
 
-// MayPlan is nil where Plan would begin a plan now.
-func (j *Job) MayPlan() error {
+// MayPlan is nil where Plan would begin a plan for by now.
+func (j *Job) MayPlan(by Caller) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	return j.mayPlan()
+	return j.mayPlan(by)
 }
 
-func (j *Job) mayPlan() error {
-	if j.broken != "" {
-		return ErrUnavailable
+func (j *Job) mayPlan(by Caller) error {
+	if err := j.may(by); err != nil {
+		return err
 	}
 	if _, ok := j.library(); !ok {
 		return ErrNotSignedIn
@@ -302,41 +313,43 @@ func (j *Job) mayPlan() error {
 	if last := j.plans.last; last != nil && last.State == PlanMaking {
 		return ErrPlanning
 	}
-	if h := j.plans.copy; h != nil && !h.over() { // whose list the plan is
+	if h := j.plans.copy; h != nil && !h.over() && j.shows(by, h.plan.Grant) { // whose list the plan is
 		return ErrCopying
 	}
 	return nil
 }
 
 // Plan begins a plan of choice. The one before it stays until this one is ready.
-func (j *Job) Plan(here Here, choice Choice) error {
+func (j *Job) Plan(by Caller, here Here, choice Choice) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if err := j.mayPlan(); err != nil {
+	if err := j.mayPlan(by); err != nil {
 		return err
 	}
 	lib, _ := j.library()
-	p := j.plans
+	p, now := j.plans, j.clock.now().UTC()
 	p.pressed()
-	p.last = &planHead{ID: rand.Text(), State: PlanMaking, Made: j.clock.now().UTC(), Kind: choice.Kind, IDs: choice.IDs, Names: choice.Names,
+	p.copy = p.copy.stops(reasonOtherSignIn, now) // one that mayPlan has passed over, which an earlier sign-in left
+	p.last = &planHead{ID: rand.Text(), State: PlanMaking, Made: now, Kind: choice.Kind, IDs: choice.IDs, Names: choice.Names,
 		Library: lib.URL, Grant: lib.Grant}
 	p.files, p.asked = 0, 0
-	m := &making{task: p.task(here, *p.last), choice: choice}
+	m := &making{task: p.task(here, *p.last), choice: choice, copied: p.copy}
 	m.again, p.order = m.fewTimes, m.make
+	j.doubt()
 	return nil
 }
 
 // CancelPlan ends the making of the plan called id, and refuses where another is the newest:
 // whoever pressed can have last looked before somebody else began that one. One that is not
 // being made stays as it is.
-func (j *Job) CancelPlan(id string) error {
+func (j *Job) CancelPlan(by Caller, id string) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if j.broken != "" {
-		return ErrUnavailable
+	if err := j.may(by); err != nil {
+		return err
 	}
 	p := j.plans
-	if p.last == nil || p.last.ID != id {
+	if p.last == nil || p.last.ID != id || !j.shows(by, p.last.Grant) {
 		return ErrNoPlan
 	}
 	if p.last.State == PlanMaking {
@@ -348,23 +361,24 @@ func (j *Job) CancelPlan(id string) error {
 	return nil
 }
 
-// refused takes the library's word that the permission l is over: the sign-in
-// ends as after a sign-out, the account service confirms it, and the plan and the
-// copy have stopped for that reason.
+// refused takes the word that the permission l is over, the library's or the account
+// service's (stands): the sign-in ends as after a sign-out, the account service
+// confirms it, and the plan and the copy, where there are any, have stopped for that
+// reason.
 func (j *Job) refused(l Library) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if now, ok := j.library(); !ok || now.Grant != l.Grant {
 		return // a sign-out, or another sign-in, came first
 	}
-	over, copied := *j.plans.last, j.plans.copy
-	over.State, over.Reason = PlanStopped, reasonOver
-	if copied != nil && !copied.over() {
-		copied = copied.as(CopyStopped, &stopped{reason: reasonOver})
-		copied.Ended = j.clock.now().UTC()
+	last, copied := j.plans.last, j.plans.copy.stops(reasonOver, j.clock.now().UTC())
+	if last != nil {
+		over := *last
+		over.State, over.Reason = PlanStopped, reasonOver
+		last = &over
 	}
 	j.pressed(j.rec.ending(reasonOver), false)
-	j.plans.last, j.plans.copy = &over, copied
+	j.plans.last, j.plans.copy = last, copied
 }
 
 // stopped is why a plan cannot be made, or a copy does not go on: a reason of
@@ -403,6 +417,11 @@ type task struct {
 	head   planHead            // the plan
 	before map[int]fs.FileInfo // what each library folder was at the first look
 	halves int                 // the requests made to find what the library cannot read
+	// hold comes before each request to the library and before music is opened: it waits
+	// until the phone whose sign-in this is for is known to be paired (Job.stillPaired), or
+	// answers that ctx has ended. A copy's answers too that its plan stopped holding while it
+	// waited (copying.held).
+	hold func(ctx context.Context) error
 	// again comes after the tried-th request in a row that a is no answer to, for
 	// the reason why. It waits, d where the task has nothing better to do, or
 	// answers what ends the task.
@@ -411,14 +430,16 @@ type task struct {
 
 // task is for a press just made, about the plan h, for a caller that holds mu.
 func (p *planner) task(here Here, h planHead) task {
-	return task{planner: p, seams: p.seams, press: p.press, here: here, head: h, before: map[int]fs.FileInfo{}}
+	return task{planner: p, seams: p.seams, press: p.press, here: here, head: h, before: map[int]fs.FileInfo{},
+		hold: func(ctx context.Context) error { return p.j.stillPaired(ctx, nil) }}
 }
 
 // making is one plan while it is made.
 type making struct {
 	task
 	choice Choice
-	max    int64 // the largest file that the library takes
+	max    int64     // the largest file that the library takes
+	copied *copyHead // the last copy, which has ended with the press at the latest; nil for none
 }
 
 // make makes the plan. It is on the disk before it is shown as ready, and takes
@@ -434,7 +455,7 @@ func (m *making) make(ctx context.Context) {
 		h.State, h.Reason, h.Folder = PlanStopped, why.reason, why.folder
 	}
 	if h.id != 0 && ctx.Err() == nil {
-		if failed := m.db.finish(ctx, &h); failed != nil && err == nil {
+		if failed := m.finish(ctx, &h); failed != nil && err == nil {
 			h.State, h.Reason, err = PlanStopped, reasonOwnFiles, failed
 		}
 	}
@@ -452,6 +473,23 @@ func (m *making) make(ctx context.Context) {
 		return
 	}
 	logger.Info("cloud copy: the plan is ready", "files", files, "toSend", h.Groups[GroupToSend].Count, "bytes", h.Groups[GroupToSend].Bytes)
+}
+
+// finish writes down what became of the plan h. With one that is ready goes the end of a copy
+// that the disk has as paused or under way, in the same step: an earlier sign-in left it, a
+// press for a plan has stopped it (Plan), and the next start would find it as it was. The
+// record of its last batch is left out, since nobody here can end another sign-in's session.
+func (m *making) finish(ctx context.Context, h *planHead) error {
+	if h.State != PlanReady || m.copied == nil || m.onDisk == nil || m.onDisk.over() {
+		return m.db.finish(ctx, h, nil)
+	}
+	bare := *m.copied
+	bare.batch, bare.record = nil, nil
+	err := m.db.finish(ctx, h, &bare)
+	if err == nil {
+		m.own, m.onDisk = &bare, &bare
+	}
+	return err
 }
 
 func (m *making) run(ctx context.Context) (err error) {

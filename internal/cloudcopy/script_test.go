@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/atomicwrite"
+	"github.com/acoseac/1-bit-bridge/internal/auth"
 )
 
 // TestMain takes the disk's kind out of these tests: the strict writer refuses
@@ -181,8 +182,9 @@ func (s *Script) need(name string) recordedAnswer {
 }
 
 // Recorded answers a request as the service answered the recorded one, and
-// holds the request to the members that one had.
-func (s *Script) Recorded(name string) http.HandlerFunc {
+// holds the request to the members that one had. Of swaps each pair is a word of that
+// answer and what stands in its place.
+func (s *Script) Recorded(name string, swaps ...string) http.HandlerFunc {
 	s.t.Helper()
 	a := s.need(name)
 	var want map[string]any
@@ -190,14 +192,22 @@ func (s *Script) Recorded(name string) http.HandlerFunc {
 		s.t.Fatal(err)
 	}
 	_, wrong := want["nam"] // the body that was refused: no request of this bridge's is like it
+	said := s.Said(name, swaps...)
 	return func(w http.ResponseWriter, r *http.Request) {
 		var got map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&got)
 		if !wrong && !slices.Equal(slices.Sorted(maps.Keys(got)), slices.Sorted(maps.Keys(want))) {
 			s.t.Errorf("%s: the body has the members %v, the recorded one %v", a.Path, slices.Sorted(maps.Keys(got)), slices.Sorted(maps.Keys(want)))
 		}
-		Raw(a.Status, a.Headers, a.Response)(w, r)
+		said(w, r)
 	}
+}
+
+// Said is that answer alone, for a request that it was not recorded to.
+func (s *Script) Said(name string, swaps ...string) http.HandlerFunc {
+	s.t.Helper()
+	a := s.need(name)
+	return Raw(a.Status, a.Headers, strings.NewReplacer(swaps...).Replace(a.Response))
 }
 
 // Raw answers with what a test wrote itself.
@@ -293,6 +303,17 @@ type Hands struct {
 	now  time.Time
 	due  chan time.Time      // the last wait's
 	free func(time.Duration) // told of each wait, which then passes at once; nil for waits that are held
+
+	look  chan time.Time // the wait before the next look at the pairings, which Free lets none pass of; nil for none
+	every time.Duration  // and how long it is
+
+	patient chan Patience // where given, the longest waits of whoever presses or asks; nil for real ones
+}
+
+// Patience is the longest that one call waits for what comes of its press or its question.
+type Patience struct {
+	Most time.Duration
+	Over chan<- time.Time // ends it
 }
 
 // NewHands is ten minutes before the recorded code runs out.
@@ -323,24 +344,61 @@ func (h *Hands) Free(each func(time.Duration)) {
 	h.free = each
 }
 
-func (h *Hands) clock() clock {
-	return clock{now: h.Now, after: func(d time.Duration) (<-chan time.Time, func() bool) {
-		due := make(chan time.Time, 1)
-		h.mu.Lock()
-		free := h.free
-		h.mu.Unlock()
-		if free != nil && d != idle {
-			free(d)
-			h.Move(d)
-			due <- h.Now()
-			return due, func() bool { return true }
-		}
-		h.mu.Lock()
-		h.due = due
-		h.mu.Unlock()
-		h.waits <- d
+// after is the clock's wait for d.
+func (h *Hands) after(d time.Duration) (<-chan time.Time, func() bool) {
+	due := make(chan time.Time, 1)
+	h.mu.Lock()
+	free := h.free
+	h.mu.Unlock()
+	if free != nil && d != idle {
+		free(d)
+		h.Move(d)
+		due <- h.Now()
 		return due, func() bool { return true }
-	}}
+	}
+	h.mu.Lock()
+	h.due = due
+	h.mu.Unlock()
+	h.waits <- d
+	return due, func() bool { return true }
+}
+
+// tick is the clock's wait for d before the next look at the pairings, which Rig.Look ends.
+func (h *Hands) tick(d time.Duration) (<-chan time.Time, func() bool) {
+	due := make(chan time.Time, 1)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.look, h.every = due, d
+	return due, func() bool {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if h.look == due {
+			h.look = nil
+		}
+		return true
+	}
+}
+
+// Patient holds the longest wait of whoever presses or asks from now on: each comes out of the
+// channel as its call begins to wait, and ends by the test alone.
+func (h *Hands) Patient() <-chan Patience {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.patient = make(chan Patience, 16)
+	return h.patient
+}
+
+// most is the clock's longest wait, of d, for what comes of a press or a question.
+func (h *Hands) most(d time.Duration) (<-chan time.Time, func() bool) {
+	h.mu.Lock()
+	patient := h.patient
+	h.mu.Unlock()
+	if patient == nil {
+		return wallClock().most(d)
+	}
+	over := make(chan time.Time, 1)
+	patient <- Patience{d, over}
+	return over, func() bool { return true }
 }
 
 // Rig is a bridge's sign-in on a directory of its own, before a scripted
@@ -351,16 +409,32 @@ type Rig struct {
 	Script *Script
 	Hands  *Hands
 	Reach  func(*http.Transport) // where given, has the job's transport find a library
+	By     Caller                // who presses and reads in what is below: the console, unless a test says otherwise
+	Paired string                // the file of the paired devices, in a directory of its own
+	Phones *auth.Store           // and the bridge's view of it, a new one at each Start
 	Job    *Job
 	stop   func()
 
 	through func(http.RoundTripper) http.RoundTripper // where given, what the job's requests go through
+	missing func(context.Context) error               // Missing
 }
 
 // NewRig starts nothing yet.
 func NewRig(t testing.TB) *Rig {
 	t.Helper()
-	return &Rig{t: t, Dir: t.TempDir(), Script: NewScript(t), Hands: NewHands(), stop: func() {}}
+	r := &Rig{t: t, Dir: t.TempDir(), Script: NewScript(t), Hands: NewHands(), By: Console(), Paired: filepath.Join(t.TempDir(), "tokens.json"), stop: func() {}}
+	r.devices()
+	return r
+}
+
+// devices opens the paired devices, as a bridge's start does before that of the job.
+func (r *Rig) devices() {
+	r.t.Helper()
+	phones, err := auth.OpenStore(r.Paired)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.Phones = phones
 }
 
 // Start starts a job on the rig's directory, ending the one before it first,
@@ -369,6 +443,7 @@ func NewRig(t testing.TB) *Rig {
 func (r *Rig) Start() *Job {
 	r.t.Helper()
 	r.Stop()
+	r.devices()
 	for len(r.Hands.waits) > 0 {
 		<-r.Hands.waits
 	}
@@ -382,7 +457,7 @@ func (r *Rig) Start() *Job {
 	if r.through != nil {
 		asks = r.through(by)
 	}
-	job := start(ctx, r.Dir, func() { close(ended) }, newClient(r.Script.URL, asks), r.Hands.clock())
+	job := r.begin(ctx, func() { close(ended) }, newClient(r.Script.URL, asks))
 	r.Job, r.stop = job, func() {
 		cancel()
 		Within(r.t, ended, "the word that the job has ended")
@@ -403,7 +478,25 @@ func (r *Rig) Stop() {
 func (r *Rig) Waits(want time.Duration) {
 	r.t.Helper()
 	if got := Within(r.t, r.Hands.waits, "the job's next wait"); got != want {
-		r.t.Fatalf("the job waits %v, want %v; it has asked %v and says %+v", got, want, r.Script.Paths(), r.Job.Status())
+		r.t.Fatalf("the job waits %v, want %v; it has asked %v and says %+v", got, want, r.Script.Paths(), r.As(r.By).Status())
+	}
+}
+
+// Late is for a press that comes after an answer of the account service and before the job
+// reads it, from the next start on: on has do done there with the next answer on path.
+func (r *Rig) Late() (on func(path string, do func())) {
+	late := &pressingTransport{}
+	r.through = func(by http.RoundTripper) http.RoundTripper { late.base = by; return late }
+	return late.on
+}
+
+// Next is Waits for a goroutine that may have rested before that.
+func (r *Rig) Next(want time.Duration) {
+	r.t.Helper()
+	for got := idle; got == idle; {
+		if got = Within(r.t, r.Hands.waits, "the job's next wait"); got != idle && got != want {
+			r.t.Fatalf("the job waits %v, want %v; it has asked %v", got, want, r.Script.Paths())
+		}
 	}
 }
 
@@ -430,7 +523,7 @@ func (r *Rig) Asks(want ...string) {
 // Is requires a state, with a reason or none.
 func (r *Rig) Is(state, reason string) Status {
 	r.t.Helper()
-	st := r.Job.Status()
+	st := r.As(r.By).Status()
 	if st.State != state || st.Reason != reason {
 		r.t.Fatalf("the status is %q for %q, want %q for %q: %+v", st.State, st.Reason, state, reason, st)
 	}
@@ -473,7 +566,7 @@ func stepIn(dir string) string {
 // SignIn presses the button, which has to be taken.
 func (r *Rig) SignIn() {
 	r.t.Helper()
-	if st, err := r.Job.SignIn(RecordedName); err != nil || st.State != StateAsking {
+	if st, err := r.As(r.By).SignIn(RecordedName); err != nil || st.State != StateAsking {
 		r.t.Fatalf("the sign-in: %v, %+v", err, st)
 	}
 }

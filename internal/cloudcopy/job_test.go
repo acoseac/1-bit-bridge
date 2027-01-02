@@ -79,7 +79,7 @@ func TestTheWholeWay(t *testing.T) {
 	}
 
 	r.Script.Answer("revoke")
-	if _, err := r.Job.SignOut(t.Context(), false); err != nil {
+	if _, err := r.Job.SignOut(t.Context(), Console(), false); err != nil {
 		t.Fatal(err)
 	}
 	r.Rests()
@@ -114,7 +114,7 @@ func TestTheOnePlaceStaysTaken(t *testing.T) {
 	refused := func(when string) {
 		t.Helper()
 		press := r.Job.press
-		if _, err := r.Job.SignIn("another"); !errors.Is(err, ErrTaken) {
+		if _, err := r.Job.SignIn(Console(), "another"); !errors.Is(err, ErrTaken) {
 			t.Fatalf("%s: a second sign-in answers %v, want %v", when, err, ErrTaken)
 		}
 		if r.Job.press != press {
@@ -146,7 +146,7 @@ func TestTheOnePlaceStaysTaken(t *testing.T) {
 	r.Rests()
 	refused("while the bridge is signed in, after a restart")
 	r.Script.On(PathRevoke, Lost)
-	if _, err := r.Job.SignOut(t.Context(), false); err != nil {
+	if _, err := r.Job.SignOut(t.Context(), Console(), false); err != nil {
 		t.Fatal(err)
 	}
 	r.Waits(minWait)
@@ -172,7 +172,7 @@ func TestARevokeThatFailsForgetsNothing(t *testing.T) {
 	}
 	r.Script.On(PathRevoke, Lost, Raw(http.StatusInternalServerError, nil, ""), Raw(http.StatusNotFound, nil, "404 page not found\n"),
 		Raw(http.StatusOK, nil, "{}"), gone("<h1>Gone</h1>"), gone(`{"error":"expired"}`), Raw(http.StatusServiceUnavailable, nil, ""))
-	st, err := r.Job.SignOut(t.Context(), false)
+	st, err := r.Job.SignOut(t.Context(), Console(), false)
 	if err != nil || st.State != StateEnding {
 		t.Fatalf("the sign-out: %v, %+v", err, st)
 	}
@@ -207,16 +207,16 @@ func TestARevokeThatFailsForgetsNothing(t *testing.T) {
 func TestForgettingIsAPressOfItsOwn(t *testing.T) {
 	r := NewRig(t)
 	r.ToActive()
-	if st, err := r.Job.SignOut(t.Context(), true); !errors.Is(err, ErrNotEnding) || st.State != StateSignedIn || st.MayForget {
+	if st, err := r.Job.SignOut(t.Context(), Console(), true); !errors.Is(err, ErrNotEnding) || st.State != StateSignedIn || st.MayForget {
 		t.Fatalf("forgetting with no sign-out before it: %v, %+v", err, st)
 	}
 	r.Script.On(PathRevoke, Lost)
-	if _, err := r.Job.SignOut(t.Context(), false); err != nil {
+	if _, err := r.Job.SignOut(t.Context(), Console(), false); err != nil {
 		t.Fatal(err)
 	}
 	r.Waits(minWait)
 	r.Asks("revoke")
-	st, err := r.Job.SignOut(t.Context(), true)
+	st, err := r.Job.SignOut(t.Context(), Console(), true)
 	if err != nil || st.State != StateSignedOut || st.Reason != reasonForgotten || st.MayForget {
 		t.Fatalf("forgetting: %v, %+v", err, st)
 	}
@@ -257,11 +257,11 @@ func TestAForgottenSignInOutlivesTheNextThatFails(t *testing.T) {
 		r := NewRig(t)
 		r.ToActive()
 		r.Script.On(PathRevoke, Lost)
-		if _, err := r.Job.SignOut(t.Context(), false); err != nil {
+		if _, err := r.Job.SignOut(t.Context(), Console(), false); err != nil {
 			t.Fatal(err)
 		}
 		r.Waits(minWait)
-		if _, err := r.Job.SignOut(t.Context(), true); err != nil {
+		if _, err := r.Job.SignOut(t.Context(), Console(), true); err != nil {
 			t.Fatal(err)
 		}
 		r.Rests()
@@ -282,7 +282,7 @@ func TestAForgottenSignInOutlivesTheNextThatFails(t *testing.T) {
 		r.SignIn()
 		r.Waits(tooOften)
 		saysSo(t, r.Is(StateAsking, reasonBusy))
-		if _, err := r.Job.SignOut(t.Context(), false); err != nil {
+		if _, err := r.Job.SignOut(t.Context(), Console(), false); err != nil {
 			t.Fatal(err)
 		}
 		r.Rests()
@@ -298,10 +298,10 @@ func TestAForgottenSignInOutlivesTheNextThatFails(t *testing.T) {
 		t.Cleanup(atomicwrite.SetSyncDirForTest(func(string) error { return errors.New("no room") }))
 		r.Start()
 		r.Waits(minWait)
-		if st := r.Job.Status(); !st.NotSaved {
+		if st := r.Job.Status(Console()); !st.NotSaved {
 			t.Errorf("a file whose sync may have failed is taken for saved: %+v", st)
 		}
-		if _, err := r.Job.SignIn(RecordedName); !errors.Is(err, ErrTaken) {
+		if _, err := r.Job.SignIn(Console(), RecordedName); !errors.Is(err, ErrTaken) {
 			t.Errorf("a sign-in before the disk has it: %v", err)
 		}
 	})
@@ -321,7 +321,7 @@ func TestAForgottenSignInOutlivesTheNextThatFails(t *testing.T) {
 	t.Run("signed out before it is approved", func(t *testing.T) {
 		r := waiting(t)
 		r.Script.Answer("revoke")
-		if _, err := r.Job.SignOut(t.Context(), false); err != nil {
+		if _, err := r.Job.SignOut(t.Context(), Console(), false); err != nil {
 			t.Fatal(err)
 		}
 		r.Rests()
@@ -378,7 +378,7 @@ func TestAskingKeepsToTheWaitItWasGiven(t *testing.T) {
 			r.Waits(wait)
 			r.Is(StateAsking, reasonBusy)
 			r.Asks("upload-grants")
-			if st, err := r.Job.SignOut(t.Context(), false); err != nil || st.State != StateSignedOut || st.NotSaved {
+			if st, err := r.Job.SignOut(t.Context(), Console(), false); err != nil || st.State != StateSignedOut || st.NotSaved {
 				t.Fatalf("a sign-out while asking: %v, %+v", err, st)
 			}
 			r.Rests()
@@ -522,7 +522,7 @@ func TestALateAnswerChangesNothing(t *testing.T) {
 	r.Job.client.http.Transport = late
 	r.Script.Answer("ask", "redeem, approved", "ack", "revoke")
 	signOut := func() {
-		if _, err := r.Job.signOut(false); err != nil {
+		if _, err := r.Job.signOut(Console(), false); err != nil {
 			t.Error(err)
 		}
 	}
@@ -539,7 +539,7 @@ func TestALateAnswerChangesNothing(t *testing.T) {
 	// The first sign-in's answer comes once a second one is under way.
 	late.on(PathAsk, func() {
 		signOut()
-		if _, err := r.Job.SignIn("another name"); err != nil {
+		if _, err := r.Job.SignIn(Console(), "another name"); err != nil {
 			t.Error(err)
 		}
 		r.Script.On(PathAsk, Raw(http.StatusNotFound, nil, ""))
@@ -596,7 +596,7 @@ func TestAPressEndsTheRequestUnderWay(t *testing.T) {
 	r.Script.Answer("revoke")
 	r.Pass(5 * time.Second)
 	Within(t, held.Here, "the redeem")
-	st, err := r.Job.SignOut(t.Context(), false)
+	st, err := r.Job.SignOut(t.Context(), Console(), false)
 	if err != nil || st.NotSaved {
 		t.Fatalf("the sign-out: %v, %+v", err, st)
 	}
@@ -640,7 +640,7 @@ func TestTheLogNamesNoSecret(t *testing.T) {
 	r.Rests()
 	r.Is(StateSignedIn, "")
 	r.Script.On(PathRevoke, Lost, r.Script.Recorded("revoke"))
-	if _, err := r.Job.SignOut(t.Context(), false); err != nil {
+	if _, err := r.Job.SignOut(t.Context(), Console(), false); err != nil {
 		t.Fatal(err)
 	}
 	r.Waits(minWait)

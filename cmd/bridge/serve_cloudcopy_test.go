@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/atomicwrite"
+	"github.com/acoseac/1-bit-bridge/internal/auth"
 	"github.com/acoseac/1-bit-bridge/internal/cloudcopy"
 	"github.com/acoseac/1-bit-bridge/internal/config"
 	"github.com/acoseac/1-bit-bridge/internal/dsn"
@@ -35,8 +36,8 @@ import (
 // secrets must not turn up in. Every sign-in here is one that an earlier run
 // left on the disk. The account service's address is a constant, so no test of
 // this package presses a button on a sign-in that runs, and none leaves one
-// where its next step would be a request, but for the one that counts them, in a
-// process whose requests all go to a proxy of its own (countCloudRequests).
+// where its next step would be a request, but for the two that count them, each in
+// a process whose requests all go to a proxy of its own (countCloudRequests).
 
 const (
 	cloudCopyOn  = "cloudCopy:\n  enabled: true\n"
@@ -228,7 +229,7 @@ const anyCopy = `{"plan": "any", "startedAt": "2000-01-01T00:00:00Z"}`
 // presses with a body that its route takes.
 var (
 	cloudReads   = []string{"status", "plan", "plan/files?plan=any&group=to-send", "copy", "copy/files?plan=any&outcome=copied"}
-	cloudPresses = map[string]string{"sign-in": "{}", "sign-out": "{}", "plan": `{"sources": ["Music"]}`, "plan/cancel": `{"plan": "any"}`,
+	cloudPresses = map[string]string{"sign-in": "{}", "sign-out": "{}", "stands": "{}", "plan": `{"sources": ["Music"]}`, "plan/cancel": `{"plan": "any"}`,
 		"copy": `{"plan": "any"}`, "copy/pause": anyCopy, "copy/resume": anyCopy, "copy/cancel": anyCopy}
 )
 
@@ -487,13 +488,17 @@ func TestWhereCloudCopyRuns(t *testing.T) {
 
 				var started []string // the folders it was started on
 				var ended func()
-				start := func(_ context.Context, on string, done func()) *cloudcopy.Job {
+				phones := &auth.Store{} // no more than its address is looked at
+				start := func(_ context.Context, on string, of *auth.Store, done func()) *cloudcopy.Job {
 					started, ended = append(started, on), done
+					if of != phones {
+						t.Errorf("%s: it was handed another store of paired phones than serve's", state.name)
+					}
 					return cloudcopy.WithoutLock() // which asks nobody anything
 				}
 				free := false
 				lock := newDataDirHold(func() { free = true })
-				job, why, stop := startCloudCopy(t.Context(), cfg, true, lock, start)
+				job, why, stop := startCloudCopy(t.Context(), cfg, phones, true, lock, start)
 				stop()
 				lock.done() // as serve itself lets go of it
 				if (job != nil) != b.runs || (why == "") != b.runs || len(started) > 1 || slices.Equal(started, []string{in.data}) != b.runs {
@@ -518,7 +523,7 @@ func TestWhereCloudCopyRuns(t *testing.T) {
 				// Serve without that lock reads none of the files, and the console says so, but
 				// not where the feature does not run at all.
 				started = nil
-				if job, why, _ := startCloudCopy(t.Context(), cfg, false, nil, start); (job != nil) != b.runs || (why == "") != b.runs || started != nil {
+				if job, why, _ := startCloudCopy(t.Context(), cfg, phones, false, nil, start); (job != nil) != b.runs || (why == "") != b.runs || started != nil {
 					t.Errorf("%s: without the lock, a job %t, for the reason %q, started on %q", state.name, job != nil, why, started)
 				}
 			}
@@ -795,8 +800,12 @@ func TestACloudCopyWriteThatOutlivesTheStopKeepsTheLock(t *testing.T) {
 	writeTokenFile(t, filepath.Join(dir, cloudcopy.FileName), signInWaiting) // which a start writes once more
 	released := make(chan struct{})
 	lock := newDataDirHold(func() { close(released) })
+	phones, err := auth.OpenStore(filepath.Join(dir, tokensFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
 	cfg := &config.Config{DataDir: dir}
-	job, _, stop := startCloudCopy(t.Context(), cfg, true, lock, nil)
+	job, _, stop := startCloudCopy(t.Context(), cfg, phones, true, lock, nil)
 	t.Cleanup(func() {
 		release()
 		awaitRun(t, job.Done(), "the sign-in's goroutine, its write let go")

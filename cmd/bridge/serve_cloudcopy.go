@@ -4,13 +4,14 @@ import (
 	"context"
 	"time"
 
+	"github.com/acoseac/1-bit-bridge/internal/auth"
 	"github.com/acoseac/1-bit-bridge/internal/cloudcopy"
 	"github.com/acoseac/1-bit-bridge/internal/config"
 )
 
 // cloudCopyStart begins the sign-in to 1-bit Cloud that the data directory dir holds, with
 // its plan and its copy, as cloudcopy.Start does, which it is in production.
-type cloudCopyStart func(ctx context.Context, dir string, ended func()) *cloudcopy.Job
+type cloudCopyStart func(ctx context.Context, dir string, phones *auth.Store, ended func()) *cloudcopy.Job
 
 // startCloudCopy starts this bridge's sign-in to 1-bit Cloud, with the plan and the copy
 // that go by it (backlog B2023), by the boot snapshot cfg, and answers it with what stops
@@ -26,7 +27,10 @@ type cloudCopyStart func(ctx context.Context, dir string, ended func()) *cloudco
 // serve on this directory writes. It copies nothing by itself: a copy that the last
 // stop interrupted goes on once serve hands over what one reads of this bridge
 // (Job.Ready).
-func startCloudCopy(ctx context.Context, cfg *config.Config, lockHeld bool, lock *dataDirHold, start cloudCopyStart) (job *cloudcopy.Job, shut config.CloudCopyShut, stop func()) {
+// A sign-in that a phone began ends with its pairing. So the job gets serve's own store of
+// the paired phones, phones: what the console and the pairing flow end, they end there, and
+// the job hears of it at once.
+func startCloudCopy(ctx context.Context, cfg *config.Config, phones *auth.Store, lockHeld bool, lock *dataDirHold, start cloudCopyStart) (job *cloudcopy.Job, shut config.CloudCopyShut, stop func()) {
 	nothingToStop := func() {
 		// Not offered, or with no goroutine started.
 	}
@@ -46,7 +50,7 @@ func startCloudCopy(ctx context.Context, cfg *config.Config, lockHeld bool, lock
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	lock.acquire()
-	job = start(ctx, cfg.DataDir, lock.done)
+	job = start(ctx, cfg.DataDir, phones, lock.done)
 	return job, "", func() {
 		cancel()
 		grace := time.NewTimer(shutdownGrace)

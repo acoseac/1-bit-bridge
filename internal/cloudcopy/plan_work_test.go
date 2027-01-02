@@ -125,7 +125,7 @@ func TestAPlanEndsWhereverItIs(t *testing.T) {
 				h.Plan("Music")
 				h.Holds(all)
 				release := at.wait(t, c, h)
-				if err := h.Job.MayPlan(); !errors.Is(err, cloudcopy.ErrPlanning) {
+				if err := h.Job.MayPlan(cloudcopy.Console()); !errors.Is(err, cloudcopy.ErrPlanning) {
 					t.Errorf("another plan is answered %v while one is being made", err)
 				}
 				state, reason := cloudcopy.PlanCancelled, ""
@@ -136,7 +136,7 @@ func TestAPlanEndsWhereverItIs(t *testing.T) {
 					h.Rests()
 					state, reason = cloudcopy.PlanStopped, "restarted"
 				} else {
-					if err := h.Job.CancelPlan(h.Status().ID); err != nil {
+					if err := h.Job.CancelPlan(cloudcopy.Console(), h.Status().ID); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -218,7 +218,7 @@ func TestALookThatOutlivesItsPlan(t *testing.T) {
 		})
 		h.Plan("Music")
 		end := cloudcopy.Within(t, until, "the look for the song that is lost")
-		if err := h.Job.CancelPlan(h.Status().ID); err != nil {
+		if err := h.Job.CancelPlan(cloudcopy.Console(), h.Status().ID); err != nil {
 			t.Fatal(err)
 		}
 		h.Search(func() {})
@@ -281,7 +281,7 @@ func TestNothingWaitsForTheLibraryOrADisk(t *testing.T) {
 	h.Plan("Music")
 	cloudcopy.Within(t, x.in, "the call to the disk")
 	free("while the disk is asked")
-	if err := h.Job.CancelPlan(h.Status().ID); err != nil {
+	if err := h.Job.CancelPlan(cloudcopy.Console(), h.Status().ID); err != nil {
 		t.Fatal(err)
 	}
 	x.release()
@@ -309,7 +309,7 @@ func TestAPlanOutlivesARestart(t *testing.T) {
 		if st.Choice == nil || st.MadeAt == nil || st.ID != made.ID {
 			t.Errorf("a plan that holds no more does not say which it was: %+v", st)
 		}
-		if _, err := h.Job.PlanFiles(context.Background(), h.Here(), made.ID, cloudcopy.GroupToSend, ""); !errors.Is(err, cloudcopy.ErrNoPlan) {
+		if _, err := h.Job.PlanFiles(context.Background(), cloudcopy.Console(), h.Here(), made.ID, cloudcopy.GroupToSend, ""); !errors.Is(err, cloudcopy.ErrNoPlan) {
 			t.Errorf("its files are answered %v", err)
 		}
 	}

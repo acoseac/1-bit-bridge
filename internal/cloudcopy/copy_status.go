@@ -86,6 +86,7 @@ var copyReasons = map[string]said{
 	reasonOver:    {"The sign-in is over, and the copy with it.", "Sign in again, then choose again."},
 	reasonOwnFiles: {"This bridge could not read or write its own files for the copy: its library's index, or " + PlanFileName + " in its data directory.",
 		"Check that the disk with the data directory is neither full nor read-only." + resume},
+	reasonPairings: unreadablePairings,
 }
 
 // passing are the reasons that a copy waits for, and that pause it only after a day.
@@ -114,7 +115,7 @@ func (h *copyHead) words() said {
 	return w
 }
 
-// CopyStatus is what the console says of the copy: this bridge's own state, with no
+// CopyStatus is what a caller is told of the copy: this bridge's own state, with no
 // path of its disks, no secret and not the grant's id.
 type CopyStatus struct {
 	State   string `json:"state"`
@@ -156,21 +157,24 @@ type CopyCount struct {
 
 // CopyStatus answers from this bridge's own state, and asks nobody and no disk. What
 // became of the files stays readable once the copy has ended, also where its plan does
-// not hold any more.
-func (j *Job) CopyStatus() CopyStatus {
+// not hold any more. A phone hears of no copy that an earlier sign-in left.
+func (j *Job) CopyStatus(by Caller) (CopyStatus, error) {
 	if j.broken != "" {
-		st := j.Status()
-		return CopyStatus{State: st.State, Reason: st.Reason, Message: st.Message, Next: st.Next}
+		st := j.Status(by)
+		return CopyStatus{State: st.State, Reason: st.Reason, Message: st.Message, Next: st.Next}, nil
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	if err := j.may(by); err != nil {
+		return CopyStatus{}, err
+	}
 	h := j.plans.copy
-	if h == nil {
+	if h == nil || !j.shows(by, h.plan.Grant) {
 		w := copyWords[CopyNone]
 		if _, ok := j.library(); !ok {
 			w.next = "Sign in to 1-bit Cloud first."
 		}
-		return CopyStatus{State: CopyNone, Message: w.is, Next: w.next}
+		return CopyStatus{State: CopyNone, Message: w.is, Next: w.next}, nil
 	}
 	w, plan := h.words(), h.plan
 	st := CopyStatus{State: h.State, Reason: h.Reason, Folder: h.Folder, Message: w.is, Next: w.next,
@@ -191,7 +195,7 @@ func (j *Job) CopyStatus() CopyStatus {
 	}
 	left, notPart := h.left().say(copyLeft), others.say(copyNotPartOf)
 	st.Left, st.NotPartOfIt = &left, &notPart
-	return st
+	return st, nil
 }
 
 func (t tally) say(is string) CopyCount { return CopyCount{t.Count, t.Bytes, is} }
@@ -216,11 +220,11 @@ type CopyPage struct {
 
 // CopyFiles is the next files with this outcome of the copy of the plan called plan, by
 // name, after the Next of the part before, "" for the first. That copy has to be the last
-// one.
-func (j *Job) CopyFiles(ctx context.Context, plan string, outcome Outcome, after string) (CopyPage, error) {
+// one, and still by's to read once the list is.
+func (j *Job) CopyFiles(ctx context.Context, by Caller, plan string, outcome Outcome, after string) (CopyPage, error) {
 	page := CopyPage{Plan: plan, Outcome: outcome, Files: []CopyFile{}}
-	if j.broken != "" {
-		return page, ErrUnavailable
+	if err := j.allows(by); err != nil {
+		return page, err
 	}
 	known := false
 	for _, o := range copyOutcomes {
@@ -230,22 +234,29 @@ func (j *Job) CopyFiles(ctx context.Context, plan string, outcome Outcome, after
 	if !known || !ok || plan == "" {
 		return page, ErrNoGroup
 	}
-	now := func() (*planHead, *planStore) {
+	now := func() (*planHead, *planStore, error) {
 		j.mu.Lock()
 		defer j.mu.Unlock()
-		if j.plans.copy == nil || j.plans.db == nil {
-			return nil, nil
+		if err := j.may(by); err != nil {
+			return nil, nil, err
 		}
-		return j.plans.copy.plan, j.plans.db
+		c, db := j.plans.copy, j.plans.db
+		if c == nil || db == nil || plan != c.plan.ID || after != "" && of != plan || !j.shows(by, c.plan.Grant) {
+			return nil, nil, ErrNoCopy
+		}
+		return c.plan, db, nil
 	}
-	h, db := now()
-	if h == nil || plan != h.ID || after != "" && of != h.ID {
-		return page, ErrNoCopy
+	h, db, err := now()
+	if err != nil {
+		return page, err
 	}
 	files, found, err := db.becameAfter(ctx, h.id, outcome, id, pageOf+1)
-	same, _ := now()
+	j.back()
+	same, _, none := now()
 	switch {
-	case same != h: // it was replaced, or went with its sign-in, while it was read
+	case none != nil: // it was replaced, or went with its sign-in, while it was read
+		return page, none
+	case same != h:
 		return page, ErrNoCopy
 	case err != nil:
 		return page, err

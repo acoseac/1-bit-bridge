@@ -7,7 +7,17 @@
 // once somebody has seen a plan and pressed for it, it copies what that plan says
 // (copy.go), one batch of files after the other (Send), and says what became of
 // each. Nothing is asked and nothing sent before somebody pressed a button, and no
-// file at home is changed or removed.
+// file at home is changed or removed. Once the bridge is signed in, opening the page
+// has it put one question to the account service: whether the permission still stands
+// (Job.Stands).
+//
+// A sign-in belongs to whoever began it, this bridge's console or one paired phone
+// (Caller), until its one place is free again. The console reads and presses
+// everything, but never sees the code that a phone asked for. Another phone hears
+// that the place is taken, and nothing else. And a phone's sign-in ends with its
+// pairing (pairing.go). While this bridge cannot tell whether the phone is still
+// paired, nothing ends and nothing goes on: every request but the one that ends the
+// permission waits.
 //
 // Three things hold everywhere in the sign-in. Every step is on the disk,
 // synced, before the next one acts, so a crash between two steps leaves a state

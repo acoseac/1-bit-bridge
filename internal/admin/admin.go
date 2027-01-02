@@ -2194,6 +2194,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/cloud-copy/status", s.apiCloudCopyStatus)
 	mux.HandleFunc("POST /api/cloud-copy/sign-in", s.apiCloudCopySignIn)
 	mux.HandleFunc("POST /api/cloud-copy/sign-out", s.apiCloudCopySignOut)
+	mux.HandleFunc("POST /api/cloud-copy/stands", s.apiCloudCopyStands)
 	mux.HandleFunc("GET /api/cloud-copy/plan", s.apiCloudCopyPlan)
 	mux.HandleFunc("POST /api/cloud-copy/plan", s.apiCloudCopyMakePlan)
 	mux.HandleFunc("GET /api/cloud-copy/plan/files", s.apiCloudCopyPlanFiles)

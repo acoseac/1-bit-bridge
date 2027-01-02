@@ -21,6 +21,7 @@ package auth
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -36,6 +37,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/atomicwrite"
@@ -129,6 +131,11 @@ type Token struct {
 	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
 }
 
+// expired reports whether t's hard cutoff has passed at now.
+func (t Token) expired(now time.Time) bool {
+	return t.ExpiresAt != nil && !t.ExpiresAt.IsZero() && now.After(*t.ExpiresAt)
+}
+
 // lastUsedFlushInterval is the shortest interval between attempts at the
 // debounced write of LastUsedAt and client-version updates, a failed
 // attempt included (flushDueLocked). A busy /v1/manifest poll loop
@@ -199,6 +206,11 @@ type Store struct {
 	// next boot), a confusing split-brain.
 	staticHash []byte
 	staticTok  Token
+
+	// onEnd is who hears that this process has ended a pairing, nil for nobody
+	// (OnPairingEnd), and onMissing a test's wait (SetMissingWaitForTest).
+	onEnd     atomic.Pointer[func()]
+	onMissing atomic.Pointer[func(context.Context) error]
 }
 
 // OpenStore opens (or initializes an empty) store at path. Missing file is
@@ -648,7 +660,7 @@ func (s *Store) Validate(rawToken string) (Token, bool) {
 			// expired") but BEFORE LastUsedAt is bumped (so an
 			// expired token's last-used stamp doesn't tick on
 			// every poll). An expired token validates as a miss.
-			if s.tokens[i].ExpiresAt != nil && !s.tokens[i].ExpiresAt.IsZero() && now.After(*s.tokens[i].ExpiresAt) {
+			if s.tokens[i].expired(now) {
 				return Token{}, false
 			}
 			// The token struct wants a wall-clock UTC value so the JSON
@@ -869,8 +881,17 @@ func (s *Store) Get(id string) (Token, error) {
 }
 
 // Revoke removes the token with the given ID. Returns ErrNotFound if no such
-// token exists.
+// token exists. Whoever asked to hear of a pairing's end is told once it is
+// removed (OnPairingEnd).
 func (s *Store) Revoke(id string) error {
+	err := s.revoke(id)
+	if err == nil {
+		s.pairingEnded()
+	}
+	return err
+}
+
+func (s *Store) revoke(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.reload(); err != nil {
@@ -979,8 +1000,17 @@ func (s *Store) rotate(id string, check func(cur Token) error) (rawToken string,
 // a past timestamp immediately invalidates the token (operator
 // "expire this now" path). The CLI surfaces a `--in <duration>`
 // flag that resolves to `time.Now().Add(d)`; admin UI can pass
-// any wall-clock RFC3339.
+// any wall-clock RFC3339. Such a past time ends the pairing, and
+// whoever asked to hear of that is told (OnPairingEnd).
 func (s *Store) SetExpiry(id string, expiresAt *time.Time) (Token, error) {
+	tok, err := s.setExpiry(id, expiresAt)
+	if err == nil && tok.expired(time.Now()) {
+		s.pairingEnded()
+	}
+	return tok, err
+}
+
+func (s *Store) setExpiry(id string, expiresAt *time.Time) (Token, error) {
 	var set *time.Time
 	if expiresAt != nil {
 		utc := expiresAt.UTC()

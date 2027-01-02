@@ -123,7 +123,7 @@ function fits(value, shape, where) {
 const LOST = Symbol("the connection was lost");
 const ROOT = "/api/cloud-copy/";
 const SHAPES = {
-  status: "cloudcopy.Status", "sign-in": "cloudcopy.Status", "sign-out": "cloudcopy.Status",
+  status: "cloudcopy.Status", "sign-in": "cloudcopy.Status", "sign-out": "cloudcopy.Status", stands: "cloudcopy.Status",
   plan: "cloudcopy.PlanStatus", "plan/cancel": "cloudcopy.PlanStatus", "plan/files": "cloudcopy.PlanPage",
   copy: "cloudcopy.CopyStatus", "copy/pause": "cloudcopy.CopyStatus", "copy/resume": "cloudcopy.CopyStatus", "copy/cancel": "cloudcopy.CopyStatus",
   "copy/files": "cloudcopy.CopyPage",
@@ -205,7 +205,8 @@ class World {
     let body;
     let shape = SHAPES[route];
     if (this.on[key]) body = this.on[key](request);
-    else if (method === "GET" && ["status", "plan", "copy"].includes(route)) body = this[route === "status" ? "sign" : route];
+    else if (["GET status", "POST stands"].includes(key)) body = this.sign; // the permission stands, unless a scenario ends it
+    else if (method === "GET" && ["plan", "copy"].includes(route)) body = this[route];
     else if (key in ELSEWHERE) return { status: 200, text: ELSEWHERE[key] };
     else if (method === "GET" && path.startsWith("/api/player/")) [body, shape] = this.catalog(path.slice("/api/player/".length), query);
     else {
@@ -245,8 +246,9 @@ class World {
   }
   // routes are the requests since from, by their routes.
   routes(from = 0) { return this.log.slice(from).map((r) => `${r.method} ${r.path.replace(ROOT, "")}`); }
-  // sent is what was pressed since from, with what each press said.
-  sent(from = 0) { return this.log.slice(from).filter((r) => r.method === "POST").map((r) => [r.path.replace(ROOT, ""), r.body]); }
+  // sent is what was pressed since from, with what each press said. Whether the permission
+  // still stands the page asks by itself, which nobody presses: asked counts it.
+  sent(from = 0) { return this.log.slice(from).filter((r) => r.method === "POST" && r.path !== `${ROOT}stands`).map((r) => [r.path.replace(ROOT, ""), r.body]); }
   // queries is what one route was asked with since from.
   queries(path, from = 0) { return this.log.slice(from).filter((r) => r.path === path).map((r) => Object.fromEntries(r.query)); }
 }
@@ -385,6 +387,44 @@ S.TestTheCloudPageDrawsEveryStateOfTheSignIn = async () => {
     { name: "one that cannot be read", ...alone, says: { sign: sign("unavailable", { reason: "file-damaged" }), plan: plan("unavailable"), copy: copy("unavailable") },
       shows: words("unavailable"), without: ["a look that is", "a copy that is"], buttons: [] },
   ]);
+};
+
+// Of a sign-in that a phone began the console says whose it is, and never the code: that is
+// for the phone alone.
+S.TestAPhonesSignInOnTheCloudPage = async () => {
+  const phone = "Ada's phone";
+  const whose = `Set up on ${phone}.`;
+  const words = (state) => [`The bridge on «${state}».`, `The bridge after «${state}».`];
+  const alone = { parts: ["account"], without: [CODE, "runs out"] };
+  const shows = (state) => [whose, ...words(state)];
+  await every(new World(), [
+    { name: "asking", ...alone, says: { sign: sign("asking", { phone }) }, shows: shows("asking"), buttons: ["Cancel"], polls: 30 },
+    { name: "waiting for the approval on that phone", ...alone, says: { sign: sign("waiting", { phone }) }, shows: shows("waiting"), buttons: ["Cancel"], polls: 30 },
+    { name: "fetching", ...alone, says: { sign: sign("fetching", { phone }) }, shows: shows("fetching"), buttons: ["Cancel"], polls: 30 },
+    { name: "signed in", parts: ["account", "choice"], says: { sign: inside({ phone }) }, shows: [whose, "Attic", "The bridge on «signed-in»."], buttons: ["Sign out", SEE] },
+    { name: "signed in, with something in the way that passes by itself", parts: ["account", "choice"], shows: [whose, "Attic", "It cannot be looked up."],
+      says: { sign: inside({ phone, reason: "pairings-unreadable", message: "It cannot be looked up." }) }, buttons: ["Sign out", SEE], polls: 4 },
+    { name: "ending", ...alone, says: { sign: sign("ending", { phone, reason: "unpaired" }) }, shows: shows("ending"), buttons: [], polls: 30 },
+    { name: "ending, and may be forgotten", ...alone, says: { sign: sign("ending", { phone, reason: "unpaired", mayForget: true }) }, shows: shows("ending"),
+      buttons: ["Forget this sign-in"], polls: 30 },
+    { name: "over, and nobody's any more", ...alone, says: { sign: sign("signed-out", { reason: "unpaired" }) }, shows: words("signed-out"), without: ["Set up on"], buttons: ["Sign in"] },
+  ]);
+
+  // A code of the console's own can still stand there, or have been read aloud, when the next
+  // sign-in is a phone's.
+  const world = new World({ sign: sign("asking") });
+  const tab = await world.open();
+  const places = () => ["code-shown", "code-spoken", "code-until", "says"].map((id) => at(tab, id).textContent);
+  const ofCode = () => [CODE, "N, 4, K, B"].map((some) => times(some, tab.$("#cloud").textContent));
+  world.sign = coded();
+  await world.pass(2 * SECOND);
+  same("the console's own code stands there, and was read aloud", ofCode(), [1, 2]);
+  world.sign = sign("waiting", { phone });
+  await world.pass(2 * SECOND);
+  same("nothing of it is left beside a phone's", [places(), ofCode()], [["", "", "", shows("waiting").join(" ")], [0, 0]]);
+  world.on["POST sign-out"] = () => (world.sign = sign("ending", { phone }));
+  await press(world, tab, "Cancel");
+  same("what waits for a phone can be cancelled here", [world.sent(), text(tab, "phone"), text(tab, "account-message")], [[["sign-out", {}]], whose, "The bridge on «ending»."]);
 };
 
 S.TestTheCloudPageDrawsEveryStateOfThePlan = async () => {
@@ -1079,10 +1119,12 @@ S.TestNamesOnTheCloudPageAreText = async () => {
   const own = (words) => tab.$("main").querySelectorAll("bdi").some((el) => el.textContent === words && el.children.length === 0);
 
   for (const name of bad) {
-    world.sign = inside({ libraryName: name, message: `${name} says the bridge.`, next: name });
+    world.sign = inside({ libraryName: name, message: `${name} says the bridge.`, next: name, phone: name });
     await anew(world, tab);
     same("the library's name and the bridge's words as they are", [text(tab, "name"), at(tab, "name").getAttribute("dir"), text(tab, "account-message"), text(tab, "account-next")],
       [name, "auto", `${name} says the bridge.`, name]);
+    same("and the name of the phone that set it up", [text(tab, "phone"), at(tab, "phone").children.map((some) => [some.localName, some.textContent])],
+      [`Set up on ${name}.`, [["bdi", name]]]);
   }
   harmless("the sign-in");
 
@@ -1659,6 +1701,237 @@ S.TestTheCloudPageAsksAgainByItself = async () => {
   world.on["POST plan/cancel"] = () => (world.plan = plan("cancelled", "a"));
   await press(world, tab, "Cancel");
   same("nor does a press that brings it to rest", await minute(), [0, true]);
+};
+
+// Whoever ends the permission in their account at 1-bit Cloud does so without this bridge. So
+// the page has it ask, once as it is opened and once each time that it is shown again.
+S.TestTheCloudPageAsksWhetherThePermissionStands = async () => {
+  const LOOK = ["GET plan", "GET copy", "GET status"];
+  const asked = (world) => world.asked("POST stands");
+  const asks = (world) => world.routes().filter((route) => !(route in ELSEWHERE));
+  {
+    const world = new World({ sign: inside(), plan: ready("a") });
+    const tab = await world.open();
+    same("a page that is opened asks once, when it knows that the bridge is signed in", [asks(world), world.log.at(-1).body], [[...LOOK, "POST stands"], {}]);
+    await world.pass(10 * MINUTE);
+    same("and not again while it stays open", asked(world), 1);
+    tab.look(true);
+    await world.pass(10 * MINUTE);
+    same("nor while nobody sees it", asked(world), 1);
+    tab.look(false);
+    await world.settle();
+    same("once more as it is shown again", [asked(world), asks(world).slice(-4)], [2, [...LOOK, "POST stands"]]);
+    for (const persisted of [true, false]) {
+      tab.place.dispatchEvent({ type: "pageshow", persisted });
+      await world.settle();
+    }
+    same("and as the browser brings it back, which is not the same as loading it", asked(world), 3);
+  }
+
+  // Without a sign-in nobody is asked, and one that comes while the page is open is new.
+  for (const state of ["signed-out", "asking", "waiting", "fetching", "ending", "unavailable"]) {
+    const world = new World({ sign: sign(state) });
+    const tab = await world.open();
+    await anew(world, tab);
+    await world.pass(MINUTE);
+    same(`${state}: there is nothing to ask for`, asked(world), 0);
+  }
+  {
+    const world = new World({ sign: coded() });
+    const tab = await world.open();
+    world.sign = inside();
+    await world.pass(MINUTE);
+    same("a sign-in that has just come is not doubted", [parts(tab), asked(world)], [["account", "choice"], 0]);
+    await anew(world, tab);
+    same("but asked about once the page is shown again", asked(world), 1);
+  }
+
+  // ends is a world whose permission is over by the time that it is asked for.
+  const ends = (says) => {
+    const world = new World({ sign: inside(), ...says });
+    world.on["POST stands"] = () => Object.assign(world, NONE, { sign: sign("ending", { reason: "over" }) }).sign;
+    return world;
+  };
+  const END = [["account"], "The bridge on «ending»."];
+  const stands = (tab) => [parts(tab), text(tab, "account-message")];
+  {
+    const world = ends({ plan: ready("a"), copy: copy("running", "a") });
+    const tab = await world.open();
+    same("where it is over, the page shows that at once", [stands(tab), asked(world)], [END, 1]);
+    same("and reads it aloud, once", tab.spoken, ["The bridge on «ending». The bridge after «ending»."]);
+    await reloaded(world, tab, "over");
+  }
+  {
+    // The answer comes beside a press, whose own answer is from before the end.
+    const world = ends({ plan: making("a") });
+    const end = world.hold("POST stands");
+    const tab = await world.open();
+    world.on["POST plan/cancel"] = () => plan("cancelled", "a");
+    const out = world.hold("POST plan/cancel");
+    await press(world, tab, "Cancel");
+    const from = world.log.length;
+    await end.go();
+    same("beside a press nothing is read", world.routes(from), []);
+    await out.go();
+    same("but after it", stands(tab), END);
+  }
+
+  // No button waits for the answer, and one from before a press changes nothing.
+  {
+    const world = new World({ sign: inside() });
+    const slow = world.hold("POST stands");
+    const tab = await world.open();
+    same("nothing on the page waits for it", buttons(tab), ["Sign out", SEE]);
+    world.on["POST sign-out"] = () => (world.sign = sign("signed-out", { reason: "signed-out" }));
+    await press(world, tab, "Sign out");
+    const [drawn, from] = [screen(tab), world.log.length];
+    await slow.go();
+    same("and an answer from before a press changes nothing", [screen(tab), world.routes(from)], [drawn, []]);
+  }
+
+  // What is no answer changes nothing either, and the page does not speak of it.
+  for (const [what, answer] of [
+    ["no answer", () => LOST],
+    ["an error", () => refuse(500, "internal")],
+    ["a sign-in that is off", () => refuse(503, "cloud_copy_unavailable")],
+    ["a page of a proxy", () => ({ status: 200, text: "<html></html>" })],
+    ["JSON that names no state", () => ({ status: 200, text: "{}" })],
+  ]) {
+    const world = new World({ sign: inside(), plan: ready("a") });
+    const tab = await world.open();
+    await world.pass(SECOND);
+    const drawn = screen(tab);
+    world.on["POST stands"] = answer;
+    await anew(world, tab);
+    const from = world.log.length;
+    await world.pass(5 * MINUTE);
+    same(`${what}: nothing is shown, said or asked again for it`, [screen(tab), tab.spoken, asked(world), world.routes(from)], [drawn, [], 2, []]);
+  }
+  {
+    const world = new World({ sign: inside() });
+    const hangs = world.hold("POST stands");
+    const tab = await world.open();
+    const drawn = screen(tab);
+    await world.pass(14 * SECOND);
+    same("one that does not come is waited for", hangs.request.end, undefined);
+    await world.pass(MINUTE);
+    same("and given up, with nothing said of it", [hangs.request.end, screen(tab), tab.spoken, asked(world)], ["ended", drawn, [], 1]);
+  }
+};
+
+// The bridge answers that one question after ten seconds at the latest, and 1-bit Cloud can take
+// longer: then the answer says that the question is out still. The page reads how things stand
+// until it isn't, and asks nobody else.
+S.TestTheCloudPageFollowsAQuestionThatIsOut = async () => {
+  const LOOK = ["GET plan", "GET copy", "GET status"];
+  const looks = (n) => Array.from({ length: n }, () => LOOK).flat();
+  const asked = (world) => world.asked("POST stands");
+  // late is a page that has waited for the answer for those ten seconds, and the answer.
+  const late = async (says = {}) => {
+    const world = new World({ sign: inside(), plan: ready("a"), ...says });
+    world.on["POST stands"] = () => (world.sign = { ...world.sign, checking: true });
+    const answer = world.hold("POST stands");
+    const tab = await world.open();
+    await world.pass(10 * SECOND);
+    return [world, tab, answer];
+  };
+  // since is what the page has asked for since from, and during while so much time passes.
+  const since = (world, from) => world.routes(from).filter((route) => !(route in ELSEWHERE));
+  const during = async (world, ms) => {
+    const from = world.log.length;
+    await world.pass(ms);
+    return since(world, from);
+  };
+
+  {
+    const [world, tab, answer] = await late();
+    const [drawn, from] = [screen(tab), world.log.length];
+    await answer.go();
+    same("an answer that says so draws nothing and has nothing read at once", [screen(tab), tab.spoken, since(world, from)], [drawn, [], []]);
+    same("then how things stand is read slowly, and nothing else asked", [await during(world, MINUTE), asked(world)], [looks(4), 1]);
+    same("with nothing shown or said of it", [screen(tab), tab.spoken], [drawn, []]);
+    Object.assign(world, NONE, { sign: sign("signed-out", { reason: "over" }) });
+    same("the end is there with the next look", [await during(world, 15 * SECOND), parts(tab), text(tab, "account-message")], [LOOK, ["account"], "The bridge on «signed-out»."]);
+    same("and is read aloud, once", tab.spoken, ["The bridge on «signed-out». The bridge after «signed-out»."]);
+    same("after that one question, and the page rests", [await during(world, 10 * MINUTE), asked(world)], [[], 1]);
+    await reloaded(world, tab, "the end of a permission");
+  }
+  {
+    // The bridge can have begun to take the permission back by then, which goes on by itself.
+    const [world, tab, answer] = await late();
+    await answer.go();
+    Object.assign(world, NONE, { sign: sign("ending", { reason: "over" }) });
+    await world.pass(15 * SECOND);
+    same("an end that is not confirmed yet is followed at the quick pace", [text(tab, "account-message"), (await during(world, MINUTE)).length, asked(world)], ["The bridge on «ending».", looks(30).length, 1]);
+  }
+
+  // The permission stands, or the bridge gave up asking: either way the status says no more
+  // that the question is out.
+  for (const [what, ms, n] of [["a question that is answered well", 10 * SECOND, 1], ["one that gets no answer", 20 * SECOND, 2]]) {
+    const [world, tab, answer] = await late();
+    const drawn = screen(tab);
+    await answer.go();
+    const before = await during(world, ms);
+    world.sign = inside();
+    const after = await during(world, 10 * MINUTE);
+    same(`${what}: the page rests once the bridge says so`, [[...before, ...after], screen(tab), tab.spoken, asked(world)], [looks(n), drawn, [], 1]);
+  }
+
+  // A page that reads for another reason as well has one clock for both.
+  {
+    const [world, tab, answer] = await late({ copy: copy("running", "a") });
+    await answer.go();
+    const clocks = world.clock.of(tab);
+    same("beside a copy that runs the page reads as often as ever", (await during(world, MINUTE)).length, looks(30).length);
+    same("and never by two clocks, of which one would outlive the page", clocks, world.clock.of(tab));
+    world.copy = over("finished", "a", {});
+    await world.pass(2 * SECOND);
+    same("and slowly once that is over", await during(world, MINUTE), looks(4));
+  }
+
+  // Beside a press nothing is read, and its answer says nothing of the question.
+  {
+    const [world, tab, answer] = await late({ copy: copy("paused", "a") });
+    world.on["POST copy/cancel"] = () => (world.copy = over("cancelled", "a", {}));
+    const out = world.hold("POST copy/cancel");
+    await press(world, tab, "Cancel");
+    const from = world.log.length;
+    await answer.go();
+    await world.pass(30 * SECOND);
+    same("beside a press nothing is read", since(world, from), []);
+    await out.go();
+    same("but slowly after it", [await during(world, 30 * SECOND), asked(world)], [looks(2), 1]);
+  }
+  {
+    const [world, tab, answer] = await late();
+    world.on["POST sign-out"] = () => (world.sign = sign("signed-out", { reason: "signed-out" }));
+    await press(world, tab, "Sign out");
+    const drawn = screen(tab);
+    await answer.go();
+    same("nor is anything after a sign-out that came before the answer", [await during(world, 10 * MINUTE), screen(tab)], [[], drawn]);
+  }
+  {
+    const [world, tab, answer] = await late({ copy: copy("paused", "a") });
+    world.on["POST copy/resume"] = world.on["GET status"] = () => LOST;
+    await press(world, tab, "Resume");
+    delete world.on["GET status"];
+    await answer.go();
+    same("where the last look failed the next one comes as soon as ever", [await during(world, 2 * SECOND), asked(world)], [looks(1), 1]);
+  }
+
+  // A page that nobody sees reads nothing, and begins anew when it is shown again, as ever.
+  for (const [what, meanwhile] of [["before the answer", true], ["after it", false]]) {
+    const [world, tab, answer] = await late();
+    if (!meanwhile) await answer.go();
+    tab.look(true);
+    if (meanwhile) await answer.go();
+    same(`hidden ${what}, nothing is read`, await during(world, 10 * MINUTE), []);
+    const from = world.log.length;
+    tab.look(false);
+    await world.settle();
+    same(`hidden ${what} and shown again: read at once, and one question more`, since(world, from), [...LOOK, "POST stands"]);
+    same(`hidden ${what} and shown again: then read slowly`, await during(world, MINUTE), looks(4));
+  }
 };
 
 S.TestLeavingTheCloudPageAndComingBack = async () => {

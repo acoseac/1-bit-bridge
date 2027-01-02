@@ -1,6 +1,7 @@
 package cloudcopy
 
 import (
+	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -127,6 +128,7 @@ type Setup struct {
 	Reach   func(*http.Transport) // finds the library (ServeLibrary)
 	Folders []string              // the library folders, below Home.Music; one called Music where none is named
 	DataDir string                // the bridge's data directory, below Home.Music too; one apart where none is
+	Phone   string                // what the phone is called that signs in and is Rig.By; the console where none is
 }
 
 // Home is a bridge at home with music on its disks, an index, and a good
@@ -177,17 +179,21 @@ func NewHome(t testing.TB, s Setup) *Home {
 	h.Open()
 	h.Start()
 	h.Rests()
+	if s.Phone != "" {
+		h.By, _ = h.Pair(s.Phone)
+	}
 	h.Enter(s.Token)
 	return h
 }
 
-// Enter signs h in, from no sign-in at all, with token for its library.
-func (h *Home) Enter(token string) {
+// Enter signs h in, from no sign-in at all, with token for its library, and under the
+// permission called grant where it is not to be the recorded one.
+func (h *Home) Enter(token string, grant ...string) {
 	h.t.Helper()
 	h.Script.Forget()
-	h.Script.Answer("ask", "ack")
-	redeemed := h.Script.need("redeem, approved")
-	h.Script.On(PathRedeem, Raw(redeemed.Status, redeemed.Headers, strings.Replace(redeemed.Response, RecordedToken, token, 1)))
+	h.Script.Answer("ack")
+	h.Script.On(PathAsk, h.Script.Recorded("ask", RecordedGrant, cmp.Or(append(grant, RecordedGrant)...)))
+	h.Script.On(PathRedeem, h.Script.Recorded("redeem, approved", RecordedToken, token))
 	h.SignIn()
 	h.Waits(5 * time.Second)
 	h.Pass(5 * time.Second)
@@ -374,7 +380,7 @@ func (h *Home) Plan(names ...string) {
 func (h *Home) Choose(c Choice) {
 	h.t.Helper()
 	c.From = h.Resolver.Snapshot()
-	if err := h.Job.Plan(h.Here(), c); err != nil {
+	if err := h.As(h.By).Plan(h.Here(), c); err != nil {
 		h.t.Fatalf("the plan is refused: %v", err)
 	}
 }
@@ -385,7 +391,7 @@ func (h *Home) Status() (st PlanStatus) {
 		h.Over("plan", &st)
 		return st
 	}
-	return h.Job.PlanStatus(context.Background(), h.Here())
+	return Heard(h.As(h.By).PlanStatus(context.Background(), h.Here()))
 }
 
 // Page is a part of a group of the plan called plan, as Status is the state.
@@ -394,7 +400,7 @@ func (h *Home) Page(plan, group, after string) (p PlanPage, err error) {
 		h.Over("plan/files?plan="+url.QueryEscape(plan)+"&group="+url.QueryEscape(group)+"&after="+url.QueryEscape(after), &p)
 		return p, nil
 	}
-	return h.Job.PlanFiles(context.Background(), h.Here(), plan, group, after)
+	return h.As(h.By).PlanFiles(context.Background(), h.Here(), plan, group, after)
 }
 
 // Ended waits until no plan is being made, and answers what became of the last.

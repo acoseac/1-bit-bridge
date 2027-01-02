@@ -95,9 +95,21 @@ func (s *planStore) becameAfter(ctx context.Context, plan int64, outcome Outcome
 }
 
 // keep writes down where the copy is and what became of files, in one transaction
-// that is on the disk when it returns. A wait is a run's own, and the next start
-// finds the copy under way; and one that is being paused is, once that is here.
+// that is on the disk when it returns.
 func (s *planStore) keep(ctx context.Context, h *copyHead, files []file) error {
+	return write(ctx, s.sure, func(tx *sql.Tx) error {
+		if _, err := eachIn(ctx, tx, `UPDATE files SET outcome = ?, reason = ?, digest = ?, said = ?, tries = ? WHERE id = ?`, files,
+			func(f file) []any { return []any{f.outcome, f.reason, f.digest, f.said, f.tries, f.id} }); err != nil {
+			return err
+		}
+		return h.put(ctx, tx)
+	})
+}
+
+// put writes h down in the place of the copy before it, in a transaction of the caller's.
+// A wait is a run's own, and the next start finds the copy under way; and one that is being
+// paused is, once that is here.
+func (h *copyHead) put(ctx context.Context, tx *sql.Tx) error {
 	switch h.State {
 	case CopyWaiting:
 		h = h.as(CopyRunning, nil)
@@ -118,15 +130,9 @@ func (s *planStore) keep(ctx context.Context, h *copyHead, files []file) error {
 			return err
 		}
 	}
-	return write(ctx, s.sure, func(tx *sql.Tx) error {
-		if _, err := eachIn(ctx, tx, `UPDATE files SET outcome = ?, reason = ?, digest = ?, said = ?, tries = ? WHERE id = ?`, files,
-			func(f file) []any { return []any{f.outcome, f.reason, f.digest, f.said, f.tries, f.id} }); err != nil {
-			return err
-		}
-		_, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO copy (id, plan, head, batch, record) VALUES (1, ?, ?, ?, ?)`,
-			h.plan.id, string(head), string(batch), string(record))
-		return err
-	})
+	_, err = tx.ExecContext(ctx, `INSERT OR REPLACE INTO copy (id, plan, head, batch, record) VALUES (1, ?, ?, ?, ?)`,
+		h.plan.id, string(head), string(batch), string(record))
+	return err
 }
 
 // kept is the last copy, nil for none; plans has its plan.

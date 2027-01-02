@@ -151,7 +151,7 @@ func TestThePagesOfACopy(t *testing.T) {
 	}
 	gone, cancel := context.WithCancel(t.Context())
 	cancel()
-	if got, err := h.Job.CopyFiles(gone, st.PlanID, cloudcopy.OutcomeSameSize, ""); !errors.Is(err, context.Canceled) || len(got.Files) != 0 {
+	if got, err := h.Job.CopyFiles(gone, cloudcopy.Console(), st.PlanID, cloudcopy.OutcomeSameSize, ""); !errors.Is(err, context.Canceled) || len(got.Files) != 0 {
 		t.Errorf("a page that cannot be read is answered %v and %d files", err, len(got.Files))
 	}
 	for _, c := range []struct {

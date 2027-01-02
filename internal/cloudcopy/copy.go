@@ -74,6 +74,17 @@ func (h copyHead) as(state string, why *stopped) *copyHead {
 	return &h
 }
 
+// stops is h once its sign-in is over, for reason and at the time at: a copy that has ended
+// stays as it is, and where there is none there is none.
+func (h *copyHead) stops(reason string, at time.Time) *copyHead {
+	if h == nil || h.over() {
+		return h
+	}
+	h = h.as(CopyStopped, &stopped{reason: reason})
+	h.Ended = at
+	return h
+}
+
 // CopyName is what a press on a copy calls it: by what CopyStatus says of it. Its plan
 // alone does not name it, since a copy that was cancelled can be begun again with the same
 // one. It is the same through a pause, a resume and a restart of the bridge.
@@ -85,17 +96,14 @@ type CopyName struct {
 // StartCopy begins the copy of the plan called id: the one that is ready, holds and
 // was looked at. Nothing but this press ever has a file sent, and no file that is
 // not in that plan's groups GroupToSend and GroupThere is touched by it.
-func (j *Job) StartCopy(ctx context.Context, here Here, id string) error {
-	if j.broken != "" {
-		return ErrUnavailable
-	}
-	epoch, err := here.Store.BackupEpoch(ctx)
-	if err != nil {
+func (j *Job) StartCopy(ctx context.Context, by Caller, here Here, id string) error {
+	if err := j.allows(by); err != nil {
 		return err
 	}
+	epoch, unread := here.Store.BackupEpoch(ctx)
 	roots := here.Resolver.Roots()
-	return j.pressCopy(ctx, here, func(p *planner) (*copyHead, error) {
-		if err := j.mayPlan(); err != nil {
+	return j.pressCopy(ctx, by, here, func(p *planner) (*copyHead, error) {
+		if err := cmp.Or(unread, j.mayPlan(by)); err != nil {
 			return nil, err
 		}
 		lib, _ := j.library()
@@ -132,8 +140,8 @@ func (h *copyHead) left() tally { return h.Left[GroupToSend].and(h.Left[GroupThe
 // PauseCopy has the copy stop where it is until somebody resumes it. One that is
 // not under way stays as it is. A second press on a pause that is not on the disk yet
 // tries that again at once.
-func (j *Job) PauseCopy(ctx context.Context, of CopyName) error {
-	return j.pressOn(ctx, Here{}, of, func(h *copyHead) (*copyHead, error) {
+func (j *Job) PauseCopy(ctx context.Context, by Caller, of CopyName) error {
+	return j.pressOn(ctx, by, Here{}, of, func(h *copyHead) (*copyHead, error) {
 		switch h.State {
 		case CopyRunning, CopyWaiting:
 			return h.as(CopyPausing, nil), nil
@@ -145,8 +153,8 @@ func (j *Job) PauseCopy(ctx context.Context, of CopyName) error {
 }
 
 // ResumeCopy has a copy go on that is paused, or is being paused, for whatever reason.
-func (j *Job) ResumeCopy(ctx context.Context, here Here, of CopyName) error {
-	return j.pressOn(ctx, here, of, func(h *copyHead) (*copyHead, error) {
+func (j *Job) ResumeCopy(ctx context.Context, by Caller, here Here, of CopyName) error {
+	return j.pressOn(ctx, by, here, of, func(h *copyHead) (*copyHead, error) {
 		if h.State == CopyPaused || h.State == CopyPausing {
 			return h.as(CopyRunning, nil), nil
 		}
@@ -157,8 +165,8 @@ func (j *Job) ResumeCopy(ctx context.Context, here Here, of CopyName) error {
 // CancelCopy ends the copy, where it is under way or paused. What was copied stays
 // in the library. A second press on a cancel that is not on the disk yet tries that
 // again at once.
-func (j *Job) CancelCopy(ctx context.Context, of CopyName) error {
-	return j.pressOn(ctx, Here{}, of, func(h *copyHead) (*copyHead, error) {
+func (j *Job) CancelCopy(ctx context.Context, by Caller, of CopyName) error {
+	return j.pressOn(ctx, by, Here{}, of, func(h *copyHead) (*copyHead, error) {
 		if !h.over() {
 			return h.as(CopyCancelling, nil), nil
 		}
@@ -169,9 +177,9 @@ func (j *Job) CancelCopy(ctx context.Context, of CopyName) error {
 // pressOn is pressCopy for the copy called of, and refuses a press that any other one would
 // take for its own: whoever pressed can have last looked before somebody else cancelled that
 // copy and began the next.
-func (j *Job) pressOn(ctx context.Context, here Here, of CopyName, change func(*copyHead) (*copyHead, error)) error {
-	return j.pressCopy(ctx, here, func(p *planner) (*copyHead, error) {
-		if h := p.copy; h == nil || h.plan.ID != of.Plan || !h.Began.Equal(of.Began) {
+func (j *Job) pressOn(ctx context.Context, by Caller, here Here, of CopyName, change func(*copyHead) (*copyHead, error)) error {
+	return j.pressCopy(ctx, by, here, func(p *planner) (*copyHead, error) {
+		if h := p.copy; h == nil || h.plan.ID != of.Plan || !h.Began.Equal(of.Began) || !j.shows(by, h.plan.Grant) {
 			return nil, ErrNoCopy
 		}
 		return change(p.copy)
@@ -180,26 +188,22 @@ func (j *Job) pressOn(ctx context.Context, here Here, of CopyName, change func(*
 
 // pressCopy has change answer what a press makes of the copy, nil for nothing, and
 // the goroutine go by that. It comes back once the disk has it, or after a moment,
-// and the status then says how far it is.
-func (j *Job) pressCopy(ctx context.Context, here Here, change func(*planner) (*copyHead, error)) error {
-	written, most, err := j.changeCopy(here, change)
+// and the status then says how far it is, to whoever may still read it.
+func (j *Job) pressCopy(ctx context.Context, by Caller, here Here, change func(*planner) (*copyHead, error)) error {
+	written, most, err := j.changeCopy(by, here, change)
 	if written == nil {
 		return err
 	}
-	select {
-	case <-written:
-	case <-time.After(most):
-	case <-ctx.Done():
-	case <-j.done:
-	}
-	return nil
+	j.await(ctx, written, most)
+	j.back()
+	return j.allows(by)
 }
 
-func (j *Job) changeCopy(here Here, change func(*planner) (*copyHead, error)) (written <-chan struct{}, most time.Duration, err error) {
+func (j *Job) changeCopy(by Caller, here Here, change func(*planner) (*copyHead, error)) (written <-chan struct{}, most time.Duration, err error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if j.broken != "" {
-		return nil, 0, ErrUnavailable
+	if err := j.may(by); err != nil {
+		return nil, 0, err
 	}
 	p := j.plans
 	h, err := change(p)
@@ -224,12 +228,17 @@ func (j *Job) Ready(here Here) {
 	}
 }
 
-// goBy makes h the copy and has the goroutine go by it, for a caller that holds mu.
+// goBy makes h the copy and has the goroutine go by it, for a caller that holds mu. Before
+// anything of it goes to the library, the pairing of the phone it is for is looked at: a
+// pause and a cancel alone need no look.
 func (p *planner) goBy(here Here, h *copyHead) {
 	p.pressed()
 	p.copy = h
 	c := &copying{task: p.task(here, *h.plan), to: h}
-	c.again, p.order = c.patient, c.run
+	c.again, c.hold, p.order = c.patient, c.held, c.run
+	if h.State != CopyPausing && h.State != CopyCancelling {
+		p.j.doubt()
+	}
 }
 
 // copying is what the goroutine is at for one press on the copy.
@@ -363,6 +372,11 @@ func (c *copying) be(h *copyHead) {
 	log("cloud copy: "+h.words().is, "state", h.State, "reason", h.Reason, "kind", h.Kind, "cause", h.trouble)
 }
 
+// final reports whether s is that the plan does not hold any more, which no resume changes.
+func (s *stopped) final() bool {
+	return slices.Contains([]string{reasonOtherFolders, reasonRestored, reasonOtherSignIn}, s.reason)
+}
+
 // end is what the copy comes to by itself. A press has made another of it, and a
 // stop of the bridge changes nothing.
 func (c *copying) end(ctx context.Context, err error) {
@@ -372,8 +386,8 @@ func (c *copying) end(ctx context.Context, err error) {
 	next := c.own.as(CopyFinished, nil)
 	if err != nil {
 		why, state := because(err), CopyPaused
-		if slices.Contains([]string{reasonOtherFolders, reasonRestored, reasonOtherSignIn}, why.reason) {
-			state = CopyStopped // no resume makes the plan hold again
+		if why.final() {
+			state = CopyStopped
 		}
 		next = c.own.as(state, why)
 	}
@@ -391,7 +405,8 @@ func (c *copying) end(ctx context.Context, err error) {
 // record goes first, which nothing goes by any more, and then their session in the
 // library, by one request. Where only the session's mark is known nothing is asked,
 // and the library ends the session itself. A press lets that one request be, a
-// sign-out does not.
+// sign-out does not. All of it waits until the phone that the copy was for is known to be
+// paired, and until then the record stays.
 func (c *copying) leave(ctx context.Context) {
 	h := c.own
 	if h == nil || !h.over() || h.batch == nil {
@@ -405,7 +420,7 @@ func (c *copying) leave(ctx context.Context) {
 	}()
 	bare := *h
 	bare.batch, bare.record = nil, nil
-	if ctx.Err() != nil || c.keep(ctx, &bare, nil) != nil {
+	if c.j.stillPaired(ctx, nil) != nil || c.keep(ctx, &bare, nil) != nil {
 		return // the next start of a copy, or of the bridge, does it
 	}
 	c.own = &bare
@@ -424,12 +439,38 @@ func (c *copying) current() (Library, string, bool) {
 	return lib, lib.Grant, ok && lib.URL == c.head.Library && lib.Grant == c.head.Grant
 }
 
+// held is a copy's hold. While nobody can read the pairings the status says that the copy waits,
+// and why, and that time counts for no day without a step forward, since it is not the library
+// that it waits for. However long it has waited and whatever for, it goes on where it was only
+// if its plan still holds: in the middle of a batch nothing else asks for that, and somebody may
+// have taken the library folder out of the bridge meanwhile. Without a wait it does not ask.
+func (c *copying) held(ctx context.Context) error {
+	was, waited, from := c.own, false, time.Time{}
+	err := c.j.stillPaired(ctx, func(blind bool) {
+		waited = true
+		if blind && from.IsZero() {
+			from = c.now()
+			c.be(was.as(CopyWaiting, &stopped{reason: reasonPairings}))
+		}
+	})
+	if !waited || err != nil {
+		return err
+	}
+	if !from.IsZero() {
+		if !c.since.IsZero() {
+			c.since = c.since.Add(c.now().Sub(from))
+		}
+		c.be(was)
+	}
+	return c.holds(ctx)
+}
+
 // work copies batch by batch until nothing is left. A file that the library has
 // received and not stored yet is left: it is asked about between the batches, and
 // waited for after the last.
 func (c *copying) work(ctx context.Context) error {
 	for {
-		if err := c.holds(ctx); err != nil {
+		if err := cmp.Or(c.hold(ctx), c.holds(ctx)); err != nil {
 			return err
 		}
 		waits := c.own.Outcomes[OutcomeReceived].Count > 0

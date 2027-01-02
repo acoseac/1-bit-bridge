@@ -221,6 +221,10 @@ func TestTheHarnessReadsAPageAsAParserDoes(t *testing.T) { cloudScenario(t, 11) 
 // the page asks again.
 func TestTheCloudPageDrawsEveryStateOfTheSignIn(t *testing.T) { cloudScenario(t, 83) }
 
+// TestAPhonesSignInOnTheCloudPage: whose it is, in each state of it, and never a code, one of
+// the console's own that stood there before it included.
+func TestAPhonesSignInOnTheCloudPage(t *testing.T) { cloudScenario(t, 79) }
+
 // TestTheCloudPageDrawsEveryStateOfThePlan: what a plan takes in one line, by how much the
 // room is short or that the library does not say, what is compared and not sent, what stays
 // behind, and a start only where there is something to do.
@@ -271,9 +275,9 @@ func TestAListOfFilesNamesItsPlan(t *testing.T) { cloudScenario(t, 26) }
 // earlier choice, and the lists that one chooses from.
 func TestAnOlderAnswerNeverReplacesANewerOne(t *testing.T) { cloudScenario(t, 13) }
 
-// TestNamesOnTheCloudPageAreText: of files, folders, songs, a library, and the reasons that
-// another server gives.
-func TestNamesOnTheCloudPageAreText(t *testing.T) { cloudScenario(t, 29) }
+// TestNamesOnTheCloudPageAreText: of files, folders, songs, a library, a phone, and the reasons
+// that another server gives.
+func TestNamesOnTheCloudPageAreText(t *testing.T) { cloudScenario(t, 34) }
 
 // TestWhatTheCloudPageDoesNotKnow: states, groups and outcomes of a later release, members
 // that an answer leaves out, figures at their ends, and a group of 200,000 files.
@@ -302,6 +306,16 @@ func TestAnAddressThatNamesAnAlbum(t *testing.T) { cloudScenario(t, 24) }
 // TestTheCloudPageAsksAgainByItself: at its two paces where something changes by itself, not
 // at rest and not while nobody sees the page.
 func TestTheCloudPageAsksAgainByItself(t *testing.T) { cloudScenario(t, 19) }
+
+// TestTheCloudPageAsksWhetherThePermissionStands: once as it is opened and once each time that
+// it is shown again, by a bridge that is signed in and no other. Only its end changes what the
+// page shows, also where that is heard beside a press.
+func TestTheCloudPageAsksWhetherThePermissionStands(t *testing.T) { cloudScenario(t, 29) }
+
+// TestTheCloudPageFollowsAQuestionThatIsOut: where the bridge answers that question before it
+// knows, the page reads how things stand, slowly, until the bridge does, and shows an end that
+// comes late without anybody touching the page.
+func TestTheCloudPageFollowsAQuestionThatIsOut(t *testing.T) { cloudScenario(t, 25) }
 
 // TestLeavingTheCloudPageAndComingBack by the console's own links, which load no page anew:
 // one clock and one set of listeners, and nothing drawn into the other page.

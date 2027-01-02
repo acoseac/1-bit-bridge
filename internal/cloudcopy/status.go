@@ -1,6 +1,9 @@
 package cloudcopy
 
-import "time"
+import (
+	"cmp"
+	"time"
+)
 
 // The states a Status names.
 const (
@@ -31,6 +34,8 @@ const (
 	reasonBusy           = "busy"
 	reasonFailing        = "failing"
 	reasonNotSaved       = "not-saved"
+	reasonUnpaired       = "unpaired"
+	reasonPairings       = "pairings-unreadable"
 )
 
 // said is what the owner reads: what is the case, and what to do next.
@@ -46,6 +51,18 @@ var stateWords = map[string]said{
 	StateEnding: {"The permission may still exist in your account: 1-bit Cloud has not confirmed yet that it is over.",
 		"This bridge tries again by itself. If you cannot wait, have it forget the sign-in, and remove this bridge in your account."},
 }
+
+// phoneWords are the words for a phone's sign-in where those above are another's to read: the
+// console's while the phone approves, and, once it is signed in, the phone's own as well.
+var phoneWords = map[string]said{
+	StateWaiting:  {"This bridge is waiting for the approval on the phone that set this up.", "Open the 1-bit app there and approve it, or cancel it here."},
+	StateFetching: {"This bridge was approved, and it is fetching its permission.", "Wait a moment."},
+	StateSignedIn: {"This bridge is signed in to 1-bit Cloud. It copies only what is chosen and started on the phone that set this up, or on the bridge's own console.", ""},
+}
+
+// unreadablePairings is why nothing goes on for a phone, in a sign-in and in a copy.
+var unreadablePairings = said{"This bridge cannot read its list of paired devices (tokens.json in its data directory), so it cannot tell whether the phone that set this up is still one of them.",
+	"It goes on by itself once it can. Check who owns the file and who may read it."}
 
 var reasonWords = map[string]said{
 	reasonNoLock: {"This bridge does not sign in to 1-bit Cloud: it does not hold the lock of its data directory, so another bridge may be using the same files.",
@@ -68,8 +85,10 @@ var reasonWords = map[string]said{
 	reasonUnreachable: {"1-bit Cloud cannot be reached.", "This bridge tries again by itself. Check its internet connection."},
 	reasonCertificate: {"The certificate that 1-bit Cloud showed did not pass the check.",
 		"This bridge tries again by itself. Check its clock, and whether something on your network opens secure connections."},
-	reasonBusy:    {"1-bit Cloud is busy.", "This bridge tries again by itself."},
-	reasonFailing: {"1-bit Cloud answered with an error.", "This bridge tries again by itself."},
+	reasonBusy:     {"1-bit Cloud is busy.", "This bridge tries again by itself."},
+	reasonFailing:  {"1-bit Cloud answered with an error.", "This bridge tries again by itself."},
+	reasonUnpaired: {"The phone that set this up is no longer paired with this bridge.", "Sign in to connect it again."},
+	reasonPairings: unreadablePairings,
 }
 
 // What the owner reads while the disk does not have a state yet, and what to
@@ -80,17 +99,18 @@ const (
 	checkTheDisk     = " Check that this bridge's disk is neither full nor read-only."
 )
 
-// Status is what the console says of the sign-in: local state alone, and never
-// a secret or the grant's id. The code is there while it can be approved, the
-// library while the bridge is signed in.
+// Status is what one caller reads of the sign-in: local state alone, and never a
+// secret or the grant's id. The code is there for whoever began the sign-in alone,
+// while it can be approved, and the library while the bridge is signed in. A phone
+// reads of a sign-in that is another's SignedIn and Yours, and nothing else.
 type Status struct {
-	State         string     `json:"state"`
+	State         string     `json:"state,omitempty"`
 	Code          string     `json:"code,omitempty"`
 	CodeExpiresAt *time.Time `json:"codeExpiresAt,omitempty"`
 	LibraryName   string     `json:"libraryName,omitempty"`
 	LibraryURL    string     `json:"libraryURL,omitempty"`
 	Reason        string     `json:"reason,omitempty"`
-	Message       string     `json:"message"`
+	Message       string     `json:"message,omitempty"`
 	Next          string     `json:"next,omitempty"`
 	// NotSaved: a write of this state has failed, or, for a sign-out, the disk
 	// does not have it yet.
@@ -98,75 +118,123 @@ type Status struct {
 	// MayForget: SignOut takes a forget now. StateEnding alone does not say so,
 	// since it stands on until the disk has the end that the service confirmed.
 	MayForget bool `json:"mayForget,omitempty"`
+	// Checking: whether the permission still stands was asked (Stands) and is not
+	// answered yet, so what State says may be over in the owner's account.
+	Checking bool `json:"checking,omitempty"`
+	// Phone is for the console: what the phone is called that the sign-in belongs
+	// to, by its pairing. The name is the phone's own text, whatever it holds.
+	Phone string `json:"phone,omitempty"`
+	// SignedIn and Yours are for a phone: whether the one place for a sign-in is
+	// taken, at whatever step, and whether by a sign-in of this phone's.
+	SignedIn *bool `json:"signedIn,omitempty"`
+	Yours    *bool `json:"yours,omitempty"`
 }
 
 // Status answers at once: it asks neither the service nor the disk.
-func (j *Job) Status() Status {
+func (j *Job) Status(by Caller) Status {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	return j.status()
+	return j.status(by)
 }
 
-// status is Status for a caller that holds mu.
-func (j *Job) status() Status {
-	if j.broken != "" {
-		w := reasonWords[j.broken]
-		return Status{State: StateUnavailable, Reason: j.broken, Message: w.is, Next: w.next}
+// status is Status for a caller that holds mu. Nothing else makes one, so whatever
+// an answer is about, nobody reads in it what is not theirs.
+func (j *Job) status(by Caller) Status {
+	if j.may(by) == ErrNotYours {
+		return Status{SignedIn: new(true), Yours: new(false)}
 	}
-	rec, st := j.rec, Status{State: StateEnding, Reason: j.trouble, NotSaved: j.disk != ""}
-	switch {
-	case rec.step == stepNone || rec.step == stepEnding:
-		st.NotSaved, st.MayForget = !j.saved, rec.step == stepEnding
-		if rec.step == stepNone && j.saved {
-			st.State = StateSignedOut
-		}
-	case rec.step == stepActive && j.saved:
-		st.State, st.LibraryName, st.LibraryURL = StateSignedIn, rec.libraryName, rec.library.URL
-	case rec.step == stepIssued || rec.step == stepActive || rec.approved:
-		st.State = StateFetching
-	case rec.step == stepAsking || !j.saved:
-		st.State = StateAsking
-	default:
-		st.State = StateWaiting
-		if j.clock.now().Before(rec.expires) {
-			st.Code, st.CodeExpiresAt = rec.code, &rec.expires
-		} else if st.Reason == "" {
-			st.Reason = reasonCodeExpired
-		}
+	own := by.phone == j.rec.byToken // a console's sign-in has none, as the console has
+	o := j.outline(own)
+	st := Status{State: o.State, Reason: o.Reason, Message: o.Message, Next: o.Next, NotSaved: o.NotSaved, MayForget: o.MayForget, Checking: j.standing != nil}
+	switch taken := !j.free(); {
+	case j.broken != "":
+	case !by.console:
+		st.SignedIn, st.Yours = new(taken), new(taken)
+	case taken && !own:
+		st.Phone = cmp.Or(j.phone, "a paired phone")
 	}
-	j.say(&st)
+	if o.State == StateSignedIn {
+		st.LibraryName, st.LibraryURL = j.rec.libraryName, j.rec.library.URL
+	}
+	if o.good {
+		st.Code, st.CodeExpiresAt = j.rec.code, new(j.rec.expires)
+	}
 	return st
 }
 
-// say puts st in words: the state, what is in its way, and the disk.
-func (j *Job) say(st *Status) {
-	w, over := stateWords[st.State], j.rec.step == stepNone || j.rec.step == stepEnding
-	switch why := reasonWords[st.Reason]; {
+// outline is all that the log is told of a state, and what a Status is made of:
+// it holds neither the code, nor the library's address or name, nor a phone's.
+type outline struct {
+	State, Reason, Message, Next string
+	NotSaved, MayForget          bool
+	good                         bool // whoever began the sign-in can still approve its code
+}
+
+// outline says how things stand, for a caller that holds mu: to whoever began the
+// sign-in, or with own false to the console about a phone's.
+func (j *Job) outline(own bool) outline {
+	if j.broken != "" {
+		w := reasonWords[j.broken]
+		return outline{State: StateUnavailable, Reason: j.broken, Message: w.is, Next: w.next}
+	}
+	rec, o := j.rec, outline{State: StateEnding, Reason: j.trouble, NotSaved: j.disk != ""}
+	if j.blind && rec.owned() {
+		o.Reason = reasonPairings
+	}
+	switch {
+	case rec.step == stepNone || rec.step == stepEnding:
+		o.NotSaved, o.MayForget = !j.saved, rec.step == stepEnding
+		if j.free() {
+			o.State = StateSignedOut
+		}
+	case rec.step == stepActive && j.saved:
+		o.State = StateSignedIn
+	case rec.step == stepIssued || rec.step == stepActive || rec.approved:
+		o.State = StateFetching
+	case rec.step == stepAsking || !j.saved:
+		o.State = StateAsking
+	default:
+		o.State = StateWaiting
+		if o.good = own && j.clock.now().Before(rec.expires); own && !o.good && o.Reason == "" {
+			o.Reason = reasonCodeExpired
+		}
+	}
+	j.say(&o, own)
+	return o
+}
+
+// say puts o in words: the state, what is in its way, and the disk.
+func (j *Job) say(o *outline, own bool) {
+	w, over := stateWords[o.State], j.rec.step == stepNone || j.rec.step == stepEnding
+	if theirs, ok := phoneWords[o.State]; ok && (!own || o.State == StateSignedIn && j.rec.owned()) {
+		w = theirs
+	}
+	switch why := reasonWords[o.Reason]; {
 	case j.rec.step == stepNone && j.rec.reason != "":
 		w = reasonWords[j.rec.reason]
-	case st.Reason != "" && over:
+	case o.Reason != "" && over:
 		w.is += " " + why.is
-	case st.Reason != "":
+	case o.Reason != "":
 		w = said{w.is + " " + why.is, why.next}
 	}
 	if also := reasonWords[reasonForgotten]; j.rec.forgotten && w != also {
 		w = said{w.is + " " + also.is, w.next + " " + also.next}
 	}
 	switch {
-	case st.NotSaved && over:
+	case o.NotSaved && over:
 		w.is += signOutNotOnDisk
-	case st.NotSaved:
+	case o.NotSaved:
 		w.is += notOnDisk
 	}
 	if j.disk != "" {
 		w.next += checkTheDisk
 	}
-	st.Message, st.Next = w.is, w.next
+	o.Message, o.Next = w.is, w.next
 	switch {
-	case st.Reason != "":
+	case o.Reason != "":
 	case j.disk != "":
-		st.Reason = reasonNotSaved
+		o.Reason = reasonNotSaved
 	default:
-		st.Reason = j.rec.reason
+		o.Reason = j.rec.reason
 	}
 }

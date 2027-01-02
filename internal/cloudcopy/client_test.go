@@ -93,7 +93,7 @@ func TestNoRedirectIsFollowed(t *testing.T) {
 			pool := r.Script.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs
 			pool.AddCert(hostile.Certificate())
 			r.Script.On(PathRevoke, Raw(status, map[string]string{"Location": hostile.URL + PathRevoke}, ""))
-			if _, err := r.Job.SignOut(t.Context(), false); err != nil {
+			if _, err := r.Job.SignOut(t.Context(), Console(), false); err != nil {
 				t.Fatal(err)
 			}
 			r.Waits(minWait)
@@ -125,7 +125,7 @@ func TestTheServiceIsOneConstant(t *testing.T) {
 		t.Errorf("the account service is %q", service)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
-	j := Start(ctx, t.TempDir(), func() {}) // asks nothing: nobody has pressed
+	j := Start(ctx, t.TempDir(), NewRig(t).Phones, func() {}) // asks nothing: nobody has pressed
 	if j.client.base != service {
 		t.Errorf("a bridge asks %q", j.client.base)
 	}

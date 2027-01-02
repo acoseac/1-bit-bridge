@@ -69,7 +69,7 @@ func keeps(t *testing.T, h *cloudcopy.Home, files map[string]string) {
 func signOut(t *testing.T, h *cloudcopy.Home) {
 	t.Helper()
 	h.Script.Answer("revoke")
-	if _, err := h.Job.SignOut(t.Context(), false); err != nil {
+	if _, err := h.Job.SignOut(t.Context(), cloudcopy.Console(), false); err != nil {
 		t.Fatal(err)
 	}
 	h.Rests()
@@ -87,10 +87,10 @@ func noPlan(t *testing.T, h *cloudcopy.Home, was string) {
 	if st := h.Status(); st.State != cloudcopy.PlanNone || st.Before != nil || st.Next != "Sign in to 1-bit Cloud first." {
 		t.Errorf("after the sign-out the plan says %+v", st)
 	}
-	if _, err := h.Job.PlanFiles(t.Context(), h.Here(), was, cloudcopy.GroupToSend, ""); !errors.Is(err, cloudcopy.ErrNoPlan) {
+	if _, err := h.Job.PlanFiles(t.Context(), cloudcopy.Console(), h.Here(), was, cloudcopy.GroupToSend, ""); !errors.Is(err, cloudcopy.ErrNoPlan) {
 		t.Errorf("its files are answered %v", err)
 	}
-	if err := h.Job.Plan(h.Here(), cloudcopy.Choice{}); !errors.Is(err, cloudcopy.ErrNotSignedIn) {
+	if err := h.Job.Plan(cloudcopy.Console(), h.Here(), cloudcopy.Choice{}); !errors.Is(err, cloudcopy.ErrNotSignedIn) {
 		t.Errorf("another plan is answered %v", err)
 	}
 }
@@ -154,7 +154,7 @@ func TestAPlanOfAnotherSignInIsNone(t *testing.T) {
 	} {
 		restart(change)
 		h.Stopped("other-sign-in", "")
-		if _, err := h.Job.PlanFiles(t.Context(), h.Here(), made.ID, cloudcopy.GroupToSend, ""); !errors.Is(err, cloudcopy.ErrNoPlan) {
+		if _, err := h.Job.PlanFiles(t.Context(), cloudcopy.Console(), h.Here(), made.ID, cloudcopy.GroupToSend, ""); !errors.Is(err, cloudcopy.ErrNoPlan) {
 			t.Errorf("%v: its files are answered %v", change, err)
 		}
 		restart(mine)
@@ -301,4 +301,83 @@ func TestAPlanThatCannotBeWritten(t *testing.T) {
 	}
 	h.Plan("Music")
 	h.Ready()
+}
+
+// TestACopyOfAnEarlierSignInStaysStopped once a plan of the next sign-in is ready. The disk has
+// both or neither: the next start would find that copy paused again, and in the way of whatever
+// the console chooses. Where the disk refuses one of the two, the plan that was being made is
+// ready nowhere, and one that it takes stops that copy for good.
+func TestACopyOfAnEarlierSignInStaysStopped(t *testing.T) {
+	const (
+		noCopy = `CREATE TRIGGER no BEFORE INSERT ON copy BEGIN SELECT RAISE(ABORT, 'no'); END`
+		noPlan = `CREATE TRIGGER no BEFORE UPDATE ON plans BEGIN SELECT RAISE(ABORT, 'no'); END`
+	)
+	finds := cloudcopy.Files{cloudcopy.GroupToSend: {"Music/A/1.flac", "Music/A/2.flac"}}
+	for name, c := range map[string]struct {
+		refuse string // has the disk refuse the last write of a plan before, "" for no such plan
+		starts bool   // the bridge starts again after that one
+	}{
+		"the disk takes both":                       {},
+		"the disk refused the copy before a start":  {noCopy, true},
+		"the disk refused the copy without a start": {noCopy, false},
+		"the disk refused the plan before a start":  {noPlan, true},
+		"the disk refused the plan without a start": {noPlan, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := pairOf(t, phoneA)
+			h := s.home
+			b, _ := h.Pair(phoneB)
+			part := s.holds("chunk")
+			h.Begin()
+			cloudcopy.Within(t, part.Here, "the first part of a song")
+			if err := h.Pause(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			close(part.Go)
+			of := h.Name()
+			reads := func(when, state, reason string) {
+				t.Helper()
+				if st := cloudcopy.Heard(h.As(cloudcopy.Console()).CopyStatus()); st.State != state || st.Reason != reason || st.PlanID != of.Plan {
+					t.Errorf("%s the console reads of the copy %s, want %s for %q", when, brief(st), state, reason)
+				}
+			}
+			h.Stop()
+			h.Hand(b, grantB)
+			h.Again()
+			h.By = b
+			reads("beside the next sign-in", cloudcopy.CopyPaused, "")
+			if c.refuse != "" {
+				if err := rewrites(h, c.refuse); err != nil {
+					t.Fatal(err)
+				}
+				h.Plan("Music")
+				h.Stopped("own-files", "")
+				if c.starts {
+					h.Stop()
+					h.Again()
+					h.Stopped("restarted", "")
+					reads("after a plan that the disk did not take", cloudcopy.CopyPaused, "")
+				}
+				if err := rewrites(h, `DROP TRIGGER no`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h.Plan("Music")
+			made := h.Holds(finds)
+			reads("with the next plan", cloudcopy.CopyStopped, "other-sign-in")
+			h.Stop()
+			if disk, err := h.Kept(); err != nil || disk.State != cloudcopy.CopyStopped || disk.Session != "" {
+				t.Errorf("the disk has the copy as %q with the session %q, %v, want it stopped with none", disk.State, disk.Session, err)
+			}
+			h.Again()
+			h.By = cloudcopy.Console()
+			reads("after the next start", cloudcopy.CopyStopped, "other-sign-in")
+			if st := h.Holds(finds); st.ID != made.ID {
+				t.Errorf("after the next start the plan is %q, want %q", st.ID, made.ID)
+			}
+			h.Plan("Music") // which is refused beside a copy that is not over
+			h.Holds(finds)
+		})
+	}
 }

@@ -4299,7 +4299,7 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 	// console, or why this bridge offers neither, decided here once: their files
 	// are read here, and the stop joins their goroutines. A copy that the last stop
 	// interrupted goes on below, once this start serves.
-	cloudCopy, cloudCopyShut, stopCloudCopy := startCloudCopy(ctx, cfg, lockErr == nil, dataDirLock, opts.cloudCopyStart)
+	cloudCopy, cloudCopyShut, stopCloudCopy := startCloudCopy(ctx, cfg, store, lockErr == nil, dataDirLock, opts.cloudCopyStart)
 	defer stopCloudCopy()
 	// bgWriters tracks the background goroutines that WRITE the manifest store
 	// (periodic scanner, enricher, fs watcher, atlas harvester, and the admin

@@ -90,7 +90,7 @@ func TestACloseThatHangs(t *testing.T) {
 			s, _ := hangs(t, time.Minute)
 			h := s.home
 			h.Script.Answer("revoke")
-			press(t, func() error { _, err := h.Job.SignOut(t.Context(), false); return err })
+			press(t, func() error { _, err := h.Job.SignOut(t.Context(), cloudcopy.Console(), false); return err })
 			h.Rests()
 			comes(t, "the end of the database", func() bool { return len(places(t, h)) == 0 })
 		})

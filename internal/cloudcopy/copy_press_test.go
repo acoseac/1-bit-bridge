@@ -70,7 +70,7 @@ func TestAPauseAtAnyMoment(t *testing.T) {
 				}
 			}, func() bool {
 				asked = s.count()
-				return h.Job.CopyStatus().State == cloudcopy.CopyPausing
+				return cloudcopy.Heard(h.Job.CopyStatus(cloudcopy.Console())).State == cloudcopy.CopyPausing
 			})
 			s.begins()
 			cloudcopy.Within(t, paused, "the answer to the pause")
@@ -111,7 +111,7 @@ func TestACancelAtAnyMoment(t *testing.T) {
 					t.Errorf("the cancel is answered %v", err)
 				}
 			}, func() bool {
-				if h.Job.CopyStatus().State != cloudcopy.CopyCancelling {
+				if cloudcopy.Heard(h.Job.CopyStatus(cloudcopy.Console())).State != cloudcopy.CopyCancelling {
 					return false
 				}
 				s.was()
@@ -153,7 +153,7 @@ func TestACancelAtAnyMoment(t *testing.T) {
 			if was := s.was(); len(was) != 0 {
 				t.Errorf("after a restart the library is asked %q", was)
 			}
-			if err := h.Job.StartCopy(t.Context(), h.Here(), st.PlanID); err != nil {
+			if err := h.Job.StartCopy(t.Context(), cloudcopy.Console(), h.Here(), st.PlanID); err != nil {
 				t.Fatalf("with %d files left, the same copy is answered %v", st.Left.Count, err)
 			}
 			h.Finishes(s.want)
@@ -174,7 +174,7 @@ func TestACancelInTheLaterTry(t *testing.T) {
 	h.Move(one, "aside.flac")
 	h.Begin()
 	h.Finishes(cloudcopy.Fates{cloudcopy.OutcomeCopied: {"Music/A/2.flac"}, cloudcopy.OutcomeUnreadable: {one}})
-	if err := h.Job.StartCopy(t.Context(), h.Here(), h.Copy().PlanID); !errors.Is(err, cloudcopy.ErrNothingToCopy) {
+	if err := h.Job.StartCopy(t.Context(), cloudcopy.Console(), h.Here(), h.Copy().PlanID); !errors.Is(err, cloudcopy.ErrNothingToCopy) {
 		t.Errorf("a copy that has come to its end is answered %v", err)
 	}
 
@@ -191,7 +191,7 @@ func TestACancelInTheLaterTry(t *testing.T) {
 	h.On(func(step string) {
 		if step == cloudcopy.StepAsked && s.last() == "chunk" && s.about("A/1.flac") == 2 && !held.Swap(true) {
 			close(in)
-			for h.Job.CopyStatus().State == cloudcopy.CopyRunning {
+			for cloudcopy.Heard(h.Job.CopyStatus(cloudcopy.Console())).State == cloudcopy.CopyRunning {
 				time.Sleep(time.Millisecond)
 			}
 		}
@@ -203,7 +203,7 @@ func TestACancelInTheLaterTry(t *testing.T) {
 		t.Fatalf("cancelled in the later try, the copy is %s with %d files left", brief(st), st.Left.Count)
 	}
 	h.Leaves()
-	press(t, func() error { return h.Job.StartCopy(t.Context(), h.Here(), h.Copy().PlanID) })
+	press(t, func() error { return h.Job.StartCopy(t.Context(), cloudcopy.Console(), h.Here(), h.Copy().PlanID) })
 	h.Finishes(s.want)
 }
 
@@ -219,7 +219,7 @@ func TestTheBridgeCanDieInACancel(t *testing.T) {
 			h := s.home
 			dies := make(chan (<-chan struct{}), 1)
 			h.PressAt(midway, func() { _ = h.Cancel(t.Context()) }, func() bool {
-				if h.Job.CopyStatus().State != cloudcopy.CopyCancelling {
+				if cloudcopy.Heard(h.Job.CopyStatus(cloudcopy.Console())).State != cloudcopy.CopyCancelling {
 					return false
 				}
 				if d, err := h.Kept(); err != nil || d.State != cloudcopy.CopyRunning || d.Session == "" {
@@ -254,8 +254,7 @@ func TestTheBridgeCanDieInACancel(t *testing.T) {
 			var asked []string
 			if after != 3 && after != 4 { // the record had gone, and the library was not asked yet
 				asked = []string{"delete"}
-				comes(t, "the end of the session", func() bool { return len(s.sessions()) == 0 })
-				h.Leaves()
+				s.ended()
 			}
 			h.Comes(cloudcopy.CopyCancelled)
 			if was := s.was(); !slices.Equal(was, asked) {
@@ -280,7 +279,7 @@ func TestASignOutAtAnyMoment(t *testing.T) {
 			h, asked := s.home, 0
 			h.Script.Answer("revoke")
 			out := h.PressAt(n+1, func() {
-				if _, err := h.Job.SignOut(t.Context(), false); err != nil {
+				if _, err := h.Job.SignOut(t.Context(), cloudcopy.Console(), false); err != nil {
 					t.Errorf("the sign-out is answered %v", err)
 				}
 			}, func() bool {
@@ -415,7 +414,7 @@ func TestAPressWhileTheLibraryIsAsked(t *testing.T) {
 				if was := s.was(); h.Copy().State != cloudcopy.CopyCancelled || len(was) != 0 {
 					t.Errorf("after a restart the copy is %s, and the library is asked %q", brief(h.Copy()), was)
 				}
-				press(t, func() error { return h.Job.StartCopy(t.Context(), h.Here(), st.PlanID) })
+				press(t, func() error { return h.Job.StartCopy(t.Context(), cloudcopy.Console(), h.Here(), st.PlanID) })
 				h.Finishes(s.want)
 				if got := s.cloud.sent(); (len(got) == 0) != (what == "commit" && when == after) {
 					t.Errorf("begun again, the copy sends %v", got)
@@ -427,7 +426,7 @@ func TestAPressWhileTheLibraryIsAsked(t *testing.T) {
 			run(fmt.Sprintf("%s, %s: a sign-out", what, when), func(t *testing.T) {
 				s, h := begins(t)
 				h.Script.Answer("revoke")
-				press(t, func() error { _, err := h.Job.SignOut(t.Context(), false); return err })
+				press(t, func() error { _, err := h.Job.SignOut(t.Context(), cloudcopy.Console(), false); return err })
 				if st := h.Copy(); st.State != cloudcopy.CopyNone {
 					t.Errorf("after the sign-out the copy is %s", brief(st))
 				}
@@ -457,6 +456,13 @@ func TestACancelWhileTheLibraryCommits(t *testing.T) {
 		return nil
 	}
 	s.looks.Store(&looks)
+	committed := make(chan struct{})
+	s.on(func(w http.ResponseWriter, r *http.Request, library http.Handler) {
+		if asking(r) == "commit" {
+			defer close(committed)
+		}
+		library.ServeHTTP(w, r)
+	})
 	h.Begin()
 	cloudcopy.Within(t, in, "the library's look before it places the second file")
 	s.was()
@@ -466,7 +472,8 @@ func TestACancelWhileTheLibraryCommits(t *testing.T) {
 		t.Errorf("after the cancel the library is asked %q", was)
 	}
 	release()
-	comes(t, "the end of the library's commit", func() bool { return len(s.sessions()) == 0 })
+	cloudcopy.Within(t, committed, "the end of the library's commit") // no look at the session before it (ended)
+	s.open(0)
 	maps.Copy(s.had, s.sent)
 	if got := s.files(); !maps.Equal(got, s.had) {
 		t.Errorf("the library holds %q", slices.Sorted(maps.Keys(got)))
@@ -477,7 +484,7 @@ func TestACancelWhileTheLibraryCommits(t *testing.T) {
 	}
 	h.Stop()
 	h.Again()
-	press(t, func() error { return h.Job.StartCopy(t.Context(), h.Here(), st.PlanID) })
+	press(t, func() error { return h.Job.StartCopy(t.Context(), cloudcopy.Console(), h.Here(), st.PlanID) })
 	h.Finishes(s.want)
 	if was := s.was(); !slices.Equal(was, []string{"check"}) {
 		t.Errorf("begun again, the copy asks the library %q", was)
@@ -495,7 +502,7 @@ func TestPressesAtOnce(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 			defer cancel()
 			presses := []func() error{
-				func() error { return h.Job.StartCopy(ctx, h.Here(), id) },
+				func() error { return h.Job.StartCopy(ctx, cloudcopy.Console(), h.Here(), id) },
 				func() error { return h.Pause(ctx) },
 				func() error { return h.Resume(ctx) },
 				func() error { return h.Cancel(ctx) },
@@ -547,7 +554,16 @@ func sending(t *testing.T) (*scene, *cloudcopy.Home) {
 
 // plans presses for the next plan of h, on any goroutine.
 func plans(h *cloudcopy.Home) error {
-	return h.Job.Plan(h.Here(), cloudcopy.Choice{Kind: cloudcopy.ChoiceSources, IDs: []string{"Music"}, Names: []string{"Music"}, From: h.Resolver.Snapshot()})
+	return h.Job.Plan(cloudcopy.Console(), h.Here(), cloudcopy.Choice{Kind: cloudcopy.ChoiceSources, IDs: []string{"Music"}, Names: []string{"Music"}, From: h.Resolver.Snapshot()})
+}
+
+// ended waits until the bridge has asked the library to end a session, which it asks once, and
+// has its answer. It does not look at the library's sessions until then: a look reads their
+// files, and on Windows the library cannot remove a file that is being read.
+func (s *scene) ended() {
+	s.t.Helper()
+	comes(s.t, "the question that ends the session", func() bool { return s.heard("delete") })
+	s.home.Leaves()
 }
 
 // open requires that the library has n sessions of this bridge that have not ended.
@@ -738,7 +754,8 @@ func TestASessionThatACancelLeavesBehind(t *testing.T) {
 			}
 		})
 		h.Job.Ready(h.Here())
-		comes(t, "the end of the session", func() bool { return len(s.sessions()) == 0 })
+		s.ended()
+		s.open(0)
 		h.Ready()
 	})
 	t.Run("the next start, and the one after it", func(t *testing.T) {
@@ -754,7 +771,8 @@ func TestASessionThatACancelLeavesBehind(t *testing.T) {
 		h.Stop()
 		h.Fails(nil)
 		h.Again()
-		comes(t, "the end of the session", func() bool { return len(s.sessions()) == 0 })
+		s.ended()
+		s.open(0)
 	})
 	t.Run("the next copy, under another sign-in", func(t *testing.T) {
 		s, h := leftBehind(t)
@@ -994,7 +1012,7 @@ func TestASignOutRightAfterAPress(t *testing.T) {
 	cloudcopy.Within(t, in, "the first write of the copy")
 	press(t, func() error { return h.Pause(t.Context()) })
 	h.Script.Answer("revoke")
-	press(t, func() error { _, err := h.Job.SignOut(t.Context(), false); return err })
+	press(t, func() error { _, err := h.Job.SignOut(t.Context(), cloudcopy.Console(), false); return err })
 	release()
 	h.Idles()
 	h.Rests() // the account service has heard of it: the end of the test would cut that off

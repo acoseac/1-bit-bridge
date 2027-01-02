@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/atomicwrite"
+	"github.com/acoseac/1-bit-bridge/internal/auth"
 	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 )
 
@@ -54,6 +55,7 @@ type Library struct {
 // never changed, so the goroutine's copy of one stays what it was.
 type record struct {
 	step        string
+	byToken     pairing // whose phone began it, "" for the console; kept until the place is free
 	grantID     string
 	secret      Secret // deviceSecret: fetches the token and ends the permission
 	code        string // what the owner approves in the app
@@ -61,7 +63,7 @@ type record struct {
 	poll        time.Duration
 	library     Library
 	libraryName string
-	issue       int64
+	issue       *int64 // of the token, which an ack names; nil where the file of an active one has none
 	reason      string // why the sign-in ends, or ended
 	forgotten   bool   // the bridge was told to forget one, whose permission may still exist: said until another is confirmed
 
@@ -73,15 +75,29 @@ type record struct {
 // ending is what is left of r once it is over: what ends the permission, and
 // nothing that uses it.
 func (r record) ending(reason string) record {
-	return record{step: stepEnding, grantID: r.grantID, secret: r.secret, reason: reason, forgotten: r.forgotten}
+	return record{step: stepEnding, byToken: r.byToken, grantID: r.grantID, secret: r.secret, reason: reason, forgotten: r.forgotten}
 }
 
-// none is no sign-in, once r is over for reason.
+// none is no sign-in, once r is over for reason. Until the disk has that, the place is
+// still whose it was.
 func (r record) none(reason string) record {
 	if reason == "" && r.forgotten {
 		reason = reasonForgotten
 	}
-	return record{reason: reason, forgotten: r.forgotten}
+	return record{byToken: r.byToken, reason: reason, forgotten: r.forgotten}
+}
+
+// pairing is the id of a paired phone's pairing, "" for the console. Nothing else is one in
+// the file: a null, or an upload token's id, would read as a sign-in of the console's.
+type pairing string
+
+func (p *pairing) UnmarshalJSON(data []byte) error {
+	var id *string
+	if json.Unmarshal(data, &id) != nil || id == nil || *id != "" && !auth.IsPairingID(*id) {
+		return errDamaged
+	}
+	*p = pairing(*id)
+	return nil
 }
 
 // fileForm is the file's form, and beside what a request carries the one place
@@ -89,6 +105,7 @@ func (r record) none(reason string) record {
 type fileForm struct {
 	Version      int       `json:"version"`
 	Step         string    `json:"step"`
+	ByToken      pairing   `json:"byToken,omitempty"`
 	GrantID      string    `json:"grantId,omitempty"`
 	DeviceSecret string    `json:"deviceSecret,omitempty"`
 	UserCode     string    `json:"userCode,omitempty"`
@@ -103,13 +120,10 @@ type fileForm struct {
 }
 
 func (r record) form() fileForm {
-	f := fileForm{Version: fileVersion, Step: r.step, GrantID: r.grantID, DeviceSecret: r.secret.Reveal(),
+	return fileForm{Version: fileVersion, Step: r.step, ByToken: r.byToken, GrantID: r.grantID, DeviceSecret: r.secret.Reveal(),
 		UserCode: r.code, ExpiresAt: r.expires, PollSeconds: r.poll.Seconds(),
-		LibraryURL: r.library.URL, LibraryName: r.libraryName, UploadToken: r.library.Token.Reveal(), Reason: r.reason, Forgotten: r.forgotten}
-	if r.step == stepIssued {
-		f.Issue = &r.issue
-	}
-	return f
+		LibraryURL: r.library.URL, LibraryName: r.libraryName, UploadToken: r.library.Token.Reveal(), Issue: r.issue,
+		Reason: r.reason, Forgotten: r.forgotten}
 }
 
 // The forms of what comes from outside, held again when the file is read:
@@ -123,9 +137,10 @@ var (
 // record is the state f holds, ok only where it is a whole one.
 func (f fileForm) record() (r record, ok bool) {
 	if f.Step == stepNone { // that one was forgotten, and nothing else
-		return record{reason: reasonForgotten, forgotten: true}, f == fileForm{Version: fileVersion, Reason: f.Reason, Forgotten: true}
+		return record{byToken: f.ByToken, reason: reasonForgotten, forgotten: true},
+			f == fileForm{Version: fileVersion, ByToken: f.ByToken, Reason: f.Reason, Forgotten: true}
 	}
-	r = record{step: f.Step, grantID: f.GrantID, secret: NewSecret(f.DeviceSecret), reason: f.Reason, forgotten: f.Forgotten}
+	r = record{step: f.Step, byToken: f.ByToken, grantID: f.GrantID, secret: NewSecret(f.DeviceSecret), reason: f.Reason, forgotten: f.Forgotten}
 	ok = f.Version == fileVersion && opaque.MatchString(f.GrantID) && opaque.MatchString(f.DeviceSecret)
 	if _, known := reasonWords[r.reason]; !known {
 		r.reason = "" // it is for the owner to read, and holds up no sign-out
@@ -135,14 +150,12 @@ func (f fileForm) record() (r record, ok bool) {
 		ok = ok && userCode.MatchString(f.UserCode) && !f.ExpiresAt.IsZero()
 	}
 	if f.Step == stepIssued || f.Step == stepActive {
-		r.library, r.libraryName = Library{URL: f.LibraryURL, Token: NewSecret(f.UploadToken)}, f.LibraryName
+		r.library, r.libraryName, r.issue = Library{URL: f.LibraryURL, Token: NewSecret(f.UploadToken)}, f.LibraryName, f.Issue
 		ok = ok && libraryAddress(f.LibraryURL) && opaque.MatchString(f.UploadToken)
 	}
 	switch f.Step {
 	case stepIssued:
-		if ok = ok && f.Issue != nil; ok {
-			r.issue = *f.Issue
-		}
+		ok = ok && f.Issue != nil
 	case stepWaiting, stepActive, stepEnding:
 	default:
 		ok = false

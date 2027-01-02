@@ -15,6 +15,7 @@ import (
 
 	"golang.org/x/net/html"
 
+	"github.com/acoseac/1-bit-bridge/internal/auth"
 	"github.com/acoseac/1-bit-bridge/internal/cloudcopy"
 	"github.com/acoseac/1-bit-bridge/internal/config"
 )
@@ -433,16 +434,20 @@ func signedInJob(t *testing.T) *cloudcopy.Job {
 	t.Helper()
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, cloudcopy.FileName), []byte(`{"version": 1, "grantId": "g", "deviceSecret": "d",
-		"step": "active", "libraryURL": "https://library.example", "libraryName": "Attic", "uploadToken": "u"}`), 0o600); err != nil {
+		"step": "active", "issue": 1, "libraryURL": "https://library.example", "libraryName": "Attic", "uploadToken": "u"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	phones, err := auth.OpenStore(filepath.Join(dir, "tokens.json"))
+	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, stop := context.WithCancel(context.Background())
-	job := cloudcopy.Start(ctx, dir, func() { /* this folder has no lock to let go */ })
+	job := cloudcopy.Start(ctx, dir, phones, func() { /* this folder has no lock to let go */ })
 	t.Cleanup(func() {
 		stop()
 		<-job.Done()
 	})
-	if got := job.Status().State; got != cloudcopy.StateSignedIn {
+	if got := job.Status(cloudcopy.Console()).State; got != cloudcopy.StateSignedIn {
 		t.Fatalf("the sign-in is %q, want %q", got, cloudcopy.StateSignedIn)
 	}
 	return job

@@ -58,7 +58,8 @@ func (s *scene) turn(names ...string) {
 
 // TestNoMusicGoesOutOfAFolderThatWasTakenOut of the bridge while the copy waits, whatever the
 // library could not do just then, or between two files of one batch. The copy stops, and gives
-// its session up: the library has none of the files then, and was sent nothing of a later one.
+// its session up: the library has none of the files then, and was sent nothing of a later one. A
+// file that is on its way goes on to its end, since nobody asks with each part of it.
 func TestNoMusicGoesOutOfAFolderThatWasTakenOut(t *testing.T) {
 	inWait := func(what string) func(*scene) {
 		return func(s *scene) {
@@ -66,6 +67,18 @@ func TestNoMusicGoesOutOfAFolderThatWasTakenOut(t *testing.T) {
 			s.home.Hands.Free(func(d time.Duration) {
 				if d == time.Minute {
 					s.turn("More")
+				}
+			})
+		}
+	}
+	afterChunk := func(n int) func(*scene) { // the first file has three
+		return func(s *scene) {
+			chunks := 0
+			s.home.On(func(step string) {
+				if step == cloudcopy.StepAsked && s.last() == "chunk" {
+					if chunks++; chunks == n {
+						s.turn("More")
+					}
 				}
 			})
 		}
@@ -79,16 +92,8 @@ func TestNoMusicGoesOutOfAFolderThatWasTakenOut(t *testing.T) {
 		"in the wait for a session":             {inWait("create"), "check capacity create"},
 		"in the wait in the middle of a file":   {inWait("chunk"), "check capacity create chunk delete"},
 		"in the wait for the files to be there": {inWait("commit"), "check capacity create chunk chunk chunk chunk commit delete"},
-		"between two files": {func(s *scene) {
-			chunks := 0
-			s.home.On(func(step string) {
-				if step == cloudcopy.StepAsked && s.last() == "chunk" {
-					if chunks++; chunks == 3 {
-						s.turn("More")
-					}
-				}
-			})
-		}, "check capacity create chunk chunk chunk delete"},
+		"between two files":                     {afterChunk(3), "check capacity create chunk chunk chunk delete"},
+		"in the middle of a file":               {afterChunk(1), "check capacity create chunk chunk chunk delete"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := pair2(t)
