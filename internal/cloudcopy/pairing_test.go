@@ -7,11 +7,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -465,14 +467,26 @@ func whatEndsNothing(t *testing.T) {
 	mine.Asks()
 }
 
+// listed is the rows of data, the paired devices' file.
+func listed(t *testing.T, data []byte) (rows []map[string]any) {
+	t.Helper()
+	if err := json.Unmarshal(data, &rows); err != nil {
+		t.Fatal(err)
+	}
+	return rows
+}
+
+// beside is data, the paired devices' file, with the row of one more phone in it.
+func beside(t *testing.T, data []byte, id, hash string) []byte {
+	t.Helper()
+	return []byte(wire(t, append(listed(t, data), map[string]any{"id": id, "name": phoneC, "hash": hash, "createdAt": "2027-01-02T03:04:05Z"})))
+}
+
 // row is data, the paired devices' file, once change has seen the row of the pairing called
 // id, and without that row where change is nil.
 func row(t *testing.T, data []byte, id string, change func(row map[string]any)) []byte {
 	t.Helper()
-	var rows []map[string]any
-	if err := json.Unmarshal(data, &rows); err != nil {
-		t.Fatal(err)
-	}
+	rows := listed(t, data)
 	at := slices.IndexFunc(rows, func(row map[string]any) bool { return row["id"] == id })
 	if at < 0 {
 		t.Fatalf("no pairing %s is in %s", id, data)
@@ -513,6 +527,18 @@ var damages = []struct {
 		if err := errors.Join(os.Remove(path), os.Mkdir(path, 0o700)); err != nil { // refused to root too, unlike a mode
 			t.Fatal(err)
 		}
+	}},
+	{"an id cut short", true, func(t *testing.T, path string, was []byte, id string) {
+		puts(t, path, row(t, was, id, func(row map[string]any) { row["id"] = id[:7] }))
+	}},
+	{"a hash cut short", true, func(t *testing.T, path string, was []byte, id string) {
+		puts(t, path, row(t, was, id, func(row map[string]any) { row["hash"] = fmt.Sprint(row["hash"])[:40] }))
+	}},
+	{"another's id cut short", true, func(t *testing.T, path string, was []byte, _ string) {
+		puts(t, path, beside(t, was, "fedcba9", strings.Repeat("ab", 32)))
+	}},
+	{"another's hash cut short", true, func(t *testing.T, path string, was []byte, _ string) {
+		puts(t, path, beside(t, was, "fedcba987654", strings.Repeat("ab", 20)))
 	}},
 }
 

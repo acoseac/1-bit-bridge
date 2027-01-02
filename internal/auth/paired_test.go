@@ -125,12 +125,24 @@ func TestEachFormOfThePairingsFile(t *testing.T) {
 		"a row with an empty id":   {replace(`"id": "`+other.ID+`"`, `"id": ""`), "", ErrPairingsUnreadable},
 		"a row without a hash":     {replace(`"hash": "`+other.Hash+`",`, ""), "", ErrPairingsUnreadable},
 		"a date that is none":      {replace(other.CreatedAt.Format(time.RFC3339Nano), "Ben's birthday"), "", ErrPairingsUnreadable},
+		"its own id cut short":     {replace(`"id": "`+tok.ID, `"id": "`+tok.ID[:7]), "", ErrPairingsUnreadable},
+		"its own hash cut short":   {replace(tok.Hash, tok.Hash[:40]), "", ErrPairingsUnreadable},
+		"an id a digit short":      {replace(`"id": "`+other.ID, `"id": "`+other.ID[:11]), "", ErrPairingsUnreadable},
+		"an id a digit long":       {replace(`"id": "`+other.ID, `"id": "`+other.ID+"0"), "", ErrPairingsUnreadable},
+		"an id that is no number":  {replace(`"id": "`+other.ID, `"id": "`+other.ID[:11]+"g"), "", ErrPairingsUnreadable},
+		"an upload token's id":     {replace(`"id": "`+other.ID, `"id": "up_`+other.ID), "", ErrPairingsUnreadable},
+		"a hash a digit short":     {replace(other.Hash, other.Hash[:63]), "", ErrPairingsUnreadable},
+		"a hash a digit long":      {replace(other.Hash, other.Hash+"0"), "", ErrPairingsUnreadable},
+		"a hash with a capital":    {replace(other.Hash, other.Hash[:63]+"A"), "", ErrPairingsUnreadable},
 	} {
 		t.Run(name, func(t *testing.T) {
 			writeUploadFile(t, path, c.file)
 			requirePaired(t, name, s, tok.ID, c.is, c.err)
-			if _, _, err := s.Paired(t.Context(), tok.ID); err != nil && (strings.Contains(err.Error(), "Ben") || strings.Contains(err.Error(), path)) {
-				t.Errorf("the error says what the file holds, or where it lies: %v", err)
+			_, _, err := s.Paired(t.Context(), tok.ID)
+			for _, part := range []string{"Ben", tok.ID[:7], other.ID[:7], path} {
+				if err != nil && strings.Contains(err.Error(), part) {
+					t.Errorf("the error says what the file holds, or where it lies: %v", err)
+				}
 			}
 		})
 	}
@@ -149,6 +161,75 @@ func TestEachFormOfThePairingsFile(t *testing.T) {
 		makeTokenFileUnreadable(t, path)
 		requirePaired(t, "without leave", s, tok.ID, "", ErrPairingsUnreadable)
 	})
+}
+
+// TestEachFormThatTheStoreHasWrittenIsWhole: a list that an earlier version left is as
+// good as one of this version's. Of the two files here one is the first version's, of
+// April 2026, and one that of the first that could give a device a new token, which is
+// another hash under the same id: each was written by that version's own code.
+func TestEachFormThatTheStoreHasWrittenIsWhole(t *testing.T) {
+	s, path := newTmpStore(t)
+	for version, c := range map[string]struct{ file, ada, ben string }{
+		"the first version": {`[
+  {
+    "id": "0e6280f0aa37",
+    "name": "Ada's phone",
+    "hash": "0e6280f0aa3704e79b2a6cd6328c1d1e298b15f867fb485868a5763f01d10b48",
+    "createdAt": "2027-01-02T03:10:57.101290735Z",
+    "lastUsedAt": "0001-01-01T00:00:00Z"
+  },
+  {
+    "id": "2cfdbeccc728",
+    "name": "Ben's phone",
+    "hash": "2cfdbeccc728a46c0b924bfa23a2d7bc64a3c605716e19131504545416978df3",
+    "createdAt": "2027-01-02T03:10:57.101413525Z",
+    "lastUsedAt": "0001-01-01T00:00:00Z"
+  }
+]
+`, "0e6280f0aa37", "2cfdbeccc728"},
+		"the first that gave a new token": {`[
+  {
+    "id": "4c2fa610d1f4",
+    "name": "Ada's phone",
+    "hash": "fd51233a72b64ef86b45c4e6608fd2b27f2ce80f7aec892e0db770b888bc3c3d",
+    "createdAt": "2027-01-02T03:10:57.318847336Z",
+    "lastUsedAt": "0001-01-01T00:00:00Z",
+    "lastClientVersionAt": "0001-01-01T00:00:00Z",
+    "rotatedAt": "2027-01-02T03:10:57.319120158Z"
+  },
+  {
+    "id": "a1233c1f0e7c",
+    "name": "Ben's phone",
+    "hash": "a1233c1f0e7cc38ac5eeb16db670153bf2467b31f50a98d0a6f55f2c24b962c1",
+    "createdAt": "2027-01-02T03:10:57.318979644Z",
+    "lastUsedAt": "0001-01-01T00:00:00Z",
+    "lastClientVersionAt": "0001-01-01T00:00:00Z",
+    "rotatedAt": "0001-01-01T00:00:00Z"
+  }
+]
+`, "4c2fa610d1f4", "a1233c1f0e7c"},
+	} {
+		writeUploadFile(t, path, []byte(c.file))
+		requirePaired(t, version, s, c.ada, "Ada's phone", nil)
+		requirePaired(t, version, s, c.ben, "Ben's phone", nil)
+		requirePaired(t, version+", another one", s, "0123456789ab", "", nil)
+	}
+	// This version's own, over the last of them: one more device, and a new token and an end for it.
+	later := time.Now().Add(time.Hour)
+	_, tok, err := s.Mint("Cleo's phone")
+	if err == nil {
+		_, _, err = s.Rotate(tok.ID)
+	}
+	if err == nil {
+		_, err = s.SetExpiry(tok.ID, &later)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	requirePaired(t, "this version", s, tok.ID, "Cleo's phone", nil)
+	for _, was := range s.List() {
+		requirePaired(t, "beside this version's row", s, was.ID, was.Name, nil)
+	}
 }
 
 // TestAPairingsFileThatIsNotThere: one look that finds no file proves nothing. The
