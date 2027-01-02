@@ -83,7 +83,7 @@ The answer to a rescan of the upstream servers that could not be started has fix
 
 ### Tests
 
-27 new ones with 82 cases. One of them replaces the test of the shared allowance. Four older ones turned round, and the
+27 new ones with 92 cases. One of them replaces the test of the shared allowance. Four older ones turned round, and the
 two of a booklet over the cap, `TestBookletFetchRefusesOversizedPDF` and `TestBookletOversizedPDFRecordsAFetchFailure`,
 send one that begins as a PDF and ask for the cap's own error.
 

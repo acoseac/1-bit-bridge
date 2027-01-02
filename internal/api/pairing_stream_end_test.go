@@ -477,10 +477,14 @@ func TestAPairingStreamBeginsWithAnApprovalThatCameBesideItsOpening(t *testing.T
 			f.at(tc.step, func() {
 				_, err := f.requests.Approve(r.id, "AB:CD:EF:01:02:03:FF",
 					func(string) (string, string, error) { return "raw-token", "tok-1", nil })
-				if err == nil {
+				for late := time.After(streamWait); err == nil; {
 					select {
-					case <-told.ch:
-					case <-time.After(streamWait):
+					case env := <-told.ch:
+						if env.Topic == r.topic() { // and not a heartbeat
+							approved <- nil
+							return
+						}
+					case <-late:
 						err = errors.New("the broker told nobody of the approval")
 					}
 				}

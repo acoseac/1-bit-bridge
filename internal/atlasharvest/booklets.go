@@ -485,7 +485,7 @@ func (b *cappedBooklet) Read(p []byte) (int, error) {
 // maxBookletBytes.
 //
 // Nothing reaches the store before the header has been found in the body's
-// first bytes (bookletHeader), and nothing of a booklet over the cap. Either
+// first bytes (bookletHeader), and no booklet over the cap is committed. Either
 // is a failed fetch like any other, and the booklet an earlier fetch stored
 // stays.
 //
