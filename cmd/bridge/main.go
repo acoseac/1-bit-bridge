@@ -1025,6 +1025,9 @@ type upscaleEnqueuerAdapter struct {
 	// scratch are on one volume, for the same pre-flight; nil is
 	// transcode.SameVolume.
 	sameVolume func(a, b string) (bool, error)
+	// minFreeBytes is what stays free on each of those volumes
+	// (upscale.minFreeBytes), read at every pre-flight; nil is 0.
+	minFreeBytes func() int64
 }
 
 // renditionQueue is the one transcode.Pool method the adapter calls. It is
@@ -1191,9 +1194,11 @@ func (a *upscaleEnqueuerAdapter) finalizeAndEnqueue(spec transcode.JobSpec, trac
 // roomForRendition refuses a job whose volumes have no room for it, before it
 // is queued: the variants volume for the projected rendition, and the temp
 // volume for what the job holds there (two DSD Stage A scratches while the
-// album survey runs, or a PCM job's gain-guard file). The batch and the
-// auto-optimize sweep check before they queue too, through the same
-// one-volume peak (`SharedVolumeHold` counts a batch's sidecars once).
+// album survey runs, or a PCM job's gain-guard file), and on each of them
+// minFreeBytes beside it (JobSpec.RoomNeeds, transcode.CheckRoom). The pool
+// asks the same of the job again as it starts (transcode.DiskRoom). The
+// batch and the auto-optimize sweep check before they queue too, through the
+// same one-volume peak (`SharedVolumeHold` counts a batch's sidecars once).
 // Where the two directories share a volume the peak is the survey's two
 // scratches, or one scratch beside the rendition, whichever is larger —
 // a PCM job holds its guard beside the rendition. A probe that cannot
@@ -1205,50 +1210,38 @@ func (a *upscaleEnqueuerAdapter) finalizeAndEnqueue(spec transcode.JobSpec, trac
 // operator's directory by its role (B604). The probes' own errors name no
 // path (transcode's probeError).
 func (a *upscaleEnqueuerAdapter) roomForRendition(spec transcode.JobSpec) error {
-	projected := transcode.ProjectedSize(spec.SourceSize, spec.SourceSampleRate, spec.SourceBits,
-		spec.TargetSampleRate, spec.TargetBits, transcode.DefaultCompressionFactor(spec.TargetBits))
-	scratch := spec.TempVolumeBytes()
-	if scratch <= 0 {
-		return a.roomOn(spec.OutputDir, transcode.ProbeRoleVariants, projected)
-	}
-	scratchDir := transcode.RenderScratchDir(spec.TempDir)
-	same := a.sameVolume
-	if same == nil {
-		same = transcode.SameVolume
-	}
-	shared, err := same(spec.OutputDir, scratchDir)
+	needs, err := spec.RoomNeeds(a.sameVolume)
 	if err != nil {
-		return fmt.Errorf("check free space for the rendition: compare the %s's volume with the %s's: %w",
-			transcode.ProbeRoleVariants, transcode.ProbeRoleScratch, err)
-	}
-	if shared {
-		return a.roomOn(spec.OutputDir, transcode.ProbeRoleVariants,
-			transcode.RenditionHoldOnOneVolume(projected, spec.RenderScratchBytes(), scratch))
-	}
-	if err := a.roomOn(spec.OutputDir, transcode.ProbeRoleVariants, projected); err != nil {
 		return err
 	}
-	return a.roomOn(scratchDir, transcode.ProbeRoleScratch, scratch)
+	for _, need := range needs {
+		if err := a.roomOn(need); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-// roomOn answers whether dir's volume has room for need bytes and the
-// safety margin: nil, api.ErrUpscaleNoRoom wrapping the numbers, or the
-// probe's own failure, each naming dir by role (ProbeRoleVariants or
-// ProbeRoleScratch). A need of 0 (a projection with an unknown factor)
-// passes once the probe has read the volume.
-func (a *upscaleEnqueuerAdapter) roomOn(dir, role string, need int64) error {
+// roomOn answers whether need's volume has room for it
+// (transcode.CheckRoom): nil, api.ErrUpscaleNoRoom wrapping the numbers, or
+// the probe's own failure, each naming the directory by its role. A need of
+// 0 (a projection with an unknown factor) passes once the probe has read
+// the volume.
+func (a *upscaleEnqueuerAdapter) roomOn(need transcode.RoomNeed) error {
 	free := a.diskFree
 	if free == nil {
 		free = quietDiskFree
 	}
-	have, err := free(dir)
+	have, err := free(need.Dir)
 	if err != nil {
-		return fmt.Errorf("check free space for the rendition: the %s: %w", role, err)
+		return transcode.RoomProbeError(need.Role, err)
 	}
-	if want := transcode.RequiredBytesWithMargin(need, transcode.DefaultDiskSafetyMargin); want > have {
-		return fmt.Errorf("%w: %w", api.ErrUpscaleNoRoom, &transcode.InsufficientDiskSpaceError{
-			ProjectedBytes: need, RequiredBytes: want, AvailableBytes: have, Dir: dir, Role: role,
-		})
+	var minFree int64
+	if a.minFreeBytes != nil {
+		minFree = a.minFreeBytes()
+	}
+	if err := transcode.CheckRoom(have, need.Bytes, minFree, need.Dir, need.Role); err != nil {
+		return fmt.Errorf("%w: %w", api.ErrUpscaleNoRoom, err)
 	}
 	return nil
 }
@@ -6025,6 +6018,16 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		// directory, refused while it reads as a volume not mounted and the
 		// catalog records renditions there (backlog B727).
 		upscalePool.SetOutputGuard(renditionOutputGuard{store: manifestStore})
+		// What stays free on each volume a conversion writes to. Three ask
+		// this one closure: the pool as each job starts, the batch's
+		// pre-flight and the single conversion's, both below.
+		minFreeBytes := func() int64 {
+			if live := cfgHolder.Load(); live != nil {
+				return live.Upscale.EffectiveMinFreeBytes()
+			}
+			return config.DefaultUpscaleMinFreeBytes
+		}
+		upscalePool.SetDiskRoom(transcode.NewDiskRoom(transcode.DiskRoomConfig{MinFree: minFreeBytes}))
 		// v1.3 Coordinator wraps the Pool with per-batch tracking.
 		// `RecoverInterruptedBatches` runs synchronously inside
 		// NewCoordinator — any rows left in pending/running from a
@@ -6057,6 +6060,7 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		// (a settings flip applies to the next submit); the scratch dir is
 		// the boot value — it is not a hot setting.
 		upscaleCoordinator.WithDSDRender(dsdRenderCapsFn).WithRenderTempDir(cfg.Upscale.TempDir)
+		upscaleCoordinator.WithMinFree(minFreeBytes)
 		// Seed the DB-backed target settings from the YAML bootstrap
 		// on first run. Once seeded, admin Settings edits become
 		// authoritative; YAML stays the bootstrap-only path.
@@ -6101,15 +6105,16 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		})
 		upscalePool.SetSourceRescan(rescanner.request)
 		enqueuer := &upscaleEnqueuerAdapter{
-			pool:      upscalePool,
-			store:     manifestStore,
-			resolver:  apiSrv.Resolver(),
-			cfg:       cfg,
-			outputDir: liveVariantsDir,
-			soxInfo:   soxCache.snapshot,
-			dsdCaps:   dsdRenderCapsFn,
-			tempDir:   liveRenderTempDir,
-			rescan:    rescanner.request,
+			pool:         upscalePool,
+			store:        manifestStore,
+			resolver:     apiSrv.Resolver(),
+			cfg:          cfg,
+			outputDir:    liveVariantsDir,
+			soxInfo:      soxCache.snapshot,
+			dsdCaps:      dsdRenderCapsFn,
+			tempDir:      liveRenderTempDir,
+			rescan:       rescanner.request,
+			minFreeBytes: minFreeBytes,
 		}
 		apiSrv.WithUpscaleEnqueuer(enqueuer)
 		// A download that finds a rendition stale has it rendered again

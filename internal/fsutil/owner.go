@@ -61,6 +61,16 @@ func KeepOwnerOf(staged, dst string) error {
 	return keepOwnerOf(staged, dst)
 }
 
+// DirForRoot answers whether a process that runs as root may work by name in
+// the directory at dir, and the path to do it by: the one dir leads to, its
+// links followed here, once. It may where the directory is root's and neither
+// its group nor everybody may write to it; a directory it cannot look at is
+// none to work in. A process that is not root is answered dir as it was given,
+// and yes, with nothing looked at, and so is every process on Windows.
+func DirForRoot(dir string) (path string, ok bool) {
+	return dirForRoot(dir)
+}
+
 // MkdirAll creates path and any parents it lacks, as os.MkdirAll does.
 // Run as root, it gives each directory it creates the owner of the
 // directory it creates it in, which is how the job and database CLIs run

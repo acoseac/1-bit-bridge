@@ -112,21 +112,28 @@ func (a *awayVolume) writeSource(t *testing.T, rel string) os.FileInfo {
 	return fi
 }
 
+// spec writes and indexes the library's file rel and returns the optimize job
+// that renders it into dir.
+func (a *awayVolume) spec(t *testing.T, rel string) transcode.JobSpec {
+	t.Helper()
+	fi := a.writeSource(t, rel)
+	return transcode.JobSpec{SourceAbsPath: filepath.Join(a.lib, filepath.FromSlash(rel)), SourceLibraryRel: rel,
+		SourceMTimeNS: fi.ModTime().UnixNano(), SourceSize: fi.Size(), SourceSampleRate: 96000, SourceBits: 24,
+		TargetSampleRate: 48000, TargetBits: 16, Kind: transcode.JobKindOptimize,
+		Quality: transcode.QualityVeryHigh, OutputDir: a.dir}
+}
+
 // render renders the library's file rel into dir through the CLI's worker and
 // returns the job's spec, how many were done and failed, and what the worker
 // printed.
 func (a *awayVolume) render(t *testing.T, rel string) (spec transcode.JobSpec, done, failed uint64, stderr string) {
 	t.Helper()
-	fi := a.writeSource(t, rel)
-	spec = transcode.JobSpec{SourceAbsPath: filepath.Join(a.lib, filepath.FromSlash(rel)), SourceLibraryRel: rel,
-		SourceMTimeNS: fi.ModTime().UnixNano(), SourceSize: fi.Size(), SourceSampleRate: 96000, SourceBits: 24,
-		TargetSampleRate: 48000, TargetBits: 16, Kind: transcode.JobKindOptimize,
-		Quality: transcode.QualityVeryHigh, OutputDir: a.dir}
+	spec = a.spec(t, rel)
 	jobs := make(chan upscaleCandidate, 1)
 	jobs <- upscaleCandidate{spec: spec, needsRun: true}
 	close(jobs)
 	var out bytes.Buffer
-	runUpscaleWorker(context.Background(), &out, a.store, jobs, &done, &failed)
+	runUpscaleWorker(context.Background(), &out, a.store, nil, jobs, &done, &failed)
 	return spec, done, failed, out.String()
 }
 

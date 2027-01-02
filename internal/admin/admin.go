@@ -734,8 +734,7 @@ type Deps struct {
 	// rather than a direct call so a test can stub the arithmetic; not
 	// for import avoidance, since internal/admin does import
 	// internal/transcode for pure functions + consts
-	// (transcode.OutputDirFor, RequiredBytesWithMargin,
-	// DefaultDiskSafetyMargin).
+	// (transcode.OutputDirFor, RequiredFreeBytes, RoomFor).
 	//
 	// WIRED, not ACTIVE: cmd/bridge wires it on every bridge, whatever
 	// `upscale.enabled` says, and the projection endpoint asks

@@ -941,7 +941,7 @@
   scratch volume (`scratchOutput`), and only a refusal `hostOutputFault` names
   is the scratch's. **The on-demand enqueue checks room before it queues**,
   as the batch and the sweep check theirs (`roomForRendition`:
-  `ProjectedSize` and `RequiredBytesWithMargin` on the variants volume,
+  `ProjectedSize` and `RequiredFreeBytes` on the variants volume,
   `RenderScratchBytes` on the scratch volume, and **their sum where the two
   are one volume**, `transcode.SameVolume`, each judged where the probe judges
   it: a DSD render holds its scratch while Stage C writes the rendition;
@@ -1143,6 +1143,76 @@
   `TestSubmitPCMRender_ScratchPreflightGradesTheTempVolume`,
   `TestSubmitOptimizeRefusesASharedVolumeThatFitsEachHoldApart`,
   `TestAutoOptimizeSweepRefusesASharedVolumeThatFitsEachHoldApart`.)
+
+- **A conversion leaves `upscale.minFreeBytes` (1 GiB unless set) free on each
+  disk it writes to: its request asks, and its worker asks again as it starts,
+  counting what the conversions beside it were granted
+  (`transcode.DiskRoom`)** (2027-01-02). A request asked only that its own
+  files fit with 10 % to spare, and nothing held that room for them, so
+  several that were queued one by one could fill a disk together.
+  **`RequiredFreeBytes` is the one answer to how much has to be free**: the
+  projection with its margin, and on top what stays free. It stops at the
+  largest number, and a projection of nothing needs nothing. The batch's
+  pre-flight in both its branches, the on-demand one (`roomOn`), the console's
+  projection and the worker's look ask it, on the copies' volume and on the
+  temporary files', once where the two are one. The console's projection asks
+  of the copies' volume alone, as before. The automatic sweep keeps its own
+  floor for what it queues.
+  **What a worker's look counts.** A `DiskRoom` keeps, per volume, what the
+  running conversions were granted, margins included. A conversion has to fit
+  beside those grants and the floor. What the others have written by then
+  counts twice, which errs on the safe side. It fits and runs; or it waits
+  while others run, and asks again each time one ends; or nothing runs, and it
+  is refused in the request's own words. A smaller one that came later can
+  start before one that waits, so on a disk that is nearly full a large one
+  can wait as long as smaller ones keep coming. The pool's stop ends a wait,
+  and so does the cancel of the job's batch, unless somebody else asked for
+  the job too (`stillWanted`): a phone's request that met the job in flight
+  was told that it is on its way. The live gate is asked again once a job
+  that waited has its room, so a switch that went off during the wait drops
+  it, and until then it counts as undecided in a run of drops. The release is
+  deferred in `processJob`, so every end gives the grant back, a panic too.
+  **The volumes are read with the lock released**: a network disk can take its
+  time, and the others have to be able to end meanwhile. A reading from before
+  another conversion ended is thrown away and taken again, since that one's
+  file may not be in it.
+  **A refusal is the host's fault** (`roomFault`). It strikes no source, it is
+  one warning for the whole outage, and its batch counts it as failed. A wait
+  is no part of the job's time: `startedAt` and the job's deadline begin once
+  it is granted.
+  **The upscale, optimize and render commands run without the pool** and ask
+  the same type, one for a run (`runInRoom`). A refusal there is a FAIL line
+  and counts as one. What other programs write is not counted, another
+  bridge's conversions among them.
+  **The floor holds on a small temporary disk too.** Where the system's
+  temporary directory is kept in memory, often at half of it, a conversion
+  with a temporary file can be refused until `upscale.tempDir` names a larger
+  disk or the number is lowered. The setting's text and `docs/docker.md`,
+  whose compose file mounts such a `/tmp`, say so.
+  **Don't decide room but through `RequiredFreeBytes`, start a conversion
+  without its grant, hold the room's lock across a look at the disk, count a
+  wait as the job's time, or strike a source for a refusal.**
+  (`TestRequiredFreeBytesIsTheSumAndWhatStaysFree`,
+  `TestABatchIsDecidedAtTheByte`, `TestARequestedRenditionIsDecidedAtTheByte`,
+  `TestTheProjectionIsDecidedAtTheByte`,
+  `TestAConversionWaitsWhileTheOnesBesideItHoldItsRoom`,
+  `TestAWaitIsNoPartOfAConversionsTime`,
+  `TestAWaitingConversionFailsOnceTheOthersHaveTakenItsRoom`,
+  `TestAConversionTooLargeForTheDiskFailsAndTheNextOneRuns`,
+  `TestAReadingFromBeforeAnotherEndedIsTakenAgain`,
+  `TestACancelledBatchsConversionEndsWhileItWaits`,
+  `TestAConversionSomebodyElseAskedForOutlivesItsBatch`,
+  `TestARequestAfterTheLastLookIsAJobOfItsOwn`,
+  `TestASwitchTurnedOffDuringTheWaitDropsTheConversion`,
+  `TestThePoolsStopEndsAConversionThatWaits`,
+  `TestAConversionNobodyWantsAnyMoreDoesNotStart`,
+  `TestEveryEndOfAConversionGivesItsRoomBack`,
+  `TestAVolumeThatCannotBeReadRefusesTheConversion`,
+  `TestARefusalIsItsVolumesOutage`,
+  `TestTheCommandsWorkersCountWhatEachOtherWasGranted`,
+  `TestTheRenderCommandsLeaveTheSettingsRoomFree`,
+  `TestServeLeavesTheSettingsRoomFree`.) The record is
+  `ops/engineering-log/2027-01/2027-01-02-root-runs-and-limits--fix-root-runs-and-limits.md`.
 
 - **A NEGATED condition over a LEFT JOIN needs COALESCE, and the sibling terms
   that do not are why it is easy to miss.** `AnalysisCoverage`'s four existing

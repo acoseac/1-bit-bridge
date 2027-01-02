@@ -471,6 +471,11 @@ second entry, since what decides whether the player runs decides whether it is
 exposed on the LAN; `playerOpenHome` alone owns nothing else. A public bridge,
 the hosted shape, refuses all three whatever the list says.
 
+**`customEndpoints` owns `customEndpointsText`** (the same map): the second is
+the textarea form of the first, the one the Settings page sends. A list naming
+`customEndpoints` refuses both forms, and the page hides the box and leaves it
+out of a save. Name `customEndpoints`, never the text form alone.
+
 **Two controls hide themselves without needing the list**, because public mode
 already refuses them outright: `dlnaEnabled` (`startDLNAIfEnabled` returns early
 when `IsPublic` — SSDP multicast has no meaning on a public VPS) and

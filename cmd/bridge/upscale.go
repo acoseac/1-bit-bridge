@@ -741,6 +741,18 @@ func printUpscaleDryRun(stdout io.Writer, candidates []upscaleCandidate) {
 	}
 }
 
+// runInRoom runs one conversion once room has granted it its room on the
+// disk, as serve's pool does: it waits while the conversions beside it hold
+// what it needs, and a refusal is its error, as a failed run's is.
+func runInRoom(ctx context.Context, room *transcode.DiskRoom, spec transcode.JobSpec) (transcode.RunResult, error) {
+	release, err := room.Take(ctx, spec, nil)
+	if err != nil {
+		return transcode.RunResult{}, err
+	}
+	defer release()
+	return transcode.Run(ctx, spec)
+}
+
 // runUpscaleWorker is the body of one sox / DB-upsert goroutine
 // spawned by runUpscaleBatch. Drains `jobsCh`, runs sox, persists the
 // resulting `track_variants` row, bumps the success / failure
@@ -750,6 +762,7 @@ func runUpscaleWorker(
 	ctx context.Context,
 	stderr io.Writer,
 	store *manifest.Store,
+	room *transcode.DiskRoom,
 	jobsCh <-chan upscaleCandidate,
 	doneCount, failCount *uint64,
 ) {
@@ -769,7 +782,7 @@ func runUpscaleWorker(
 		if c.spec.OutputGuard == nil {
 			c.spec.OutputGuard = renditionOutputGuard{store: store}
 		}
-		res, err := transcode.Run(ctx, c.spec)
+		res, err := runInRoom(ctx, room, c.spec)
 		if err != nil {
 			if ctx.Err() == nil {
 				atomic.AddUint64(failCount, 1)
@@ -921,12 +934,15 @@ func runUpscaleBatch(ctx context.Context, stdout, stderr io.Writer, store *manif
 	jobsCh := make(chan upscaleCandidate, p.workers*2)
 	var wg sync.WaitGroup
 	var doneCount, failCount uint64
+	// One for the whole run, so that each worker counts what the others
+	// were granted, and upscale.minFreeBytes stays free.
+	room := transcode.NewDiskRoom(transcode.DiskRoomConfig{MinFree: cfg.Upscale.EffectiveMinFreeBytes})
 
 	for i := 0; i < p.workers; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			runUpscaleWorker(ctx, stderr, store, jobsCh, &doneCount, &failCount)
+			runUpscaleWorker(ctx, stderr, store, room, jobsCh, &doneCount, &failCount)
 		}()
 	}
 

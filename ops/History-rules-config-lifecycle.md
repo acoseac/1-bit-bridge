@@ -4866,6 +4866,51 @@ variables) and `TestTheConsoleTakesAFolderBesideTheOutputFolders`.
   real change of owner needs root. The record is
   `ops/engineering-log/2026-12/2026-12-28-b1834--fix-b1834-update-keeps-owner.md`.
 
+- **Where root updates and the data dir is not root's alone, the update works
+  in a folder of its own beside the program, `.bridge-install-*`, never
+  swept** (2027-01-02). The archive, and the program unpacked from it, wait in
+  a working folder for the checks and the swap. For everybody but root, and on
+  Windows, it is made in the data dir, as before. So it is for root where the
+  data dir, its links followed, is root's and neither its group nor everybody
+  may write to it (`fsutil.DirForRoot`). Otherwise `makeScratchBeside` makes
+  it, at mode 0700, in the directory the program's path leads to, where the
+  swap writes in any case. A data dir that cannot be looked at counts as not
+  root's alone.
+  **Nothing beside the program is ever swept**, since a name does not show
+  whose a folder is, and such a run sweeps nothing in the data dir either.
+  Every way out removes the update's own folder, so only an update that was
+  killed leaves one, which can be deleted by hand.
+  **There is no way back to the data dir.** Where the folder cannot be made,
+  the update ends in one sentence before it downloads anything. A program
+  whose own directory is somebody else's too is updated there all the same, no
+  worse off than before.
+  **One open file goes from the download to the unpacking.**
+  `downloadVerified` hashes the archive as it writes it, goes back to its
+  start and hands on the open file. `extractBridgeBinary` reads that one and
+  opens no path; a zip takes the file and its size. It is closed before the
+  verifier starts and before the folder goes, since Windows renames and
+  deletes no open file. The unpacked program is still opened by its path,
+  which the verifier and the settings check need. `stageForCheck`, the copy
+  across volumes, the swap, the rollback and the program's owner are as they
+  were.
+  `TestAnUpdateByRootWorksInAFolderThatIsRootsAlone`,
+  `TestAnUpdateThatIsNotRootsKeepsTheDataFolder`,
+  `TestTheScratchDirIsInTheDataDirForAnybodyButRoot`,
+  `TestAnUpdateBesideTheProgramRemovesItsOwnFolderAlone`,
+  `TestRootsOwnDataFolderIsSweptAsBefore`,
+  `TestAnUpdateWithNoFolderBesideTheProgramDownloadsNothing`,
+  `TestAWorkingFolderThatCannotBeMadeSaysWhy`,
+  `TestTheInstallTakesTheArchiveItChecked`,
+  `TestTheArchiveUnpackedIsTheOneThatWasChecked`,
+  `TestAnArchiveThatDoesNotUnpackEndsTheInstall`,
+  `TestADownloadThatFailsLeavesItsArchiveClosed` and fsutil's
+  `TestDirForRootIsOneThatRootAloneCanChange`,
+  `TestDirForRootTakesNothingItCannotLookAt`,
+  `TestDirForRootTakesNothingWhoseOwnerItCannotRead` and
+  `TestDirForRootAsksNothingOfAnybodyElse` pin it, with root simulated: none
+  of them runs as root. The record is
+  `ops/engineering-log/2027-01/2027-01-02-root-runs-and-limits--fix-root-runs-and-limits.md`.
+
 - **No refusal, warning or log line of the config path prints a value that
   can hold a secret or text pasted where it does not belong: a password, a
   token, a serial, a URL's credentials, a value a setting refused, an entry

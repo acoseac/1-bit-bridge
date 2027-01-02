@@ -179,14 +179,18 @@ func TestRequiredBytesWithMargin(t *testing.T) {
 // a second copy of the arithmetic here would drift the two apart.
 func TestDiskHasHeadroom_UsesRequiredBytesWithMargin(t *testing.T) {
 	dir := t.TempDir()
-	const projected = math.MaxInt64
-	_, _, err := DiskHasHeadroom(dir, projected, DefaultDiskSafetyMargin, ProbeRoleVariants)
+	// An exabyte: no host has it, and its sum is a number of its own.
+	const projected, minFree = math.MaxInt64 / 8, 3 << 30
+	_, _, err := DiskHasHeadroom(dir, projected, minFree, ProbeRoleVariants)
 	var dskErr *InsufficientDiskSpaceError
 	if !errors.As(err, &dskErr) {
 		t.Fatalf("err = %v, want *InsufficientDiskSpaceError", err)
 	}
-	if want := RequiredBytesWithMargin(projected, DefaultDiskSafetyMargin); dskErr.RequiredBytes != want {
+	if want := RequiredFreeBytes(projected, minFree); dskErr.RequiredBytes != want {
 		t.Errorf("RequiredBytes = %d, want %d (the helper's value)", dskErr.RequiredBytes, want)
+	}
+	if want := RequiredBytesWithMargin(projected, DefaultDiskSafetyMargin) + minFree; dskErr.RequiredBytes != want {
+		t.Errorf("RequiredBytes = %d, want %d: the projection with its margin, and what stays free", dskErr.RequiredBytes, want)
 	}
 }
 
@@ -195,7 +199,7 @@ func TestDiskHasHeadroom_UsesRequiredBytesWithMargin(t *testing.T) {
 // numeric value.
 func TestDiskHasHeadroom_HappyPath(t *testing.T) {
 	dir := t.TempDir()
-	ok, free, err := DiskHasHeadroom(dir, 0, DefaultDiskSafetyMargin, ProbeRoleVariants)
+	ok, free, err := DiskHasHeadroom(dir, 0, 1<<30, ProbeRoleVariants)
 	if err != nil {
 		t.Fatalf("DiskHasHeadroom: %v", err)
 	}
@@ -214,7 +218,7 @@ func TestDiskHasHeadroom_HappyPath(t *testing.T) {
 func TestDiskHasHeadroom_RefusalCarriesError(t *testing.T) {
 	dir := t.TempDir()
 	const projected = math.MaxInt64
-	ok, free, err := DiskHasHeadroom(dir, projected, DefaultDiskSafetyMargin, ProbeRoleVariants)
+	ok, free, err := DiskHasHeadroom(dir, projected, 0, ProbeRoleVariants)
 	if ok {
 		t.Fatalf("ok = true with projected = MaxInt64")
 	}
@@ -236,17 +240,20 @@ func TestDiskHasHeadroom_RefusalCarriesError(t *testing.T) {
 	}
 }
 
-// TestDiskHasHeadroom_NegativeMarginClamped ensures a malformed
-// (negative or NaN) safety margin doesn't underflow the required-
-// bytes calculation and falsely approve a batch.
-func TestDiskHasHeadroom_NegativeMarginClamped(t *testing.T) {
+// TestDiskHasHeadroom_NegativeFloorCountsAsNone ensures a malformed
+// (negative) floor doesn't take anything off the required bytes and
+// falsely approve a batch.
+func TestDiskHasHeadroom_NegativeFloorCountsAsNone(t *testing.T) {
 	dir := t.TempDir()
-	ok, _, err := DiskHasHeadroom(dir, 1, -1.5, ProbeRoleVariants)
+	ok, _, err := DiskHasHeadroom(dir, 1, -1, ProbeRoleVariants)
 	if err != nil {
 		t.Fatalf("DiskHasHeadroom: %v", err)
 	}
 	if !ok {
 		t.Errorf("ok = false; 1 byte projected against any real free space should approve")
+	}
+	if ok, _, err := DiskHasHeadroom(dir, math.MaxInt64/8, math.MinInt64, ProbeRoleVariants); ok || err == nil {
+		t.Errorf("an exabyte fits beside a floor below zero: %v, %v", ok, err)
 	}
 }
 

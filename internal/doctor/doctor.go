@@ -721,13 +721,11 @@ func checkConfigDir(_ context.Context, d Deps) Check {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fail(checkNameConfigDir, dir, "can't create: "+err.Error())
 	}
-	// Touch a temp file to verify write access — MkdirAll's success
+	// Write a temp file to verify write access — MkdirAll's success
 	// isn't proof (the dir could exist read-only).
-	probe := filepath.Join(dir, ".doctor-probe")
-	if err := os.WriteFile(probe, []byte("probe"), 0o600); err != nil {
+	if err := writeProbe(dir, []byte("probe")); err != nil {
 		return fail(checkNameConfigDir, dir, "not writable: "+err.Error())
 	}
-	_ = os.Remove(probe)
 	return ok(checkNameConfigDir, dir)
 }
 
@@ -1909,14 +1907,58 @@ func probeWritable(dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	probe := filepath.Join(dir, ".doctor-probe")
-	f, err := os.OpenFile(probe, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	return writeProbe(dir, nil)
+}
+
+// probeFile is what writeProbe needs of the file it makes.
+type probeFile interface {
+	Name() string
+	Write(p []byte) (int, error)
+	Close() error
+}
+
+// createProbeFile makes writeProbe's file, by os.CreateTemp's rule for
+// pattern. A package var so a test can hand out a file whose write or close
+// fails, or refuse one — the same test-seam convention as listenFunc.
+// Production code MUST NOT mutate it.
+var createProbeFile = func(dir, pattern string) (probeFile, error) {
+	return os.CreateTemp(dir, pattern)
+}
+
+// writeProbe makes a file of its own in dir, writes payload to it where
+// there is any, closes it, and removes that file and no other, also after an
+// error. A close that fails is an error only of a file that was written to.
+//
+// The file's name is a new one each time, and its create refuses one that is
+// taken, so nothing that stands in dir is opened, changed or removed,
+// whatever its name or kind. No error returned here holds that name, which
+// says nothing to whoever reads it; the callers name dir.
+func writeProbe(dir string, payload []byte) error {
+	f, err := createProbeFile(dir, ".doctor-probe-*")
 	if err != nil {
-		return err
+		return withoutProbeName(err)
 	}
-	_ = f.Close()
-	_ = os.Remove(probe)
-	return nil
+	// Runs once the file is closed: Windows removes no open file.
+	defer func() { _ = os.Remove(f.Name()) }()
+	if len(payload) == 0 {
+		_ = f.Close()
+		return nil
+	}
+	_, err = f.Write(payload)
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	return withoutProbeName(err)
+}
+
+// withoutProbeName is err without the path of the probe's file, which an
+// *fs.PathError names: the cause under it.
+func withoutProbeName(err error) error {
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		return pe.Err
+	}
+	return err
 }
 
 // windowsStartupDir resolves the per-user Startup folder. It first asks

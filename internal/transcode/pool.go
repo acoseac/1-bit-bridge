@@ -104,6 +104,11 @@ type Pool struct {
 	// "is this key taken BY ME" are different questions, and only the
 	// second one may authorise a release.
 	inflight map[string]uint64
+	// askedAgain holds the claims of jobs that somebody else asked for too
+	// while they were in flight: Enqueue told them ErrDuplicateInflight, so
+	// they count on the one job. Guarded by p.mu; stillWanted reads it, and
+	// finishJob takes the claim out.
+	askedAgain map[uint64]struct{}
 	// claimSeq issues those generations. Guarded by p.mu; pre-incremented
 	// so the first claim is 1 and a map miss (0) never matches.
 	claimSeq uint64
@@ -261,6 +266,15 @@ type Pool struct {
 	// nothing. Guarded by its own mutex: wired once after construction.
 	outputGuardMu sync.RWMutex
 	outputGuard   OutputGuard
+
+	// diskRoom grants each job its room on the disks it writes to as a
+	// worker starts it (disk_room.go). Nil asks nothing. batchLive answers
+	// whether a job's batch still tracks it, the Coordinator's answer, and
+	// is asked while the job waits there. Both guarded by one mutex of
+	// their own: wired once after construction.
+	diskRoomMu sync.RWMutex
+	diskRoom   *DiskRoom
+	batchLive  func(uuid.UUID) bool
 
 	// sourceRescan asks for the directory of a source that changed after
 	// its row was written to be read again (SetSourceRescan): a job whose
@@ -480,6 +494,7 @@ func NewPool(store *manifest.Store, workers, queueCap int) *Pool {
 		upscaleJobs:  make(chan poolJob, queueCap),
 		queueCap:     queueCap,
 		inflight:     make(map[string]uint64),
+		askedAgain:   make(map[uint64]struct{}),
 		activeJobs:   make([]atomic.Pointer[ActiveJob], workers),
 		stopCtx:      stopCtx,
 		stopCancel:   stopCancel,
@@ -544,7 +559,8 @@ func (p *Pool) Enqueue(spec JobSpec) error {
 		p.mu.Unlock()
 		return ErrPoolClosed
 	}
-	if _, ok := p.inflight[dedup]; ok {
+	if claim, ok := p.inflight[dedup]; ok {
+		p.askedAgain[claim] = struct{}{}
 		p.mu.Unlock()
 		return ErrDuplicateInflight // already queued or running
 	}
@@ -721,6 +737,84 @@ func (p *Pool) currentOutputGuard() OutputGuard {
 	p.outputGuardMu.RLock()
 	defer p.outputGuardMu.RUnlock()
 	return p.outputGuard
+}
+
+// SetDiskRoom wires (or, with nil, removes) what grants each job its room on
+// the disks it writes to as a worker starts it (disk_room.go). Race-safe; in
+// practice set once during cmd/bridge wiring.
+func (p *Pool) SetDiskRoom(r *DiskRoom) {
+	p.diskRoomMu.Lock()
+	p.diskRoom = r
+	p.diskRoomMu.Unlock()
+}
+
+// setBatchLive is how a Coordinator answers for its batches. Nil-safe on the
+// pool, as the Coordinator's other uses of its pool are.
+func (p *Pool) setBatchLive(live func(uuid.UUID) bool) {
+	if p == nil {
+		return
+	}
+	p.diskRoomMu.Lock()
+	p.batchLive = live
+	p.diskRoomMu.Unlock()
+}
+
+// recheckRoom has the jobs that wait for room ask again, for a batch that
+// was cancelled while one of its own waited. Nil-safe on the pool too.
+func (p *Pool) recheckRoom() {
+	if p == nil {
+		return
+	}
+	p.diskRoomMu.RLock()
+	room := p.diskRoom
+	p.diskRoomMu.RUnlock()
+	room.Recheck()
+}
+
+// takeRoom asks for job's room. Where the jobs beside it hold it, it waits
+// here until one of them ends; the pool's stop ends the wait, and so does
+// the cancel of job's batch, unless somebody else asked for the job too.
+// waited is whether it had to.
+func (p *Pool) takeRoom(job poolJob) (release func(), waited bool, err error) {
+	p.diskRoomMu.RLock()
+	room, live := p.diskRoom, p.batchLive
+	p.diskRoomMu.RUnlock()
+	release, err = room.Take(p.stopCtx, job.spec, func() bool {
+		waited = true // Take asks this of a job that has no room yet, and of no other
+		return job.spec.BatchID == uuid.Nil || live == nil || live(job.spec.BatchID) || p.stillWanted(job)
+	})
+	return release, waited, err
+}
+
+// stillWanted reports whether somebody beside job's own batch counts on it.
+// A no gives the claim back in the same section, so a request that comes
+// after it is a job of its own and not a duplicate of one that never runs.
+func (p *Pool) stillWanted(job poolJob) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if _, ok := p.askedAgain[job.claim]; ok {
+		return true
+	}
+	p.releaseDedupLocked(job.dedup, job.claim)
+	return false
+}
+
+// refusedRoomEnd is the end of a job takeRoom answered with err: uncounted
+// while the pool stops, nothing to tell where its batch was cancelled, and
+// otherwise a failure in err's own words, which the host's outage report
+// says once (output_fault.go) and which strikes no source.
+func (p *Pool) refusedRoomEnd(spec JobSpec, err error) jobEnd {
+	if p.closed.Load() {
+		return jobEnd{}
+	}
+	if errors.Is(err, errNoLongerWanted) {
+		return jobEnd{outcome: outcomeUnwanted}
+	}
+	msg := redactSoxErr(err.Error(), spec)
+	if fault, ok := unwritableOutput(err); ok {
+		p.outputs.fail(fault, spec.SourceLibraryRel, msg)
+	}
+	return failedEnd(msg)
 }
 
 // albumSurveyTimeout widens a job's deadline by the album survey its render
@@ -1340,6 +1434,9 @@ func variantFailureWriteCtx(jobCtx context.Context) (context.Context, context.Ca
 // job a worker took while the live gate of its kind was closed: it did not
 // run either, so it is neither done nor failed, but it is counted on its own
 // and announced as dropped, because its batch is still waiting on it.
+// outcomeUnwanted is a job whose batch was cancelled while it waited for
+// room on its disk: it did not run, no counter has a place for it, and its
+// batch counts no more.
 type jobOutcome int
 
 const (
@@ -1347,6 +1444,7 @@ const (
 	outcomeDone
 	outcomeFailed
 	outcomeDropped
+	outcomeUnwanted
 )
 
 // jobEnd is what one exit of processJob decided, applied by its deferred
@@ -1400,13 +1498,18 @@ func failedEnd(errMsg string) jobEnd {
 // The success exit reads it not at all — its row has committed, so it
 // counts and announces even during shutdown, and Stop drains the event.
 //
-// The live gate is asked right after the stop check, once, with the job's
-// own spec, before anything runs or shows on the worker grid: a job taken
-// while its gate is closed is dropped (outcomeDropped). The tail gives its
+// The live gate is asked right after the stop check, with the job's own
+// spec, before anything runs or shows on the worker grid, and once more of a
+// job that had to wait for its room: a job whose gate is closed at either is
+// dropped (outcomeDropped). The tail gives its
 // claim back and announces it as dropped, so a batch can drain and the
 // next request or sweep for the pair is accepted. A drop is decided while
 // the pool is not stopping, so it counts and announces even if Stop lands
 // before the tail, as the success exit does.
+//
+// The room on its disks is asked for next, and held until the job has ended,
+// a panic included; the tail runs after it was given back. A wait there
+// shows on no worker and is no part of the job's time or of its deadline.
 func (p *Pool) processJob(workerID int, job poolJob) {
 	// `startedAt` feeds durationSeconds on every failure / completion
 	// path so the Coordinator's rolling-throughput average sees the
@@ -1455,6 +1558,19 @@ func (p *Pool) processJob(workerID int, job poolJob) {
 		return
 	}
 	if !p.gateOpen(job.spec) {
+		end = jobEnd{outcome: outcomeDropped}
+		return
+	}
+
+	release, waited, err := p.takeRoom(job)
+	startedAt = time.Now().UTC()
+	if err != nil {
+		end = p.refusedRoomEnd(job.spec, err)
+		return
+	}
+	defer release()
+	// The wait for room can be long, and the gate may have closed in it.
+	if waited && !p.gateOpen(job.spec) {
 		end = jobEnd{outcome: outcomeDropped}
 		return
 	}
@@ -1790,6 +1906,8 @@ func (p *Pool) announce(job poolJob, end jobEnd, startedAt time.Time) {
 			droppedAt: time.Now().UTC(),
 			batchID:   job.spec.BatchID,
 		})
+	case outcomeUnwanted:
+		// Its batch has ended: the state change below says all there is.
 	default:
 		return
 	}
@@ -1947,8 +2065,9 @@ func redactSoxErr(s string, spec JobSpec) string {
 // (p.drops.Drop), so the drop that ends a run of drops has written the
 // run's line before it is counted (dropburst.Tracker says why the two
 // sections stay apart). A job that never reached a decision (shutdown, a
-// panic before the gate) leaves the undecided count here, in the counting
-// section, and so ends a run it was the last undecided job of.
+// panic before the gate, no room on its disk) leaves the undecided count
+// here, in the counting section, and so ends a run it was the last undecided
+// job of.
 func (p *Pool) finishJob(workerID int, job poolJob, outcome jobOutcome, decided bool) {
 	p.activeJobs[workerID].Store(nil)
 	if outcome == outcomeDropped {
@@ -1958,6 +2077,7 @@ func (p *Pool) finishJob(workerID int, job poolJob, outcome jobOutcome, decided 
 	var endedRun uint64
 	p.mu.Lock()
 	p.releaseDedupLocked(job.dedup, job.claim)
+	delete(p.askedAgain, job.claim)
 	if !decided {
 		endedRun = p.drops.PassedOverLocked()
 	}

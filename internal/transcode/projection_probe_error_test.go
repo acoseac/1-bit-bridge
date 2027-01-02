@@ -85,7 +85,7 @@ func TestNoRoomNamesTheDirectorysRoleAndKeepsItsNumbers(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	ok, _, err := DiskHasHeadroom(dir, math.MaxInt64/4, DefaultDiskSafetyMargin, ProbeRoleVariants)
+	ok, _, err := DiskHasHeadroom(dir, math.MaxInt64/4, 0, ProbeRoleVariants)
 	if ok {
 		t.Fatal("DiskHasHeadroom found room for an exabyte")
 	}

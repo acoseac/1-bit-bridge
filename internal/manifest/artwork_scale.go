@@ -25,9 +25,10 @@
 //   - Anything else (GIF, junk, truncated headers) → error; callers skip
 //   - warn exactly as they always did.
 //
-// Source-safety caps (`localArtMaxSourcePixels` / `localArtMaxSourceAxisPx`)
-// reject forged tiny-file/huge-dimension payloads BEFORE the pixel decode
-// (the `processCoverImage` precedent in internal/admin/handlers_covers.go).
+// Source-safety caps (`localArtMaxSourceBytes` / `localArtMaxSourceAxisPx`,
+// both asked by `overSourceCaps`) refuse a picture that is too large to
+// decode by its header, BEFORE the pixel decode (the `processCoverImage`
+// precedent in internal/admin/handlers_covers.go).
 // An over-cap JPEG falls back to VERBATIM passthrough — before this module
 // those bytes were stored as-is, so refusing them now would regress a
 // previously-served (if oversized) cover to a grey tile. An over-cap PNG is
@@ -35,8 +36,9 @@
 // verbatim PNG write would put PNG bytes behind an image/jpeg label.
 //
 // The package-level decode semaphore (`artDecodeSem`, cap 1) bounds peak
-// decode memory to ONE RGBA matrix (~192 MB at the 48 MP cap) regardless
-// of how many scanner workers or the rescale one-shot run concurrently.
+// decode memory to ONE decoded picture (192 MB, `localArtMaxSourceBytes`)
+// regardless of how many scanner workers or the rescale one-shot run
+// concurrently.
 // Decodes are once-per-unique-cover (the folder-art single-flight + the
 // SHA-256 stat-before-write dedupe), so the serialization costs nothing
 // in steady state. HOLD IT ACROSS DECODE+ENCODE ONLY, never across file
@@ -50,6 +52,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
 	"image/jpeg"
 	_ "image/png" // register the PNG decoder for image.Decode / DecodeConfig
 
@@ -81,16 +84,38 @@ const localArtJPEGQuality = 82
 // before any pixel matrix is allocated.
 const localArtMaxSourceAxisPx = 16000
 
-// localArtMaxSourcePixels caps the TOTAL decoded pixel count (~48 MP ≈
-// 192 MB RGBA). The per-axis cap alone still admits a 16000×16000 source
-// (~1 GB RGBA); a highly-compressible PNG encodes those dimensions in a
-// tiny body — an OOM vector on a RAM-constrained host. 48 MP is far above
-// any real cover scan (a 6000×8000 booklet page fits).
-const localArtMaxSourcePixels = 48 * 1000 * 1000
+// localArtMaxSourceBytes caps what a source's pixels take once decoded
+// (decodedBytesPerPixel). The per-axis cap alone still admits a 16000×16000
+// source (~1 GB RGBA), more than a small host has to spare. 192 MB is 48 MP
+// at four bytes a pixel, far above any real cover scan (a 6000×8000 booklet
+// page fits), and 24 MP where a channel has 16 bits.
+const localArtMaxSourceBytes = 192 * 1000 * 1000
+
+// decodedBytesPerPixel is what the cap counts for each pixel of a source
+// whose header names the colour model m: eight where a channel has 16 bits,
+// and four for every other. 16-bit grey counts eight although a plain one
+// takes two: with a transparent shade it decodes to four channels of 16
+// bits, and the header doesn't say so. 8-bit grey and a palette take a byte
+// a pixel and still count four: a smaller count would let larger pictures in.
+func decodedBytesPerPixel(m color.Model) int64 {
+	switch m {
+	case color.RGBA64Model, color.NRGBA64Model, color.Gray16Model, color.Alpha16Model:
+		return 8
+	}
+	return 4
+}
+
+// overSourceCaps reports whether the source with the header cfg is too large
+// to decode: too long on one side, or too many bytes of pixels. It is the one
+// place that decides it.
+func overSourceCaps(cfg image.Config) bool {
+	return cfg.Width > localArtMaxSourceAxisPx || cfg.Height > localArtMaxSourceAxisPx ||
+		int64(cfg.Width)*int64(cfg.Height)*decodedBytesPerPixel(cfg.ColorModel) > localArtMaxSourceBytes
+}
 
 // artDecodeSem serializes cover decodes package-wide (see the module
-// docblock: cap 1 bounds peak decode memory to one RGBA matrix; hold per
-// decode+encode only, never across file I/O).
+// docblock: cap 1 bounds peak decode memory to one decoded picture; hold
+// per decode+encode only, never across file I/O).
 var artDecodeSem = make(chan struct{}, 1)
 
 // pngMagic is the 4-byte PNG signature prefix (\x89PNG). GIF and
@@ -156,9 +181,7 @@ func scaleLocalArtworkImpl(data []byte, forceReencode bool, maxDim int) ([]byte,
 	if cfg.Width <= 0 || cfg.Height <= 0 {
 		return nil, errArtworkNotDecodable
 	}
-	overCaps := cfg.Width > localArtMaxSourceAxisPx || cfg.Height > localArtMaxSourceAxisPx ||
-		int64(cfg.Width)*int64(cfg.Height) > localArtMaxSourcePixels
-	if overCaps {
+	if overSourceCaps(cfg) {
 		if isJPEG {
 			// Passthrough: decoding is unsafe at these dimensions, and
 			// these bytes were stored verbatim before scaling existed.
@@ -173,7 +196,7 @@ func scaleLocalArtworkImpl(data []byte, forceReencode bool, maxDim int) ([]byte,
 	}
 
 	// Decode + scale + encode under the package semaphore (cap 1 —
-	// bounds peak to one RGBA matrix; see artDecodeSem).
+	// bounds peak to one decoded picture; see artDecodeSem).
 	artDecodeSem <- struct{}{}
 	defer func() { <-artDecodeSem }()
 

@@ -115,7 +115,7 @@ func TestManagedControlsSurviveClone(t *testing.T) {
 	}
 }
 
-// TestAManagedPlayerSwitchOwnsTheOpenHomeSwitch pins the one implication
+// TestAManagedPlayerSwitchOwnsTheOpenHomeSwitch pins the player's implication
 // between settings (managedSettingImplies, B612): managedSettings naming
 // playerEnabled makes playerOpenHome the control plane's too, for the write
 // path's predicate and in what the console is told, while the narrow
@@ -156,6 +156,35 @@ func TestAManagedPlayerSwitchOwnsTheOpenHomeSwitch(t *testing.T) {
 	for _, f := range []string{"playerEnabled", "playerOpenHome", "playerDevice"} {
 		if d.IsManagedSettingOrImplied(f) {
 			t.Errorf("every control managed: %s is managed too", f)
+		}
+	}
+}
+
+// TestAManagedEndpointListOwnsItsTextForm pins the endpoints' implication:
+// managedSettings naming customEndpoints makes customEndpointsText, the same
+// list as one text, the control plane's too, for the write path's predicate
+// and in what the console is told, while the narrow IsManagedSetting still
+// says the operator did not name it. Another setting implies neither name.
+func TestAManagedEndpointListOwnsItsTextForm(t *testing.T) {
+	both := []string{"customEndpoints", "customEndpointsText"}
+	d := DeploymentConfig{ManagedSettings: []string{"customEndpoints"}}
+	for _, f := range both {
+		if !d.IsManagedSettingOrImplied(f) {
+			t.Errorf("the list is managed, and %s is not", f)
+		}
+	}
+	if got := d.EffectiveManagedSettings(); !slices.Equal(got, both) {
+		t.Errorf("the console is told that %v are managed, want %v", got, both)
+	}
+	if d.IsManagedSetting("customEndpointsText") {
+		t.Error("IsManagedSetting(customEndpointsText) = true: it answers what the operator named")
+	}
+	for _, named := range []string{"playerEnabled", "libraryName"} {
+		other := DeploymentConfig{ManagedSettings: []string{named}}
+		for _, f := range both {
+			if other.IsManagedSettingOrImplied(f) {
+				t.Errorf("only %s is named, and %s is managed too", named, f)
+			}
 		}
 	}
 }
