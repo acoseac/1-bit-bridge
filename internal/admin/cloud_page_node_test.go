@@ -315,7 +315,7 @@ func TestTheCloudPageAsksWhetherThePermissionStands(t *testing.T) { cloudScenari
 // TestTheCloudPageFollowsAQuestionThatIsOut: where the bridge answers that question before it
 // knows, the page reads how things stand, slowly, until the bridge does, and shows an end that
 // comes late without anybody touching the page.
-func TestTheCloudPageFollowsAQuestionThatIsOut(t *testing.T) { cloudScenario(t, 23) }
+func TestTheCloudPageFollowsAQuestionThatIsOut(t *testing.T) { cloudScenario(t, 24) }
 
 // TestLeavingTheCloudPageAndComingBack by the console's own links, which load no page anew:
 // one clock and one set of listeners, and nothing drawn into the other page.

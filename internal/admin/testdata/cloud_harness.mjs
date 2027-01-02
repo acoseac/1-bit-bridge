@@ -1879,9 +1879,11 @@ S.TestTheCloudPageFollowsAQuestionThatIsOut = async () => {
 
   // A page that reads for another reason as well has one clock for both.
   {
-    const [world, , answer] = await late({ copy: copy("running", "a") });
+    const [world, tab, answer] = await late({ copy: copy("running", "a") });
     await answer.go();
+    const clocks = world.clock.of(tab);
     same("beside a copy that runs the page reads as often as ever", (await during(world, MINUTE)).length, looks(30).length);
+    same("and never by two clocks, of which one would outlive the page", clocks, world.clock.of(tab));
     world.copy = over("finished", "a", {});
     await world.pass(2 * SECOND);
     same("and slowly once that is over", await during(world, MINUTE), looks(4));
