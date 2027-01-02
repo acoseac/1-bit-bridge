@@ -41,12 +41,14 @@ type eventEnvelope struct {
 }
 
 // subscriber holds a single connected client's state. Owned by the
-// SSE handler; lifecycle is tied to the request context (handler exit
-// → unsubscribe → channel close).
+// SSE handler, whose exit takes it out of the broker (unsubscribe).
+// Nothing closes its channel but endPairing, which ends a pairing
+// request's own streams.
 type subscriber struct {
 	ch          chan eventEnvelope // buffered; broker writes, handler reads
 	topics      []string           // allowlist (prefix match — "pairing" → "pairing.*")
 	lastEventID string             // SSE Last-Event-ID for replay on reconnect
+	pairingID   string             // the pairing request whose own stream this is (subscribePairing); "" for every other, whatever its topics
 	dropped     atomic.Int64       // count of events dropped since last delivery
 }
 
@@ -358,26 +360,63 @@ func (b *eventBroker) fanoutHeartbeatLocked() {
 // Caller MUST call unsubscribe when the request ends — and MUST NOT call it
 // when subscribe returned an error (there is nothing registered to remove).
 func (b *eventBroker) subscribe(topics []string, lastEventID string, maxPerTopic int) (*subscriber, []eventEnvelope, error) {
-	sub := &subscriber{
-		ch:          make(chan eventEnvelope, subscriberChannelBufferLen),
-		topics:      topics,
-		lastEventID: lastEventID,
-	}
+	return b.add(&subscriber{topics: topics, lastEventID: lastEventID}, maxPerTopic)
+}
+
+// pairingTopic is the topic a pairing request's events are published on.
+func pairingTopic(requestID string) string { return "pairing." + requestID }
+
+// subscribePairing registers a pairing request's own stream: for its topic
+// alone, with nothing replayed, and marked as the request's before the
+// broker holds it, so that endPairing ends it. Refuses and is undone as
+// subscribe is, its cap maxPairingSubscribersPerRequest.
+func (b *eventBroker) subscribePairing(requestID string) (*subscriber, error) {
+	sub, _, err := b.add(&subscriber{
+		topics:    []string{pairingTopic(requestID)},
+		pairingID: requestID,
+	}, maxPairingSubscribersPerRequest)
+	return sub, err
+}
+
+// add is subscribe for a subscriber its caller made, all but the channel.
+func (b *eventBroker) add(sub *subscriber, maxPerTopic int) (*subscriber, []eventEnvelope, error) {
+	sub.ch = make(chan eventEnvelope, subscriberChannelBufferLen)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if len(b.subscribers) >= maxBrokerSubscribers {
 		return nil, nil, errTooManySubscribers
 	}
 	if maxPerTopic > 0 {
-		for _, t := range topics {
+		for _, t := range sub.topics {
 			if b.countExactTopicLocked(t) >= maxPerTopic {
 				return nil, nil, errTooManySubscribers
 			}
 		}
 	}
-	replay := b.replaySinceLocked(lastEventID, topics)
+	replay := b.replaySinceLocked(sub.lastEventID, sub.topics)
 	b.subscribers[sub] = struct{}{}
 	return sub, replay, nil
+}
+
+// endPairing ends the streams that subscribePairing opened on one pairing
+// request, and no other: a /v1/events stream goes on, whatever topics it
+// names. Each is taken out of the broker and its channel closed, and its
+// handler sends what the channel still holds and returns. Both happen in one
+// section of the lock that every send holds, so nothing is sent on a closed
+// channel, and a channel is closed once: a handler leaving by itself comes
+// before (there is no stream to end) or after (nothing is left to take out).
+func (b *eventBroker) endPairing(requestID string) {
+	if requestID == "" {
+		return // the mark of every stream that is no request's own
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for sub := range b.subscribers {
+		if sub.pairingID == requestID {
+			delete(b.subscribers, sub)
+			close(sub.ch)
+		}
+	}
 }
 
 // countExactTopicLocked counts subscribers registered for exactly `topic`.

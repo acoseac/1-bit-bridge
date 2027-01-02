@@ -1,33 +1,38 @@
 package api
 
 import (
+	"net/http"
 	"sync"
 	"time"
 
 	"golang.org/x/time/rate"
 )
 
-// pairingRateLimiter is a per-IP token bucket protecting POST
-// /v1/pairing/requests from spam. Cardinality is one entry per source
-// IP that has issued at least one pairing attempt in the recent past.
-// Memory is bounded by `pairingRateGCInterval` + `pairingRateGCMaxAge`
-// — limiters that haven't been touched in `pairingRateGCMaxAge` are
-// reclaimed on the periodic sweep.
+// pairingRateLimiter is a per-IP token bucket for the two pairing routes
+// that are asked before a device has a token. Each has one of its own, so
+// what an address has used up at one route it still has at the other:
+//
+//   - POST /v1/pairing/requests (Server.pairingRateLimiter) draws from its
+//     own with every request, before it reads the body.
+//   - POST /v1/pairing/redeem (Server.redeemRateLimiter) draws from its own
+//     with every refusal and with nothing else (refuseRedemption).
+//
+// Cardinality is one entry per source IP that has drawn from it in the
+// recent past. Memory is bounded by `pairingRateGCInterval` +
+// `pairingRateGCMaxAge` — limiters that haven't been touched in
+// `pairingRateGCMaxAge` are reclaimed on the periodic sweep.
 //
 // Tuning rationale (burst=5, every 5s):
 //
-//   - Legitimate flow: a fumbling user manually re-tapping Pair while
-//     the previous request is still working. Burst=5 absorbs that
-//     without ever hitting 429.
-//   - Spam flow: a script POSTing in a tight loop hits 429 within
-//     ~5 requests, then sees ~1 success per 5 s. The 16-pending
-//     queue cap (per-bridge, in pairing.Store) still protects against
-//     fanout from many distinct IPs; this limiter prevents any single
-//     IP from burning the operator's admin queue alone.
+//   - A fumbling user manually re-tapping Pair while the previous
+//     request is still working is absorbed by the burst, without ever
+//     hitting 429.
+//   - An address that goes on asking is slowed to one every 5 s. Slowing it
+//     is all the limiter does: the cap on what is pending is pairing.Store's,
+//     one for the whole bridge.
 //
-// The pairing flow is unauthenticated — the pollSecret hash IS the
-// authentication for subsequent polls — so an unauthenticated rate
-// limit at this entry point is the right shape.
+// Neither route can ask for a token, which the device does not have yet, so
+// an address is the one thing there is to limit by.
 type pairingRateLimiter struct {
 	mu         sync.Mutex
 	limiters   map[string]*rateEntry
@@ -35,6 +40,7 @@ type pairingRateLimiter struct {
 	limit      rate.Limit
 	maxAge     time.Duration
 	maxEntries int              // 0 = unbounded (tests)
+	gcEvery    time.Duration    // how often runGC sweeps
 	now        func() time.Time // injectable for tests
 }
 
@@ -77,8 +83,18 @@ func newPairingRateLimiter() *pairingRateLimiter {
 		limit:      rate.Every(pairingRateRefillInterval),
 		maxAge:     pairingRateGCMaxAge,
 		maxEntries: pairingRateMaxEntries,
+		gcEvery:    pairingRateGCInterval,
 		now:        time.Now,
 	}
+}
+
+// writePairingRateLimited is the answer of a pairing route to an address
+// that has used up its allowance there. The Retry-After is one
+// pairingRateRefillInterval.
+func writePairingRateLimited(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "5")
+	writeError(w, http.StatusTooManyRequests, "rate_limited",
+		"too many pairing requests; try again in a few seconds")
 }
 
 // allow returns true if the IP may proceed. The empty-string IP
@@ -168,12 +184,11 @@ func (p *pairingRateLimiter) gcLocked(now time.Time) {
 	}
 }
 
-// runGC starts a background sweeper. Returns a stop function the
-// caller invokes during shutdown. Only called from `New` (production
-// path) — tests construct a limiter directly and drive `gc()`
-// synchronously.
+// runGC sweeps every gcEvery until stop is closed.
+// Server.StartPairingRateLimitGC runs it for each of the two limiters; the
+// limiter's own tests drive `gc()` synchronously.
 func (p *pairingRateLimiter) runGC(stop <-chan struct{}) {
-	t := time.NewTicker(pairingRateGCInterval)
+	t := time.NewTicker(p.gcEvery)
 	defer t.Stop()
 	for {
 		select {

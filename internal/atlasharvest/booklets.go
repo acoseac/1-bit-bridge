@@ -1,6 +1,7 @@
 package atlasharvest
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -57,6 +58,8 @@ type BookletFetchItem struct {
 // by a small disk adapter in cmd/bridge (atomicwrite into
 // <dataDir>/booklets/<mbid>.pdf).
 type BookletFileStore interface {
+	// WriteBooklet stores the whole of r in the place of the release's
+	// booklet. Where r fails it stores nothing, and what was there stays.
 	WriteBooklet(mbid string, r io.Reader) error
 	RemoveBooklet(mbid string) error
 }
@@ -449,8 +452,42 @@ func (c *Client) fetchOneBooklet(ctx context.Context, st State, mbid string, see
 // disappeared between check and fetch (upstream eviction).
 var errBookletGone = errors.New("atlasharvest: booklet gone upstream")
 
+// bookletHeader is what a PDF holds within its first bookletHeaderWithin
+// bytes. Some real files have a few bytes in front of it, and PDF readers look
+// for it within the same stretch.
+const (
+	bookletHeader       = "%PDF-"
+	bookletHeaderWithin = 1024
+)
+
+// errBookletTooLarge is what the read of a booklet past maxBookletBytes gives.
+var errBookletTooLarge = fmt.Errorf("exceeds %d byte cap", maxBookletBytes)
+
+// cappedBooklet is the body of a booklet, and fails where a byte past
+// maxBookletBytes comes: a PDF cut off there would be corrupt. The failure
+// comes while WriteBooklet still reads, so nothing of such a booklet is
+// stored. left begins at the cap and one more.
+type cappedBooklet struct{ left io.LimitedReader }
+
+func capBooklet(body io.Reader) *cappedBooklet {
+	return &cappedBooklet{left: io.LimitedReader{R: body, N: maxBookletBytes + 1}}
+}
+
+func (b *cappedBooklet) Read(p []byte) (int, error) {
+	n, err := b.left.Read(p)
+	if b.left.N <= 0 {
+		return n, errBookletTooLarge
+	}
+	return n, err
+}
+
 // fetchBookletPDF streams one PDF from Atlas into the file store, capped at
 // maxBookletBytes.
+//
+// Nothing reaches the store before the header has been found in the body's
+// first bytes (bookletHeader), and no booklet over the cap is committed. Either
+// is a failed fetch like any other, and the booklet an earlier fetch stored
+// stays.
 //
 // The deadline is c.bulkTimeout(), NOT the ack-sized c.requestTimeout(): this
 // body can legitimately run to 64 MiB, and the deferred cancel must outlive
@@ -466,7 +503,7 @@ func (c *Client) fetchBookletPDF(ctx context.Context, st State, mbid string) err
 	req.Header.Set("Authorization", "Bearer "+st.Token)
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
-		return err
+		return bareRefusal(err)
 	}
 	defer resp.Body.Close()
 	switch {
@@ -478,17 +515,21 @@ func (c *Client) fetchBookletPDF(ctx context.Context, st State, mbid string) err
 		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		return fmt.Errorf("atlas booklet %s: http %d: %s", mbid, resp.StatusCode, strings.TrimSpace(string(snippet)))
 	}
-	// LimitReader at cap+1: a body that still has bytes past the cap is
-	// refused rather than silently truncated (a truncated PDF is corrupt).
-	lr := &io.LimitedReader{R: resp.Body, N: maxBookletBytes + 1}
-	if err := c.BookletFiles.WriteBooklet(mbid, lr); err != nil {
+	body := capBooklet(resp.Body)
+	// Not io.ReadFull: its error for a booklet shorter than this stretch is
+	// the one a transfer that was cut off gives.
+	head, err := io.ReadAll(io.LimitReader(body, bookletHeaderWithin))
+	if err != nil {
 		return err
 	}
-	if lr.N <= 0 {
-		_ = c.BookletFiles.RemoveBooklet(mbid)
-		return fmt.Errorf("atlas booklet %s: exceeds %d byte cap", mbid, maxBookletBytes)
+	if !bytes.Contains(head, []byte(bookletHeader)) {
+		return fmt.Errorf("atlas booklet %s: not a PDF", mbid)
 	}
-	return nil
+	err = c.BookletFiles.WriteBooklet(mbid, io.MultiReader(bytes.NewReader(head), body))
+	if errors.Is(err, errBookletTooLarge) {
+		return fmt.Errorf("atlas booklet %s: %w", mbid, errBookletTooLarge)
+	}
+	return err
 }
 
 // bookletPriority lazily builds the tap-priority channel. The API handler's

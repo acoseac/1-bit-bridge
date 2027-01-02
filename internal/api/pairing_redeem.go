@@ -52,38 +52,33 @@ type pairingRedeemResponse struct {
 // secret, and the secret the CLI printed stopped validating.
 //
 // Every refusal of a code (unknown, used, expired, or naming a token the
-// operator revoked or rotated since) is the same 410, so the endpoint
-// answers nothing about which codes exist. It draws from the per-IP pairing
-// limiter POST /v1/pairing/requests uses.
+// operator revoked or rotated since) is the same answer, so the endpoint
+// answers nothing about which codes exist. Only refusals are limited, by an
+// allowance of this route's own (refuseRedemption): the code is looked up
+// whatever an address has used up, and a good one pairs.
 func (s *Server) pairingRedeem(w http.ResponseWriter, r *http.Request) {
 	if s.pairingCodes == nil {
 		writeError(w, http.StatusNotFound, "pairing_code_not_supported",
 			"this bridge does not issue pairing codes")
 		return
 	}
-	if !s.pairingRateLimiter.allow(clientIP(r)) {
-		w.Header().Set("Retry-After", "5")
-		writeError(w, http.StatusTooManyRequests, "rate_limited",
-			"too many pairing requests; try again in a few seconds")
-		return
-	}
 	var req pairingRedeemRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, pairingRedeemMaxBodyBytes)).Decode(&req); err != nil {
-		writeErrorLog(w, r, http.StatusBadRequest, "bad_request", "body must be {\"code\": \"...\"}", err)
+		s.refuseRedemption(w, r, http.StatusBadRequest, "bad_request", "body must be {\"code\": \"...\"}", err)
 		return
 	}
 	if !pairingcode.ValidShape(req.Code) {
-		writeError(w, http.StatusBadRequest, "bad_request", "code must be the 43-character pairing code")
+		s.refuseRedemption(w, r, http.StatusBadRequest, "bad_request", "code must be the 43-character pairing code", nil)
 		return
 	}
 	tokenID, tokenHash, ok := s.pairingCodes.Take(req.Code)
 	if !ok {
-		writeGonePairingCode(w)
+		s.refuseGoneCode(w, r)
 		return
 	}
 	raw, tok, err := s.store.RotateIfHash(tokenID, tokenHash)
 	if errors.Is(err, auth.ErrNotFound) || errors.Is(err, auth.ErrTokenChanged) {
-		writeGonePairingCode(w)
+		s.refuseGoneCode(w, r)
 		return
 	}
 	if err != nil {
@@ -96,14 +91,28 @@ func (s *Server) pairingRedeem(w http.ResponseWriter, r *http.Request) {
 	// other code that cannot be redeemed; the link's token was dead
 	// already, so the rotation cost nothing.
 	if tok.ExpiresAt != nil && !tok.ExpiresAt.IsZero() && time.Now().After(*tok.ExpiresAt) {
-		writeGonePairingCode(w)
+		s.refuseGoneCode(w, r)
 		return
 	}
 	writeJSON(w, http.StatusOK, pairingRedeemResponse{Token: raw, TokenID: tok.ID})
 }
 
-// writeGonePairingCode is the one answer to a code that cannot be redeemed.
-func writeGonePairingCode(w http.ResponseWriter) {
-	writeError(w, http.StatusGone, "pairing_code_invalid",
-		"this pairing code has expired or was already used; make a new pairing QR in the bridge console")
+// refuseGoneCode refuses a code that cannot be redeemed, whichever reason it
+// has: the caller is told none.
+func (s *Server) refuseGoneCode(w http.ResponseWriter, r *http.Request) {
+	s.refuseRedemption(w, r, http.StatusGone, "pairing_code_invalid",
+		"this pairing code has expired or was already used; make a new pairing QR in the bridge console", nil)
+}
+
+// refuseRedemption is the one way this route refuses a caller. A refusal
+// takes one from the address's allowance, and with none left every refusal is
+// the same 429, so a code whose token is gone is never answered otherwise
+// than one that never was. Nothing else draws from that allowance: not a code
+// that pairs, and not a 500, which is the bridge's own failure.
+func (s *Server) refuseRedemption(w http.ResponseWriter, r *http.Request, status int, code, message string, err error) {
+	if !s.redeemRateLimiter.allow(clientIP(r)) {
+		writePairingRateLimited(w)
+		return
+	}
+	writeErrorLog(w, r, status, code, message, err)
 }

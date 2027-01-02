@@ -5677,11 +5677,11 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 	// pathPrefix).
 	apiSrv.WithUPnPUpstreamPublicProvider(upnpLC.installPublicProvider(cfgHolder, manifestStore))
 
-	// Background sweep for the pairing rate-limiter's per-IP map.
-	// Hourly cadence drops limiters untouched for ≥ 6 h, keeping the
-	// map bounded under high churn (operator deep-links + diverse
-	// client-IP set on the LAN). Stop fn is deferred so the goroutine
-	// exits cleanly on shutdown.
+	// Background sweep for the per-IP maps of the two pairing rate
+	// limiters. Hourly cadence drops limiters untouched for ≥ 6 h,
+	// keeping the maps bounded under high churn (operator deep-links +
+	// diverse client-IP set on the LAN). Stop fn is deferred so the
+	// goroutines exit cleanly on shutdown.
 	stopRLGC := apiSrv.StartPairingRateLimitGC()
 	defer stopRLGC()
 

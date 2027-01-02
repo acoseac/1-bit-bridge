@@ -31,6 +31,28 @@ import (
 // store (for direct Approve/Decline calls).
 func pairingEventsTestSetup(t *testing.T) (*httptest.Server, *auth.Store, *pairing.Store, func()) {
 	t.Helper()
+	f := newPairingEventsFixture(t, pairing.Options{
+		TTL:        pairingTestTTL,
+		Grace:      pairingTestTTL,
+		MaxPending: 4,
+	})
+	return f.hs, f.tokens, f.requests, f.stopBroker
+}
+
+// pairingEventsFixture is a bridge whose pairing store publishes to its
+// event broker, with the server itself for a test that has to reach into it.
+type pairingEventsFixture struct {
+	srv        *Server
+	hs         *httptest.Server
+	tokens     *auth.Store
+	requests   *pairing.Store
+	stopBroker func()
+}
+
+// newPairingEventsFixture is pairingEventsTestSetup over a pairing store made
+// with opts. The token store takes a token back unless opts says what does.
+func newPairingEventsFixture(t *testing.T, opts pairing.Options) pairingEventsFixture {
+	t.Helper()
 	dir := t.TempDir()
 	cfg := &config.Config{
 		LibraryRoots:  []string{dir},
@@ -42,14 +64,12 @@ func pairingEventsTestSetup(t *testing.T) (*httptest.Server, *auth.Store, *pairi
 		t.Fatal(err)
 	}
 
-	pairingStore := pairing.NewStore(pairing.Options{
-		TTL:        pairingTestTTL,
-		Grace:      pairingTestTTL,
-		MaxPending: 4,
-		RevokeToken: func(id string) error {
+	if opts.RevokeToken == nil {
+		opts.RevokeToken = func(id string) error {
 			return authStore.Revoke(id)
-		},
-	})
+		}
+	}
+	pairingStore := pairing.NewStore(opts)
 	t.Cleanup(pairingStore.Close)
 
 	srv := New(cfg, authStore, nil, "AB:CD:EF:01:02:03:FF").WithPairing(pairingStore)
@@ -84,7 +104,7 @@ func pairingEventsTestSetup(t *testing.T) (*httptest.Server, *auth.Store, *pairi
 
 	hs := httptest.NewServer(srv.Handler())
 	t.Cleanup(hs.Close)
-	return hs, authStore, pairingStore, stopBroker
+	return pairingEventsFixture{srv: srv, hs: hs, tokens: authStore, requests: pairingStore, stopBroker: stopBroker}
 }
 
 // createPendingRequest is a small helper that POSTs a pairing

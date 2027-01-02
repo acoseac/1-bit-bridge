@@ -226,13 +226,18 @@ func (s *Server) apiUPnPRescan(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, "rescan_in_flight",
 				"an ingest run is already in flight; try again shortly")
 		default:
+			logger.Error("admin: the upstream UPnP rescan was not started", "err", err)
 			writeError(w, http.StatusInternalServerError, "internal",
-				"the bridge couldn't trigger a rescan: "+err.Error())
+				upnpRescanFailedMsg)
 		}
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]bool{"started": true})
 }
+
+// upnpRescanFailedMsg is the rescan's 500, which names no cause: the log has
+// the error. The page shows it after "Rescan failed: ".
+const upnpRescanFailedMsg = "the bridge couldn't trigger a rescan, and the bridge's log says why"
 
 // Wire-error message constants. Extracted because each one appears in
 // 3-4 handler 404/400 paths and SonarCloud S1192 flags the

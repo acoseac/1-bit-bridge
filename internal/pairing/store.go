@@ -522,8 +522,10 @@ func (s *Store) Poll(id, pollSecret string) (PollResult, error) {
 // Delete removes a request after authenticating via pollSecret. Used by
 // iOS for both user-cancel (Pending) and acknowledgment of token receipt
 // (Approved). Idempotent at the HTTP layer — the handler maps ErrNotFound
-// to 200 (already-deleted is success for an ack). The Store treats
-// ErrNotFound as a real signal so callers can distinguish.
+// to 204 (already-deleted is success for an ack). The Store treats
+// ErrNotFound as a real signal so callers can distinguish: nil means that
+// this call removed the request, and on that alone the handler ends the
+// request's event streams.
 func (s *Store) Delete(id, pollSecret string) error {
 	if pollSecret == "" {
 		return ErrUnauthorized
@@ -546,7 +548,7 @@ func (s *Store) Delete(id, pollSecret string) error {
 	// the delete: stopping the timer + dropping the row here would abort
 	// the retry loop and orphan a still-live token in auth.Store that the
 	// revoke never got to kill. iOS sees ErrNotFound (the request has
-	// effectively expired), which the handler maps to 200 for an ack.
+	// effectively expired), which the handler maps to 204 for an ack.
 	if req.State == StateExpired && req.TokenID != "" {
 		return ErrNotFound
 	}

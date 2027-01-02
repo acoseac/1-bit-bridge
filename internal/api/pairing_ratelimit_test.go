@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -52,9 +53,8 @@ func TestPairingRateLimiter_BurstThenThrottles(t *testing.T) {
 	}
 }
 
-// TestPairingRateLimiter_PerIPIsolation: throttling one IP doesn't
-// affect another. A noisy attacker on IP A can't lock out a
-// legitimate user on IP B.
+// TestPairingRateLimiter_PerIPIsolation: each IP has a bucket of its own,
+// so throttling one doesn't throttle another.
 func TestPairingRateLimiter_PerIPIsolation(t *testing.T) {
 	rl := newPairingRateLimiter()
 	// Burn through A's budget.
@@ -108,6 +108,84 @@ func TestPairingRateLimiter_GCDropsStaleEntries(t *testing.T) {
 		if !rl.allow("4.4.4.4") {
 			t.Fatalf("request %d after GC should be allowed (fresh bucket)", i+1)
 		}
+	}
+}
+
+// TestThePairingSweepCoversBothLimiters starts the sweep as serve does and
+// waits until each of the two limiters has dropped the address it has not
+// heard from. It then holds both in the middle of a sweep, stops them and lets
+// them go one after the other, in either order: the stop returns once the
+// second has come to its end too, and not before.
+func TestThePairingSweepCoversBothLimiters(t *testing.T) {
+	const requests, redemptions = "the requests'", "the redemptions'"
+	for _, order := range [][]string{{requests, redemptions}, {redemptions, requests}} {
+		t.Run(order[0]+" ends first", func(t *testing.T) {
+			srv := newRedeemFixture(t, true).srv
+			limiters := map[string]*pairingRateLimiter{
+				requests:    srv.pairingRateLimiter,
+				redemptions: srv.redeemRateLimiter,
+			}
+			const addr = "10.0.0.1"
+			late := time.Now().Add(2 * pairingRateGCMaxAge)
+			var hold atomic.Bool
+			sweeping := make(chan struct{})
+			letGo := make(map[string]func())
+			for name, rl := range limiters {
+				goOn := make(chan struct{})
+				letGo[name] = sync.OnceFunc(func() { close(goOn) })
+				rl.allow(addr)
+				rl.now = func() time.Time {
+					if hold.Load() {
+						select {
+						case sweeping <- struct{}{}:
+						case <-goOn:
+						}
+						<-goOn
+					}
+					return late
+				}
+				rl.gcEvery = time.Millisecond
+			}
+			stop := sync.OnceFunc(srv.StartPairingRateLimitGC())
+			t.Cleanup(stop)
+			for name, rl := range limiters {
+				awaitTrue(t, 30*time.Second, name+" limiter kept an address it has not heard from", func() bool {
+					rl.mu.Lock()
+					defer rl.mu.Unlock()
+					return len(rl.limiters) == 0
+				})
+			}
+
+			// Before the stop that was registered above.
+			t.Cleanup(letGo[requests])
+			t.Cleanup(letGo[redemptions])
+			hold.Store(true)
+			for range limiters {
+				select {
+				case <-sweeping:
+				case <-time.After(30 * time.Second):
+					t.Fatal("a limiter is not swept any more")
+				}
+			}
+			stopped := make(chan struct{})
+			go func() {
+				defer close(stopped)
+				stop()
+			}()
+			for _, name := range order {
+				select {
+				case <-stopped:
+					t.Errorf("the stop returned while %s limiter was in the middle of a sweep", name)
+				case <-time.After(50 * time.Millisecond): // a stop that waits is never early
+				}
+				letGo[name]()
+			}
+			select {
+			case <-stopped:
+			case <-time.After(30 * time.Second):
+				t.Fatal("the stop did not return after the last sweep")
+			}
+		})
 	}
 }
 

@@ -114,9 +114,9 @@ func (s *Server) pageLogin(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Referrer-Policy", "same-origin")
 	// Framing guard on the login page — DENY + frame-ancestors 'none'
 	// (legacy + modern primitives) refuse embedding by ANY origin,
-	// including same-origin, in BOTH modes (authenticated pages get
-	// the weaker SAMEORIGIN + frame-ancestors 'self' from renderPage,
-	// and only in public mode).
+	// including same-origin, in BOTH modes (the console's own pages
+	// get the weaker SAMEORIGIN + frame-ancestors 'self' from
+	// renderPage).
 	w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
 	w.Header().Set("X-Frame-Options", "DENY")
 	if err := s.loginTmpl.ExecuteTemplate(w, "login", envelope); err != nil {

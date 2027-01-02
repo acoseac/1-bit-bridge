@@ -281,6 +281,41 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   `TestTheDefaultHarvestClientDropsTheTokenLeavingHTTPS`, and
   `internal/authredirect`'s own two tests. B97's log entry named B133 and no
   more while it was unfixed (the rule in the backlog section above).
+- **…and a harvest that began on https stays there: `stayOnHTTPS`, the policy
+  that `authredirect.Guard` asks after its own step, refuses a hop that is
+  not https where the FIRST request of the chain was, with an error that
+  names no address (`errLeftHTTPS`), restates net/http's limit of ten
+  requests, and asks a caller's own policy last** (2027-01-02). A chain that
+  began on plain http, a test's alone, is left to itself, and a redirect to
+  another https address is followed, one in the home network included.
+  net/http returns the refusal inside an error that holds the address, so
+  `doCapped` and the booklet's fetch hand it back bare (`bareRefusal`), an
+  ordinary failure of that exchange. `Guard` itself refuses no change of
+  scheme: that is its rule for the enrich clients too. **Don't refuse in `Guard`, judge a hop
+  by the one before it, return a harvest request's error but through
+  `bareRefusal`, or refuse a private address.**
+  (`TestNoHarvestRequestCarriesItsTokenOntoACleartextHop`,
+  `TestTheFirstRequestOfAChainSaysWhetherItMayLeaveHTTPS`,
+  `TestATickRedirectedOffHTTPSFailsLikeAnyOther`,
+  `TestAHarvestRedirectThatStaysOnHTTPSIsFollowed`,
+  `TestAHarvestChainEndsWithItsTenthRequest`,
+  `TestACallersRedirectPolicyIsAskedAfterTheHarvestsOwn`,
+  `TestTheOtherFailuresOfAHarvestRequestStayAsTheyWere`,
+  `TestARefusedRedirectAfterAShutdownIsTheShutdown`.)
+- **A booklet has to hold `%PDF-` within its first 1024 bytes before anything
+  reaches the store (`bookletHeader`); otherwise it is a failed fetch like
+  any other (`MarkBookletFetchFailed`), and the booklet an earlier fetch
+  stored stays. So it does where the new one is over `maxBookletBytes`:
+  `cappedBooklet` fails while `WriteBooklet` still reads, and a store keeps
+  what it has where its reader fails** (2027-01-02). Some real files have a
+  few bytes in front, and PDF readers look for it within the same stretch.
+  **Don't ask for it at byte 0 alone, or read the first bytes with
+  `io.ReadFull`, whose error for a short file is the one of a transfer that
+  was cut off, or look at the cap once the store has written.**
+  (`TestABookletThatIsNoPDFIsAFailedFetch`,
+  `TestABookletOverTheCapLeavesTheStoredOne`,
+  `TestABookletThatCannotBeReadToItsEndLeavesTheStoredOne`,
+  `TestABookletWhoseHeaderIsWithinItsFirst1024BytesIsStoredWhole`.)
 - **A tick's results cursor and last-submit stamp land only on the base they were computed
   against** (backlog B169, 2026-10-15). `SetCredential` to another base resets
   `ResultCursor` and `LastSubmitAt`, but a results page or a library submit still in flight

@@ -38,9 +38,9 @@ func TestRouteRegistry_everyMutatingRouteIsRateWrite(t *testing.T) {
 		"POST /v1/pairing/requests":      "unauthenticated; own per-IP limiter",
 		"DELETE /v1/pairing/{requestID}": "unauthenticated; own per-IP limiter",
 		// A pairing link's code is redeemed BEFORE the device holds a token
-		// of its own, so it too has no bearer to key a write bucket on, and
-		// it draws from the same per-IP pairing limiter.
-		"POST /v1/pairing/redeem": "unauthenticated; shares the per-IP pairing limiter",
+		// of its own, so it too has no bearer to key a write bucket on. It has
+		// a per-IP limiter of its own, which its refusals alone draw from.
+		"POST /v1/pairing/redeem": "unauthenticated; own per-IP limiter, drawn from by its refusals",
 		// The resolver is a read (where a client fetches a track), and the
 		// signer's own per-library mint limit bounds it, answering its 429.
 		"POST /v1/media-url": "a read that resolves playback; the signer's mint limit bounds it",
