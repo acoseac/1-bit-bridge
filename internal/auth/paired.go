@@ -14,8 +14,13 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 )
 
-// pairingID is the form that Mint gives the id of a paired device.
-var pairingID = regexp.MustCompile(`^[0-9a-f]{12}$`)
+// The forms of a row in tokens.json. Every version of this store has given an id and a
+// hash in these, the first one included, and a new token (Rotate) changes the hash alone,
+// so that the id is no longer its beginning.
+var (
+	pairingID   = regexp.MustCompile(`^[0-9a-f]{12}$`)
+	pairingHash = regexp.MustCompile(`^[0-9a-f]{64}$`)
+)
 
 // IsPairingID reports whether id is spelled as a paired device's, which no
 // upload token's is (IsUploadID).
@@ -40,7 +45,7 @@ const missingWait = 3 * time.Second
 // it back by hand: a second look a few seconds later decides. Every other
 // failure is an ErrPairingsUnreadable and no answer, or ctx's own error. An empty
 // file and a null are such failures, though reload takes them for no pairings,
-// and so is a list with a row that lacks its id or its hash.
+// and so is a list with a row whose id or whose hash is not whole.
 func (s *Store) Paired(ctx context.Context, id string) (name string, there bool, err error) {
 	tokens, err := s.wholeList(ctx)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -88,9 +93,11 @@ func (s *Store) wholeList(ctx context.Context) ([]Token, error) {
 }
 
 // parsePairings reads a whole list of pairings, or says why the file holds none,
-// quoting nothing of it. One row without its id or its hash condemns the list: what
-// is left of a damaged file proves of no pairing that it is gone. A null is no list
-// either, though this store writes one itself where it stops and found no file.
+// quoting nothing of it. One row whose id or hash is missing, or in no form that this
+// store has written, condemns the list: an id that was cut short is missing under its
+// own name, and what is left of a damaged file proves of no pairing that it is gone. A
+// null is no list either, though this store writes one itself where it stops and found
+// no file.
 func parsePairings(data []byte) ([]Token, error) {
 	if !bytes.HasPrefix(bytes.TrimSpace(data), []byte("[")) {
 		return nil, errors.New("the file holds no list")
@@ -100,8 +107,8 @@ func parsePairings(data []byte) ([]Token, error) {
 		return nil, errors.New("the file does not parse")
 	}
 	for i, t := range tokens {
-		if t.ID == "" || t.Hash == "" {
-			return nil, fmt.Errorf("row %d has no id or no hash", i+1)
+		if !IsPairingID(t.ID) || !pairingHash.MatchString(t.Hash) {
+			return nil, fmt.Errorf("row %d has no whole id or no whole hash", i+1)
 		}
 	}
 	return tokens, nil
