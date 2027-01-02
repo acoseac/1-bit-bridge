@@ -59,24 +59,25 @@ func TestTheTrialsWatchGoesRed(t *testing.T) {
 }
 
 // TestCloudCopyTrial is the short form: the two bridges once over the whole way,
-// and once with each kind of trouble. The longest come first, so that the others
-// fill the time beside them.
+// and once with each kind of trouble. It has four lanes of about the same length
+// side by side. Were each trial parallel for itself, a long one could come last,
+// since the order in which they begin is not the one they are written in.
 func TestCloudCopyTrial(t *testing.T) {
 	program := trialProgram(t, trialFolder(t))
-	for _, c := range []struct {
+	for i, lane := range [][]struct {
 		name string
 		run  func(*testing.T, string)
 	}{
-		{"three interruptions", trialInterrupted(1, 2, 3)},
-		{"three more", trialInterrupted(4, 5, 6)},
-		{"a full library", trialFullLibrary},
-		{"no request escapes", trialNothingEscapes},
-		{"the whole way", trialWholeWay},
-		{"names", trialNames},
+		{{"three interruptions", trialInterrupted(1, 2, 3)}},
+		{{"three more", trialInterrupted(4, 5, 6)}},
+		{{"a full library", trialFullLibrary}, {"names", trialNames}},
+		{{"no request escapes", trialNothingEscapes}, {"the whole way", trialWholeWay}},
 	} {
-		t.Run(strings.ReplaceAll(c.name, " ", "_"), func(t *testing.T) {
+		t.Run(fmt.Sprintf("lane_%d", i+1), func(t *testing.T) {
 			t.Parallel()
-			c.run(t, program)
+			for _, c := range lane {
+				t.Run(strings.ReplaceAll(c.name, " ", "_"), func(t *testing.T) { c.run(t, program) })
+			}
 		})
 	}
 }
