@@ -372,6 +372,11 @@ func (c *copying) be(h *copyHead) {
 	log("cloud copy: "+h.words().is, "state", h.State, "reason", h.Reason, "kind", h.Kind, "cause", h.trouble)
 }
 
+// final reports whether s is that the plan does not hold any more, which no resume changes.
+func (s *stopped) final() bool {
+	return slices.Contains([]string{reasonOtherFolders, reasonRestored, reasonOtherSignIn}, s.reason)
+}
+
 // end is what the copy comes to by itself. A press has made another of it, and a
 // stop of the bridge changes nothing.
 func (c *copying) end(ctx context.Context, err error) {
@@ -381,8 +386,8 @@ func (c *copying) end(ctx context.Context, err error) {
 	next := c.own.as(CopyFinished, nil)
 	if err != nil {
 		why, state := because(err), CopyPaused
-		if slices.Contains([]string{reasonOtherFolders, reasonRestored, reasonOtherSignIn}, why.reason) {
-			state = CopyStopped // no resume makes the plan hold again
+		if why.final() {
+			state = CopyStopped
 		}
 		next = c.own.as(state, why)
 	}
@@ -434,23 +439,30 @@ func (c *copying) current() (Library, string, bool) {
 	return lib, lib.Grant, ok && lib.URL == c.head.Library && lib.Grant == c.head.Grant
 }
 
-// held is a copy's hold: the status says meanwhile that the copy waits, and why. However long
-// that takes, it goes on afterwards where it was, and the time counts for no day without a step
-// forward, since it is not the library that it waits for.
+// held is a copy's hold. While nobody can read the pairings the status says that the copy waits,
+// and why, and that time counts for no day without a step forward, since it is not the library
+// that it waits for. However long it has waited and whatever for, it goes on where it was only
+// if its plan still holds: in the middle of a batch nothing else asks for that, and somebody may
+// have taken the library folder out of the bridge meanwhile. Without a wait it does not ask.
 func (c *copying) held(ctx context.Context) error {
-	was, from := c.own, time.Time{}
-	err := c.j.stillPaired(ctx, func() {
-		from = c.now()
-		c.be(was.as(CopyWaiting, &stopped{reason: reasonPairings}))
+	was, waited, from := c.own, false, time.Time{}
+	err := c.j.stillPaired(ctx, func(blind bool) {
+		waited = true
+		if blind && from.IsZero() {
+			from = c.now()
+			c.be(was.as(CopyWaiting, &stopped{reason: reasonPairings}))
+		}
 	})
-	if from.IsZero() || err != nil {
+	if !waited || err != nil {
 		return err
 	}
-	if !c.since.IsZero() {
-		c.since = c.since.Add(c.now().Sub(from))
+	if !from.IsZero() {
+		if !c.since.IsZero() {
+			c.since = c.since.Add(c.now().Sub(from))
+		}
+		c.be(was)
 	}
-	c.be(was)
-	return nil
+	return c.holds(ctx)
 }
 
 // work copies batch by batch until nothing is left. A file that the library has

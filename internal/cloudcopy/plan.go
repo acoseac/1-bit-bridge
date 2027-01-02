@@ -419,7 +419,8 @@ type task struct {
 	halves int                 // the requests made to find what the library cannot read
 	// hold comes before each request to the library and before music is opened: it waits
 	// until the phone whose sign-in this is for is known to be paired (Job.stillPaired), or
-	// answers that ctx has ended.
+	// answers that ctx has ended. A copy's answers too that its plan stopped holding while it
+	// waited (copying.held).
 	hold func(ctx context.Context) error
 	// again comes after the tried-th request in a row that a is no answer to, for
 	// the reason why. It waits, d where the task has nothing better to do, or

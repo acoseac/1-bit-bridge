@@ -74,8 +74,10 @@ type Batch struct {
 	// outcomes down itself, never earlier; the engine never does.
 	SaveRecord func(SessionRecord) error
 	// Hold is asked before every request, nil for a caller with nothing to wait for: it may
-	// take its time, which is no part of the request's, and answers an error once its context
-	// has ended.
+	// take its time, which is no part of the request's. It answers an error once its context
+	// has ended, or where nothing more may be sent, and the run ends there, with that error.
+	// The request that ends the session sends nothing, and goes out all the same for as long
+	// as the context lives.
 	Hold func(context.Context) error
 	// Next is asked before a file is opened to be read for its digest, and before it is
 	// opened to be sent: an error ends the run there, with that error. A look at a file,
@@ -143,7 +145,7 @@ type session struct {
 // Send brings the files of a batch into the library in one upload session. It
 // answers one result for each file, in their order, and nil once every file
 // has its outcome and the library holds nothing that nobody will finish. It
-// answers the context's error where the caller stopped it, or Next's, and a
+// answers the context's error where the caller stopped it, or Hold's or Next's, and a
 // SessionError for everything else; the files without an outcome are unknown then,
 // and the next call goes on from the record. What is found once the caller has
 // stopped it is written down nowhere. A library that cannot just now ends no run:

@@ -248,8 +248,11 @@ func (c *copying) send(ctx context.Context, files []file) error {
 		return c.later(ctx, why.Wait, waiting(why))
 	case KindFull:
 		c.briefly = true
-		room, _ := c.capacity(ctx) // without an answer nobody knows how much is missing
+		room, unknown := c.capacity(ctx) // without an answer nobody knows how much is missing
 		c.briefly = false
+		if because(unknown).final() {
+			return unknown // room would not help: the plan has stopped holding before that question
+		}
 		stops.reason, stops.short = reasonFull, c.short(size(files), room)
 	case KindSignedOut:
 		if why.Cause == wireUnauthorized {

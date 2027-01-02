@@ -101,9 +101,9 @@ func (j *Job) heard() {
 
 // stillPaired comes back once a look after the last doubt has found the pairing of the phone
 // that owns the sign-in, at once where that is the console's or is over, or with ctx's error.
-// cannot, nil for nobody, hears with no lock held that the file cannot be read, the first time
-// that this is so.
-func (j *Job) stillPaired(ctx context.Context, cannot func()) error {
+// waits, nil for nobody, hears with no lock held each time that it has to wait for that, and
+// whether it does since the file cannot be read.
+func (j *Job) stillPaired(ctx context.Context, waits func(blind bool)) error {
 	for ctx.Err() == nil {
 		j.mu.Lock()
 		sure, blind, known := !j.rec.owned() || j.looked == j.doubts && !j.blind, j.blind, j.known
@@ -111,9 +111,8 @@ func (j *Job) stillPaired(ctx context.Context, cannot func()) error {
 		if sure {
 			return nil
 		}
-		if blind && cannot != nil {
-			cannot()
-			cannot = nil
+		if waits != nil {
+			waits(blind)
 		}
 		select {
 		case <-known:

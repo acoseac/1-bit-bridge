@@ -324,7 +324,9 @@ func (s *session) ask(ctx context.Context, method, path string, body []byte, wan
 // while a file was read or a request held, and nothing of this session may go there.
 func (s *session) askOnce(ctx context.Context, method, path string, body []byte, want int, read func(*json.Decoder) error) error {
 	if s.batch.Hold != nil {
-		if err := s.batch.Hold(ctx); err != nil {
+		// The request that ends the session sends nothing, and comes once every file is settled:
+		// it goes out all the same, so that the caller hears what became of them.
+		if err := s.batch.Hold(ctx); err != nil && (method != http.MethodDelete || ctx.Err() != nil) {
 			return err
 		}
 	}
