@@ -37,10 +37,11 @@ const (
 )
 
 // clock is what the goroutines wait by; after idle nothing is ever due. tick is after
-// for the looks at a pairing alone.
+// for the looks at a pairing alone, and most for the longest wait of whoever pressed
+// or asked.
 type clock struct {
-	now         func() time.Time
-	after, tick func(time.Duration) (due <-chan time.Time, stop func() bool)
+	now               func() time.Time
+	after, tick, most func(time.Duration) (due <-chan time.Time, stop func() bool)
 }
 
 func wallClock() clock {
@@ -51,7 +52,7 @@ func wallClock() clock {
 		t := time.NewTimer(d)
 		return t.C, t.Stop
 	}
-	return clock{now: time.Now, after: after, tick: after}
+	return clock{now: time.Now, after: after, tick: after, most: after}
 }
 
 // Job is the bridge's one sign-in and the goroutine that moves it on, with one
@@ -242,9 +243,11 @@ func (j *Job) signOut(by Caller, forget bool) (<-chan struct{}, error) {
 // await waits for c to be closed: for most at the longest, and no longer than ctx
 // or the job lasts.
 func (j *Job) await(ctx context.Context, c <-chan struct{}, most time.Duration) {
+	late, stop := j.clock.most(most)
+	defer stop()
 	select {
 	case <-c:
-	case <-time.After(most):
+	case <-late:
 	case <-ctx.Done():
 	case <-j.done:
 	}

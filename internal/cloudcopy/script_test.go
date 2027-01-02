@@ -306,6 +306,14 @@ type Hands struct {
 
 	look  chan time.Time // the wait before the next look at the pairings, which Free lets none pass of; nil for none
 	every time.Duration  // and how long it is
+
+	patient chan Patience // where given, the longest waits of whoever presses or asks; nil for real ones
+}
+
+// Patience is the longest that one call waits for what comes of its press or its question.
+type Patience struct {
+	Most time.Duration
+	Over chan<- time.Time // ends it
 }
 
 // NewHands is ten minutes before the recorded code runs out.
@@ -369,6 +377,28 @@ func (h *Hands) tick(d time.Duration) (<-chan time.Time, func() bool) {
 		}
 		return true
 	}
+}
+
+// Patient holds the longest wait of whoever presses or asks from now on: each comes out of the
+// channel as its call begins to wait, and ends by the test alone.
+func (h *Hands) Patient() <-chan Patience {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.patient = make(chan Patience, 16)
+	return h.patient
+}
+
+// most is the clock's longest wait, of d, for what comes of a press or a question.
+func (h *Hands) most(d time.Duration) (<-chan time.Time, func() bool) {
+	h.mu.Lock()
+	patient := h.patient
+	h.mu.Unlock()
+	if patient == nil {
+		return wallClock().most(d)
+	}
+	over := make(chan time.Time, 1)
+	patient <- Patience{d, over}
+	return over, func() bool { return true }
 }
 
 // Rig is a bridge's sign-in on a directory of its own, before a scripted

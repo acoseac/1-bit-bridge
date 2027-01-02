@@ -69,7 +69,7 @@ func (r *Rig) begin(ctx context.Context, ended func(), c *client) *Job {
 	if r.missing != nil {
 		r.Phones.SetMissingWaitForTest(r.missing)
 	}
-	return start(ctx, r.Dir, r.Phones, ended, c, clock{now: r.Hands.Now, after: r.Hands.after, tick: r.Hands.tick})
+	return start(ctx, r.Dir, r.Phones, ended, c, clock{now: r.Hands.Now, after: r.Hands.after, tick: r.Hands.tick, most: r.Hands.most})
 }
 
 // Pair pairs a phone called name with the bridge, and answers it as a caller and by its

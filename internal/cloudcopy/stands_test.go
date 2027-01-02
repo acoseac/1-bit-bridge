@@ -27,6 +27,43 @@ func (w waiter) Done() <-chan struct{} {
 	return w.Context.Done()
 }
 
+// inVain has r's caller ask whether the permission stands, which question answers later than
+// anybody waits for it: what the bridge says after those ten seconds.
+func inVain(t *testing.T, r *cloudcopy.Rig, question *cloudcopy.Held) cloudcopy.Status {
+	t.Helper()
+	type answer struct {
+		st  cloudcopy.Status
+		err error
+	}
+	waits, answers := r.Hands.Patient(), make(chan answer, 1)
+	go func() {
+		st, err := r.As(r.By).Stands(t.Context())
+		answers <- answer{st, err}
+	}()
+	wait := cloudcopy.Within(t, waits, "the wait for the answer")
+	cloudcopy.Within(t, question.Here, "the question")
+	if wait.Most != 10*time.Second || len(answers) != 0 {
+		t.Errorf("the answer is waited for %v at the longest, and there are %d before that", wait.Most, len(answers))
+	}
+	r.Hands.Move(wait.Most)
+	wait.Over <- r.Hands.Now()
+	got := cloudcopy.Within(t, answers, "what the bridge says after ten seconds")
+	if got.err != nil {
+		t.Error(got.err)
+	}
+	return got.st
+}
+
+// isOut is whether st says to a page that the question whether the permission stands is out.
+func isOut(t *testing.T, st cloudcopy.Status) bool {
+	t.Helper()
+	var read struct{ Checking bool }
+	if err := json.Unmarshal([]byte(wire(t, st)), &read); err != nil {
+		t.Fatal(err)
+	}
+	return read.Checking
+}
+
 // TestStopThenOpen: somebody ends the bridge's permission in their account, and then opens the
 // page: the bridge asks the account service whether the permission still stands, by the one
 // question that is answered so however long ago the token came. Only the answer that it is over
@@ -95,6 +132,52 @@ func TestStopThenOpen(t *testing.T) {
 			r.Asks("ack", "revoke")
 			vacant(t, r, emptyHere(t), "over", a)
 		})
+		// The answer comes once nobody waits for it any more. Until then the bridge says that the
+		// question is out, to whoever may read of the sign-in, and no reading asks a second one.
+		for _, c := range []struct {
+			name   string
+			answer func(*cloudcopy.Rig) http.HandlerFunc
+			ends   bool
+		}{
+			{"410, over", said("ack, over"), true},
+			{"204", said("ack, again"), false},
+			{"none", func(*cloudcopy.Rig) http.HandlerFunc { return cloudcopy.Lost }, false},
+		} {
+			t.Run(who+"/after fifteen seconds/"+c.name, func(t *testing.T) {
+				r, a := signedIn(t)
+				b, _ := r.Pair(phoneB)
+				question := r.Script.Hold(cloudcopy.PathAck, c.answer(r))
+				told := r.Script.Hold(cloudcopy.PathRevoke, r.Script.Recorded("revoke"))
+				says := func(when string, st cloudcopy.Status, state, reason string, out bool) {
+					t.Helper()
+					if st.State != state || st.Reason != reason || isOut(t, st) != out {
+						t.Errorf("%s the bridge says %s, want %q for %q, and that the question is out: %t", when, wire(t, st), state, reason, out)
+					}
+				}
+				says("after ten seconds", inVain(t, r, question), cloudcopy.StateSignedIn, "", true)
+				r.Hands.Move(5 * time.Second)
+				for _, by := range []cloudcopy.Caller{r.By, cloudcopy.Console()} {
+					says("after fifteen", r.As(by).Status(), cloudcopy.StateSignedIn, "", true)
+				}
+				if got := wire(t, r.As(b).Status()); got != another {
+					t.Errorf("another phone reads %s", got)
+				}
+				close(question.Go)
+				if !c.ends {
+					r.Rests()
+					says("once it is answered", r.As(r.By).Status(), cloudcopy.StateSignedIn, "", false)
+					r.Asks("ack")
+					return
+				}
+				cloudcopy.Within(t, told.Here, "the sign-out")
+				says("once it is answered", r.As(r.By).Status(), cloudcopy.StateEnding, "over", false)
+				close(told.Go)
+				r.Rests()
+				says("at the end", r.As(r.By).Status(), cloudcopy.StateSignedOut, "over", false)
+				r.Asks("ack", "revoke")
+				vacant(t, r, emptyHere(t), "over", a, b)
+			})
+		}
 		t.Run(who+"/ten at once", func(t *testing.T) {
 			r, _ := signedIn(t)
 			question := r.Script.Hold(cloudcopy.PathAck, r.Script.Recorded("ack, again"))

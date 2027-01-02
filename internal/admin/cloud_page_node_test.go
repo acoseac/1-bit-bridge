@@ -312,6 +312,11 @@ func TestTheCloudPageAsksAgainByItself(t *testing.T) { cloudScenario(t, 19) }
 // page shows, also where that is heard beside a press.
 func TestTheCloudPageAsksWhetherThePermissionStands(t *testing.T) { cloudScenario(t, 29) }
 
+// TestTheCloudPageFollowsAQuestionThatIsOut: where the bridge answers that question before it
+// knows, the page reads how things stand, slowly, until the bridge does, and shows an end that
+// comes late without anybody touching the page.
+func TestTheCloudPageFollowsAQuestionThatIsOut(t *testing.T) { cloudScenario(t, 22) }
+
 // TestLeavingTheCloudPageAndComingBack by the console's own links, which load no page anew:
 // one clock and one set of listeners, and nothing drawn into the other page.
 func TestLeavingTheCloudPageAndComingBack(t *testing.T) { cloudScenario(t, 24) }
