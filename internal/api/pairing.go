@@ -24,6 +24,7 @@ const minPairingStreamLifetime = 90 * time.Second
 const (
 	errMsgPairingNotSupported = "this bridge does not support tap-to-pair"
 	errMsgPairingBadSecret    = "missing or invalid poll secret"
+	errMsgPairingUnknown      = "no such pairing request (may have expired or been cleaned up)"
 )
 
 // pairingCreateRequest is the POST /v1/pairing/requests body shape iOS sends.
@@ -98,15 +99,13 @@ func (s *Server) pairingRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	// Per-IP rate limit (burst=5, ~1 req / 5 s steady). The pairing
 	// flow is unauthenticated, so an unauthenticated rate limit at the
-	// entry point is the right shape — a noisy LAN attacker can't
-	// burn through the operator's 16-pending admin queue alone. A
+	// entry point is the right shape. It slows an address down; the cap
+	// on what is pending is pairing.Store's, one for the whole bridge. A
 	// portless RemoteAddr keys on the raw host (see clientIP); only a
 	// genuinely empty RemoteAddr yields "" and falls open (see allow()).
 	ip := clientIP(r)
 	if !s.pairingRateLimiter.allow(ip) {
-		w.Header().Set("Retry-After", "5")
-		writeError(w, http.StatusTooManyRequests, "rate_limited",
-			"too many pairing requests; try again in a few seconds")
+		writePairingRateLimited(w)
 		return
 	}
 	var req pairingCreateRequest
@@ -185,8 +184,7 @@ func (s *Server) pairingPoll(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unauthorized", errMsgPairingBadSecret)
 		return
 	case errors.Is(err, pairing.ErrNotFound):
-		writeError(w, http.StatusNotFound, "unknown_request",
-			"no such pairing request (may have expired or been cleaned up)")
+		writeError(w, http.StatusNotFound, "unknown_request", errMsgPairingUnknown)
 		return
 	case err != nil:
 		writeErrorLog(w, r, http.StatusInternalServerError, "internal",
@@ -228,10 +226,13 @@ func (s *Server) pairingPoll(w http.ResponseWriter, r *http.Request) {
 //
 // Status mapping:
 //   - 200 + SSE stream: authed; state events flow until the client
-//     disconnects or the request's lifecycle ends
+//     disconnects or the request ends: a DELETE removed it
+//     (pairingDelete), or its time and its grace are over. The stream
+//     then just ends, with no event of its own.
 //   - 401: missing/invalid pollSecret
-//   - 404: unknown requestID OR the bridge doesn't have a broker
-//     wired (treated as terminal by iOS — falls back to polling)
+//   - 404: unknown requestID, one that went while the stream was being
+//     opened among them, OR the bridge doesn't have a broker wired
+//     (treated as terminal by iOS — falls back to polling)
 func (s *Server) pairingEvents(w http.ResponseWriter, r *http.Request) {
 	if s.pairing == nil {
 		writeError(w, http.StatusNotFound, "pairing_not_supported", errMsgPairingNotSupported)
@@ -253,8 +254,7 @@ func (s *Server) pairingEvents(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unauthorized", errMsgPairingBadSecret)
 		return
 	case errors.Is(err, pairing.ErrNotFound):
-		writeError(w, http.StatusNotFound, "unknown_request",
-			"no such pairing request (may have expired or been cleaned up)")
+		writeError(w, http.StatusNotFound, "unknown_request", errMsgPairingUnknown)
 		return
 	case err != nil:
 		writeErrorLog(w, r, http.StatusInternalServerError, "internal",
@@ -262,33 +262,28 @@ func (s *Server) pairingEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Same defensive headers as /v1/events — see events.go for the
-	// rationale on Content-Encoding: identity + X-Accel-Buffering: no
-	// (defends against future global gzip middleware and fronting
-	// reverse proxies that buffer response bodies). Connection stays
-	// off HTTP/2 and HTTP/3, which forbid that hop-by-hop field.
-	setEventStreamHeaders(w, r)
-	rc := http.NewResponseController(w)
-
+	s.atPairingStreamStep("subscription")
 	// Scope the subscription to JUST this request's topic. The
 	// prefix-match contract on the broker means "pairing.<id>"
 	// matches exact + any future "pairing.<id>.<subtopic>" without
 	// leaking other in-flight pairing requests' state to this
-	// caller (which only authenticated for THIS request).
-	topic := "pairing." + id
+	// caller (which only authenticated for THIS request). The broker
+	// marks it as the request's own, so that it ends with the request
+	// (pairingDelete).
+	//
 	// Subscribe atomically with respect to the broker's record+fanout
-	// cycle (broker docs at internal/api/event_broker.go:304). The
-	// subscription is armed BEFORE we re-read state, so any transition
-	// that lands in the gap between this subscribe and the re-Poll
-	// below is delivered to our channel instead of being silently
-	// missed. Gemini + Qodo + CodeRabbit all flagged the prior
-	// subscribe-after-Poll shape as a stuck-on-stale-state hazard.
+	// cycle (see eventBroker.subscribe). The subscription is armed
+	// BEFORE we re-read state, so any transition that lands in the gap
+	// between this subscribe and the re-Poll below is delivered to our
+	// channel instead of being silently missed. Subscribing only after
+	// the last look would leave the stream on a state that is no longer
+	// true.
 	//
 	// Capacity: this route authenticates with the pollSecret from an
 	// UNAUTHENTICATED POST /v1/pairing/requests, so one request id must not
 	// authorise unlimited streams — hence the per-topic cap on top of the
 	// broker-global one.
-	sub, _, subErr := s.eventBroker.subscribe([]string{topic}, "", maxPairingSubscribersPerRequest)
+	sub, subErr := s.eventBroker.subscribePairing(id)
 	if subErr != nil {
 		w.Header().Set("Retry-After", "5")
 		writeError(w, http.StatusServiceUnavailable, "unavailable",
@@ -305,10 +300,30 @@ func (s *Server) pairingEvents(w http.ResponseWriter, r *http.Request) {
 	// entirely was the real bug: with no replay buffer behind us, an
 	// approve/decline that fired before subscribe armed would never
 	// reach this client.)
-	if refreshed, pollErr := s.pairing.Poll(id, secret); pollErr == nil {
+	//
+	// It also closes the gap a DELETE can come in: one that was over
+	// before we subscribed found no stream of ours to end, and here its
+	// request is gone. The answer is then the first poll's 404, with no
+	// header of the stream's set yet. A DELETE that comes after this
+	// look finds our stream. Any other error leaves the first poll's
+	// state standing.
+	s.atPairingStreamStep("second look")
+	refreshed, pollErr := s.pairing.Poll(id, secret)
+	if errors.Is(pollErr, pairing.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "unknown_request", errMsgPairingUnknown)
+		return
+	}
+	if pollErr == nil {
 		res = refreshed
 	}
 
+	// Same defensive headers as /v1/events — see events.go for the
+	// rationale on Content-Encoding: identity + X-Accel-Buffering: no
+	// (defends against future global gzip middleware and fronting
+	// reverse proxies that buffer response bodies). Connection stays
+	// off HTTP/2 and HTTP/3, which forbid that hop-by-hop field.
+	setEventStreamHeaders(w, r)
+	rc := http.NewResponseController(w)
 	w.WriteHeader(http.StatusOK)
 	if err := rc.Flush(); err != nil {
 		return
@@ -337,7 +352,7 @@ func (s *Server) pairingEvents(w http.ResponseWriter, r *http.Request) {
 		// would omit the `id:` field entirely per writeEvent's
 		// contract — Gemini caught the comment/code mismatch.)
 		if err := writeEvent(w, eventEnvelope{
-			Topic: topic,
+			Topic: pairingTopic(id),
 			Data:  data,
 			ID:    "0",
 		}); err != nil {
@@ -402,6 +417,13 @@ func (s *Server) pairingEvents(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// atPairingStreamStep runs pairingStreamStep, nil in production.
+func (s *Server) atPairingStreamStep(step string) {
+	if hook := s.pairingStreamStep.Load(); hook != nil {
+		(*hook)(step)
+	}
+}
+
 // pairingDelete handles DELETE /v1/pairing/{requestID}. Used by iOS for
 // both user-cancel and acknowledgment-of-token-receipt. Same auth as Poll.
 //
@@ -409,6 +431,11 @@ func (s *Server) pairingEvents(w http.ResponseWriter, r *http.Request) {
 // already removed it). Maps both ErrNotFound (truly gone or already
 // cleaned up) and the success path to 204 No Content; only auth failures
 // surface as 401.
+//
+// A delete that removed the request ends the streams opened on it
+// (pairingEvents), before it answers. One the store answers ErrNotFound
+// ends none: that is also its answer for a request that is there still,
+// its token just being taken back.
 func (s *Server) pairingDelete(w http.ResponseWriter, r *http.Request) {
 	if s.pairing == nil {
 		writeError(w, http.StatusNotFound, "pairing_not_supported", errMsgPairingNotSupported)
@@ -417,12 +444,15 @@ func (s *Server) pairingDelete(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("requestID")
 	secret := extractBearer(r)
 	err := s.pairing.Delete(id, secret)
+	if err == nil && s.eventBroker != nil {
+		s.eventBroker.endPairing(id)
+	}
 	switch {
 	case errors.Is(err, pairing.ErrUnauthorized):
 		writeError(w, http.StatusUnauthorized, "unauthorized", errMsgPairingBadSecret)
 		return
 	case errors.Is(err, pairing.ErrNotFound), err == nil:
-		// Both paths are success at the wire level — the row is gone
+		// Both paths are success at the wire level — the request is over
 		// either way, which is what iOS wants to confirm.
 		w.WriteHeader(http.StatusNoContent)
 		return

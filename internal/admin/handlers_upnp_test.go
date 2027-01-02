@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/acoseac/1-bit-bridge/internal/logging/loggingtest"
 )
 
 // stubUPnPProvider lets the handler tests pin every branch without
@@ -261,6 +263,38 @@ func TestApiUPnPRescan_GenericErrorMapsTo500(t *testing.T) {
 	s.apiUPnPRescan(w, httptest.NewRequest(http.MethodPost, "/api/upnp/rescan", nil))
 	if w.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d; want 500", w.Code)
+	}
+}
+
+// TestAFailedRescanAnswersInFixedWordsAndIsLogged: the answer is the bridge's
+// own sentence, which the page shows after "Rescan failed: ", and the error's
+// text is in the log alone, on one line.
+func TestAFailedRescanAnswersInFixedWordsAndIsLogged(t *testing.T) {
+	logs := loggingtest.Record(t)
+	srv, _, _ := newTestServer(t)
+	const private = "kept-for-the-log"
+	srv.deps.UPnPUpstream = &stubUPnPProvider{rescanErr: errors.New("cannot rescan: " + private)}
+	req := httptest.NewRequest(http.MethodPost, "/api/upnp/rescan", nil)
+	req.RemoteAddr = "127.0.0.1:54321"
+	req.Host = testConsoleHost
+	rw := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rw, req)
+
+	answer := rw.Body.String()
+	if strings.Contains(answer, private) {
+		t.Errorf("the answer holds the error's text: %s", answer)
+	}
+	var body saveRefusalBody
+	if err := json.Unmarshal([]byte(answer), &body); err != nil {
+		t.Fatalf("decode %q: %v", answer, err)
+	}
+	want := saveRefusalBody{Error: "internal", Message: "the bridge couldn't trigger a rescan, and the bridge's log says why"}
+	if rw.Code != http.StatusInternalServerError || body != want {
+		t.Errorf("answered %d %+v, want 500 %+v", rw.Code, body, want)
+	}
+	requireTheFaultLogged(t, logs, "admin: the upstream UPnP rescan was not started", private)
+	if lines := logs.Carrying(private); len(lines) != 1 {
+		t.Errorf("%d lines hold the error, want one: %q", len(lines), lines)
 	}
 }
 

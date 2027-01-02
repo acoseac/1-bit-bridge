@@ -787,6 +787,12 @@ type AtlasConfig struct {
 	// so a trailing slash or a `https://host/` spelling still matches.
 	// Validated at load as a plain https base URL — the same shape the
 	// handler enforces on the wire value.
+	//
+	// The host is where each request of the harvest begins. A redirect that
+	// stays on https is followed, to another host as well, and the token goes
+	// along only to the same host and its subdomains. One that leaves https is
+	// not followed: that request fails, and is made again as after any other
+	// failure.
 	HarvestBaseURL string `yaml:"harvestBaseUrl,omitempty"`
 	// LyricsEnabled turns on the network lyrics tier: for tracks with no
 	// embedded or sidecar lyrics, the bridge resolves a recording MBID through

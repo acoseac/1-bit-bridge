@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -119,6 +120,7 @@ func (f *fakeBookletSink) DeleteBookletsNotIn(_ context.Context, universe []stri
 type fakeBookletFiles struct {
 	mu      sync.Mutex
 	files   map[string][]byte
+	writes  int // WriteBooklet calls, the ones that stored nothing included
 	removed []string
 }
 
@@ -128,11 +130,12 @@ func newFakeBookletFiles() *fakeBookletFiles {
 
 func (f *fakeBookletFiles) WriteBooklet(mbid string, r io.Reader) error {
 	b, err := io.ReadAll(r)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.writes++
 	if err != nil {
 		return err
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.files[mbid] = b
 	return nil
 }
@@ -313,9 +316,11 @@ func TestBookletFetchRefusesOversizedPDF(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(bookletsCheckResponse{})
 			return
 		}
-		// Stream cap+2 bytes so the LimitedReader detects the overrun.
+		// Stream past the cap. The bytes begin as a PDF does, so it is the
+		// cap that refuses them.
 		w.Header().Set("Content-Type", "application/pdf")
 		chunk := bytes.Repeat([]byte("y"), 1<<20)
+		copy(chunk, "%PDF-")
 		total := 0
 		for total <= maxBookletBytes+1 {
 			if _, err := w.Write(chunk); err != nil {
@@ -330,8 +335,12 @@ func TestBookletFetchRefusesOversizedPDF(t *testing.T) {
 	sink.toFetch = []BookletFetchItem{{ReleaseMBID: rel, Etag: "e"}}
 	files := newFakeBookletFiles()
 	c := bookletTestClient(t, srv, sink, files)
+	logs := captureLogs(c)
 	c.tick(context.Background())
 
+	if want := fmt.Sprintf("exceeds %d byte cap", maxBookletBytes); !strings.Contains(logs.String(), want) {
+		t.Errorf("the failed fetch does not say %q:\n%s", want, logs.String())
+	}
 	if len(sink.fetched) != 0 {
 		t.Errorf("oversized PDF was marked fetched")
 	}
@@ -339,7 +348,7 @@ func TestBookletFetchRefusesOversizedPDF(t *testing.T) {
 	_, present := files.files[rel]
 	files.mu.Unlock()
 	if present {
-		t.Error("oversized PDF left a partial file in the store, want removed")
+		t.Error("oversized PDF left a partial file in the store, want none")
 	}
 }
 

@@ -722,19 +722,17 @@ func TestAShutdownStopsBothSocketsInOneWindowAndBindsNothingAfter(t *testing.T) 
 }
 
 // TestEveryLANResponseRefusesToBeFramed: every answer of the home-network
-// socket, a page, an API answer, the source's 403 and the fence's 503
-// included, says no page may frame it (I6); a loopback page keeps today's
-// headers.
+// socket, a page, a page not found, the sign-in page, an API answer, the
+// source's 403 and the fence's 503 included, says once that no page may
+// frame it (I6); a loopback page says that no other site may.
 func TestEveryLANResponseRefusesToBeFramed(t *testing.T) {
 	r := newLANRig(t, newLANBox(t), nil, nil)
 	check := func(name string, resp *http.Response) {
 		t.Helper()
-		if resp.Header.Get("X-Frame-Options") != "DENY" || resp.Header.Get("Content-Security-Policy") != "frame-ancestors 'none'" {
-			t.Errorf("%s: X-Frame-Options %q, CSP %q", name, resp.Header.Get("X-Frame-Options"), resp.Header.Get("Content-Security-Policy"))
-		}
+		requireFraming(t, name, resp.Header, framedByNobody)
 	}
 	c := r.client("192.168.77.5")
-	for _, path := range []string{"/", "/devices", "/api/console"} {
+	for _, path := range []string{"/", "/devices", "/no/such/page", "/login", "/api/console"} {
 		resp, _, err := c.get(path)
 		if err != nil {
 			t.Fatal(err)
@@ -771,9 +769,7 @@ func TestEveryLANResponseRefusesToBeFramed(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = lresp.Body.Close()
-	if lresp.Header.Get("X-Frame-Options") != "" {
-		t.Errorf("the loopback page gained X-Frame-Options %q", lresp.Header.Get("X-Frame-Options"))
-	}
+	requireFraming(t, "the loopback page", lresp.Header, framedByTheConsole)
 }
 
 // retireCase is one change of the reading that retires the socket.

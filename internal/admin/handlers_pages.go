@@ -51,8 +51,7 @@ var tmplFuncs = template.FuncMap{
 // button (loopback installs have no session to end). upnp.html uses it
 // to render a "Not available on public deployments" panel for the case
 // where the operator bookmarked the URL directly; data.html gates its
-// "never leaves the loopback admin console" copy on it. renderPage
-// itself reads it for the frame-ancestors clickjacking headers.
+// "never leaves the loopback admin console" copy on it.
 type pageData struct {
 	ActiveTab     string
 	ActiveSection string
@@ -219,13 +218,31 @@ func (s *Server) renderPage(w http.ResponseWriter, r *http.Request, active strin
 	s.renderPageStatus(w, r, active, http.StatusOK, data)
 }
 
+// setFramingHeaders has the response say that no other site may show it in a
+// frame: frame-ancestors for current browsers, X-Frame-Options for older ones.
+// Each goes out only where the response has none yet, since the home-network
+// socket's fence says before its handler runs that nothing may frame it, the
+// console itself included. A full CSP remains future work (see the layout.html
+// head note): inline scripts rule out script-src for now.
+func setFramingHeaders(h http.Header) {
+	for _, f := range [...]struct{ name, value string }{
+		{"Content-Security-Policy", "frame-ancestors 'self'"},
+		{"X-Frame-Options", "SAMEORIGIN"},
+	} {
+		if h.Get(f.name) == "" {
+			h.Set(f.name, f.value)
+		}
+	}
+}
+
 // renderPageStatus is renderPage with an explicit status code, for the
 // one page that is not a 200. Each branch writes the status immediately
 // before executing its template and never earlier — WriteHeader freezes
 // the header map, so an early call would silently drop Content-Type,
-// Cache-Control, Vary, the public-mode framing guards, and the three
+// Cache-Control, Vary, the framing headers, and the three
 // X-Bridge-* headers the partial-boost router reads.
 func (s *Server) renderPageStatus(w http.ResponseWriter, r *http.Request, active string, status int, data any) {
+	setFramingHeaders(w.Header())
 	cfg := s.deps.CfgHolder.Load()
 	t, ok := s.pageTmpls[active]
 	if !ok {
@@ -240,18 +257,6 @@ func (s *Server) renderPageStatus(w http.ResponseWriter, r *http.Request, active
 	// is already no-store, but Vary is the correct primitive and costs
 	// nothing.
 	w.Header().Set("Vary", "X-Bridge-Partial")
-	if cfg.IsPublic() {
-		// Clickjacking guard for the internet-facing console:
-		// authenticated pages carry destructive buttons (revoke,
-		// delete-all-variants, restart), and only the /login page
-		// previously sent X-Frame-Options. frame-ancestors is the
-		// modern primitive; XFO SAMEORIGIN covers legacy browsers.
-		// Loopback mode stays as-is, and a full CSP remains future
-		// work (see the layout.html head note) — inline scripts rule
-		// out script-src for now.
-		w.Header().Set("Content-Security-Policy", "frame-ancestors 'self'")
-		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
-	}
 	sources := s.sidebarSources(r)
 	sourceCurrent := false
 	for _, src := range sources {

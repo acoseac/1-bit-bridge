@@ -161,6 +161,22 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   callback won't fire; `Approve`/`Decline` check the wall clock themselves; the
   cert-rotation guard fails CLOSED including on an empty current fingerprint;
   `snapshot()` redacts `RawToken` and `PollHash`.
+- **A pairing request's own streams end with it: a `DELETE` that removed the
+  request closes the streams `GET /v1/pairing/{id}/events` opened on it, by
+  the mark `subscribePairing` sets (`eventBroker.endPairing`), and nothing
+  else, and a stream whose second look, the one made once it is subscribed,
+  finds no request answers the first look's 404 before any header is out**
+  (2027-01-02). The stream ends as it does when its time is over, with no
+  event of its own. **Don't close by topic, which a `/v1/events` stream may
+  name too, or on an `ErrNotFound`, which is also the answer while a token is
+  being taken back, and don't close a channel but in the section of the
+  broker's lock that takes its stream out.**
+  (`TestDeletingAPairingRequestEndsItsOwnStreamsAlone`,
+  `TestADeleteThatRemovesNothingEndsNoPairingStream`,
+  `TestAPairingStreamOpenedBesideTheDeleteIsAnswered404`,
+  `TestAPairingStreamsEndAndItsHandlersLeaveComeInEitherOrder`,
+  `TestEachPairingDecisionReachesAnOpenStreamAsBefore`,
+  `TestAPairingStreamBeginsWithAnApprovalThatCameBesideItsOpening`.)
 - **`onTimer` transitions the row to Expired UNDER the lock before revoking
   out-of-lock** — otherwise a concurrent poll hands iOS a token the revoke then
   destroys. Revoke-then-delete with bounded retry; `Delete` refuses an
@@ -492,10 +508,10 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   LAN device behind one address" — while PROTOCOL.md documented the 429 and
   `pairing.go` enforced it, and `TestPairingCreateQueueFull`'s docblock
   carried the same false claim. The BURST is what makes double-NAT
-  survivable: a fumbling re-tap never reaches it, and a script is bounded
-  below the 16-pending queue it would otherwise fill alone. Don't remove
-  the limiter to match the old prose. The 6-digit code is drawn from
-  `crypto/rand`.
+  survivable: a fumbling re-tap never reaches it. Past it the bucket slows
+  an address down, which is all it does: the cap on what is pending is the
+  whole bridge's. Don't remove the limiter to match the old prose. The
+  6-digit code is drawn from `crypto/rand`.
 - **A pairing link carries a one-time `code`, and the device keeps the token
   the code redeems for, never the link's** (#1052, the 2026-09-23 audit's
   H1). The console's QR and deep link carried the device's long-lived bearer
@@ -519,9 +535,21 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   `TestServeRedeemsThePairingLinksCode` boots the real serve, and both
   halves' negative controls turn only it red. **Take before judging**, the
   login ticket's rule: the code is deleted before its age is read.
-  **Every refusal is the same 410** (unknown, used, expired, token revoked
-  or expired), and the route shares `POST /v1/pairing/requests`' per-IP
-  limiter. `Rotate` keeps `ExpiresAt`, so an expired token is refused
+  **Every refusal of a code is the same 410** (unknown, used, expired, token
+  revoked or expired), **and the route has a per-IP allowance of its own, as
+  large as that of `POST /v1/pairing/requests`, which its refusals alone draw
+  from, the two 400s among them: the code is taken before the allowance is
+  asked, so a good one pairs whatever is left, and with none left every
+  refusal is the same 429** (2027-01-02). `refuseRedemption` is the one way
+  the route refuses, so a code whose token is gone is never answered
+  otherwise than one nobody issued; a 500 takes none. **Don't ask the
+  allowance before the code, refuse but through `refuseRedemption`, or give
+  the two routes one limiter.**
+  (`TestAGoodPairingCodePairsHoweverManyWereRefused`,
+  `TestEachRefusedRedemptionTakesOne`, `TestTheTwoPairingAllowancesAreApart`,
+  `TestARedemptionTheBridgeCannotFinishIsNoRefusal`,
+  `TestThePairingSweepCoversBothLimiters`.)
+  `Rotate` keeps `ExpiresAt`, so an expired token is refused
   rather than handed over to 401 on its first request. **A client that
   understands `code` never falls back to the link's token on a refusal**:
   a copy redeemed first has killed it already, and a device paired with it

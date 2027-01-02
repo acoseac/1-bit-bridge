@@ -225,12 +225,58 @@ func (c *Client) log() *slog.Logger {
 // requestTimeout for the bounded JSON exchanges, bulkTimeout for the two large
 // ones. Mirrors internal/updater's timeout-free download client.
 //
-// It is built over authredirect.Guard, as every client httpClient hands out
-// is: each request sets the bearer token as an explicit Authorization header,
-// and net/http copies that onto a redirect to the same host whatever the
-// scheme, so an https Atlas answering with a redirect to http on its own host
-// had the token sent in the clear (backlog B133).
-var defaultHarvestHTTPClient = authredirect.Guard(&http.Client{Timeout: 0})
+// Its redirects are stayOnHTTPS's, as those of every client httpClient hands
+// out are.
+var defaultHarvestHTTPClient = stayOnHTTPS(&http.Client{Timeout: 0})
+
+// errLeftHTTPS is the harvest's refusal of a redirect away from https. It
+// names no address. net/http hands it back inside an error that does, so both
+// places that send a request take it out of there (bareRefusal).
+var errLeftHTTPS = errors.New("atlasharvest: a redirect away from https was not followed")
+
+// redirectLimit is net/http's own bound on a redirect chain, which a client
+// that sets a policy of its own loses: a chain ends with its tenth request.
+const redirectLimit = 10
+
+// stayOnHTTPS returns a copy of hc for the harvest's requests, whose redirects
+// stay on https once their chain began there. hc itself is never written to.
+//
+// The copy is built over authredirect.Guard, which drops the token from a hop
+// that leaves https, and the policy Guard asks after that refuses the hop
+// (errLeftHTTPS). What counts is the chain's first request: StateStore holds
+// an https base or none, so every chain of the harvest begins on https, and
+// one that began on plain http, which only a test's does, is left alone. A
+// redirect to another https address is followed, one of the home network's
+// included, since an Atlas at home with a valid certificate is a normal setup.
+//
+// Then come net/http's limit on a chain and, last, the policy the caller set
+// on hc, if any.
+func stayOnHTTPS(hc *http.Client) *http.Client {
+	c := *hc
+	callers := c.CheckRedirect
+	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) > 0 && via[0].URL.Scheme == "https" && req.URL.Scheme != "https" {
+			return errLeftHTTPS
+		}
+		if len(via) >= redirectLimit {
+			return errors.New("stopped after 10 redirects")
+		}
+		if callers != nil {
+			return callers(req, via)
+		}
+		return nil
+	}
+	return authredirect.Guard(&c)
+}
+
+// bareRefusal hands back errLeftHTTPS alone where err holds it, and any other
+// error as it is.
+func bareRefusal(err error) error {
+	if errors.Is(err, errLeftHTTPS) {
+		return errLeftHTTPS
+	}
+	return err
+}
 
 const (
 	// defaultHarvestRequestTimeout bounds one small JSON exchange (a submit
@@ -245,11 +291,10 @@ const (
 )
 
 // httpClient is the client every harvest request goes through: the default
-// one, or a copy of the caller's built over authredirect.Guard (the caller's
-// client is never written to, and its own redirect policy is still asked).
+// one, or the copy stayOnHTTPS makes of the caller's.
 func (c *Client) httpClient() *http.Client {
 	if c.HTTP != nil {
-		return authredirect.Guard(c.HTTP)
+		return stayOnHTTPS(c.HTTP)
 	}
 	return defaultHarvestHTTPClient
 }
@@ -744,7 +789,7 @@ func (c *Client) doCapped(loopCtx context.Context, st State, req *http.Request, 
 		if loopCtx.Err() != nil {
 			return loopCtx.Err() // transport lost the abandoned request
 		}
-		return err
+		return bareRefusal(err)
 	}
 	defer resp.Body.Close()
 	switch {

@@ -2,8 +2,11 @@ package atlasharvest
 
 import (
 	"context"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -43,113 +46,194 @@ func (r *authRecorder) requests() []string {
 	return append([]string(nil), r.seen...)
 }
 
-// TestNoHarvestRequestCarriesItsTokenOntoACleartextHop pins backlog B133:
-// every request of the harvest client (the submit and booklet-check POSTs,
-// the results and lyrics GETs, the booklet PDF) sets its bearer token as an
-// explicit Authorization header, and net/http copies that header onto a
-// redirect to the same host whatever the scheme. So an https Atlas answering
-// with a redirect to http on its own host had the token sent in the clear on
-// the second hop. The client is now built over authredirect.Guard, the
-// enrich clients' guard since #1091: the plain hop is followed without the
-// header, while the https hop still carries it.
-func TestNoHarvestRequestCarriesItsTokenOntoACleartextHop(t *testing.T) {
-	const token = "bh-secret-token"
-	legs := []struct {
-		name string
-		run  func(c *Client, st State) error
-	}{
-		{"the submit POST", func(c *Client, st State) error {
-			var out submitResponse
-			return c.postJSON(context.Background(), st, "/v1/atlas/harvest/submit", submitRequest{MBIDs: []string{"a1"}}, &out)
-		}},
-		{"the results GET", func(c *Client, st State) error {
-			var out resultsResponse
-			return c.getJSONCapped(context.Background(), st, "/v1/atlas/harvest/results?since=0&limit=1", &out, resultsDecodeMaxBytes, c.bulkTimeout())
-		}},
-		{"the booklet PDF", func(c *Client, st State) error {
-			return c.fetchBookletPDF(context.Background(), st, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
-		}},
-	}
-	for _, leg := range legs {
-		t.Run(leg.name, func(t *testing.T) {
-			plain := newAuthRecorder(t, false, func(w http.ResponseWriter, _ *http.Request) {
-				w.WriteHeader(http.StatusNotFound)
-			})
-			atlas := newAuthRecorder(t, true, func(w http.ResponseWriter, r *http.Request) {
-				// 307 keeps the method and the body, so a POST is followed as a POST.
-				http.Redirect(w, r, plain.URL+"/moved", http.StatusTemporaryRedirect)
-			})
-			c := &Client{HTTP: atlas.Client(), BookletFiles: newFakeBookletFiles(),
-				RequestTimeout: 5 * time.Second, BulkTimeout: 5 * time.Second}
-			st := State{Token: token, AtlasBaseURL: atlas.URL, ExpiresAt: time.Now().Add(time.Hour)}
+// harvestToken is the bearer token the clients of these tests hold.
+const harvestToken = "test-token"
 
-			_ = leg.run(c, st) // the plain hop answers 404; what matters is what it was sent
-
-			first := atlas.requests()
-			if len(first) != 1 || !strings.HasSuffix(first[0], "Bearer "+token) {
-				t.Fatalf("the https Atlas saw %q, want one request carrying the token", first)
-			}
-			hops := plain.requests()
-			if len(hops) != 1 {
-				t.Fatalf("the plain hop saw %q, want the redirect followed once", hops)
-			}
-			if strings.Contains(hops[0], token) {
-				t.Errorf("the token went to the plain http hop in the clear: %q", hops[0])
-			}
-		})
-	}
-
-	// The https hop keeps it: the guard strips only where the scheme leaves
-	// https, so an Atlas that moves a path on its own origin still
-	// authenticates the request it redirected.
-	t.Run("a redirect that stays on https keeps the token", func(t *testing.T) {
-		var atlas *authRecorder
-		atlas = newAuthRecorder(t, true, func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path != "/moved" {
-				http.Redirect(w, r, atlas.URL+"/moved", http.StatusTemporaryRedirect)
-				return
-			}
-			w.WriteHeader(http.StatusNotFound)
-		})
-		c := &Client{HTTP: atlas.Client(), RequestTimeout: 5 * time.Second, BulkTimeout: 5 * time.Second}
-		st := State{Token: token, AtlasBaseURL: atlas.URL, ExpiresAt: time.Now().Add(time.Hour)}
-		var out resultsResponse
-		_ = c.getJSONCapped(context.Background(), st, "/v1/atlas/harvest/results", &out, resultsDecodeMaxBytes, c.bulkTimeout())
-		got := atlas.requests()
-		if len(got) != 2 || got[1] != "/moved Bearer "+token {
-			t.Errorf("the https hops saw %q, want the second to carry the token", got)
-		}
-	})
+// harvestRequests are the client's six requests, each made as its leg makes
+// it. A recording's is made here by itself: its leg logs a failed answer and
+// goes on, so it hands no error back.
+var harvestRequests = []struct {
+	name, path string
+	run        func(ctx context.Context, c *Client, st State) error
+}{
+	{"the submit", "/v1/atlas/harvest/submit", func(ctx context.Context, c *Client, st State) error {
+		return c.submitAll(ctx, st)
+	}},
+	{"the results", "/v1/atlas/harvest/results", func(ctx context.Context, c *Client, _ State) error {
+		return c.pollResults(ctx)
+	}},
+	{"the booklet check", "/v1/atlas/harvest/booklets/check", func(ctx context.Context, c *Client, st State) error {
+		return c.checkBooklets(ctx, st)
+	}},
+	{"a booklet", "/v1/atlas/release/" + cancelRelease + "/booklet", func(ctx context.Context, c *Client, st State) error {
+		return c.fetchBookletPDF(ctx, st, cancelRelease)
+	}},
+	{"a release's tracks", "/v1/atlas/release/" + cancelRelease + "/tracks", func(ctx context.Context, c *Client, st State) error {
+		_, err := c.fetchReleaseTracks(ctx, st, cancelRelease)
+		return err
+	}},
+	{"a recording", "/v1/atlas/recording/rec-1", func(ctx context.Context, c *Client, st State) error {
+		var out recordingResponse
+		return c.getJSONCapped(ctx, st, "/v1/atlas/recording/rec-1", &out, maxLyricsRecordingBytes, c.requestTimeout())
+	}},
 }
 
-// TestTheDefaultHarvestClientDropsTheTokenLeavingHTTPS pins the production
-// client, which the test above cannot reach (it would not trust the test
-// server's certificate): its redirect policy strips the header from a hop
-// that leaves https and keeps it on one that does not.
+// everyLegDue returns a client over hc whose every leg has something to ask
+// the Atlas at base: an artist to submit, a release to check for a booklet and
+// to fetch one for, and two tracks without lyrics, one known by its release
+// alone and one by its recording.
+func everyLegDue(t *testing.T, base string, hc *http.Client) (*Client, *fakeBookletSink, *fakeBookletFiles) {
+	t.Helper()
+	state := mustOpenState(t, filepath.Join(t.TempDir(), "state.json"))
+	if err := state.SetCredential(harvestToken, base, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	booklets, files := newFakeBookletSink(), newFakeBookletFiles()
+	booklets.universe = []string{cancelRelease}
+	booklets.toFetch = []BookletFetchItem{{ReleaseMBID: cancelRelease, Etag: "etag-1"}}
+	return &Client{
+		State: state, MBIDs: &fakeMBIDs{ids: []string{cancelArtistMBID}}, Sink: &fakeSink{},
+		Booklets: booklets, BookletFiles: files,
+		Lyrics: newFakeSink(
+			LyricsCandidate{Path: "a/1.flac", Title: "One", AlbumMBID: cancelRelease, TrackNumber: 1},
+			LyricsCandidate{Path: "a/2.flac", Title: "Two", TrackMBID: "rec-1"},
+		),
+		LyricsEnabled: func() bool { return true }, LyricsPacing: time.Nanosecond,
+		HTTP: hc, RequestTimeout: 30 * time.Second, BulkTimeout: 30 * time.Second,
+	}, booklets, files
+}
+
+// answerEmpty gives each request of the harvest the least its leg takes: a
+// PDF's first line where a booklet is asked for, and an empty object for the
+// others.
+func answerEmpty(w http.ResponseWriter, r *http.Request) {
+	if strings.HasSuffix(r.URL.Path, "/booklet") {
+		_, _ = io.WriteString(w, "%PDF-1.4\n")
+		return
+	}
+	_, _ = io.WriteString(w, "{}")
+}
+
+// redirectTo answers every request with a redirect to url. 307 keeps the
+// method and the body, so a POST is followed as a POST.
+func redirectTo(url string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, url, http.StatusTemporaryRedirect)
+	}
+}
+
+// TestNoHarvestRequestCarriesItsTokenOntoACleartextHop: an Atlas on https
+// answers each of the client's requests with a redirect to plain http. The
+// request ends there. Nothing arrives at the plain server, and the error is
+// the client's own refusal, which names neither server.
+func TestNoHarvestRequestCarriesItsTokenOntoACleartextHop(t *testing.T) {
+	for _, r := range harvestRequests {
+		t.Run(r.name, func(t *testing.T) {
+			plain := newAuthRecorder(t, false, answerEmpty)
+			atlas := newAuthRecorder(t, true, redirectTo(plain.URL+"/moved"))
+			c, _, _ := everyLegDue(t, atlas.URL, atlas.Client())
+
+			err := r.run(context.Background(), c, c.State.Snapshot())
+
+			if got := plain.requests(); len(got) != 0 {
+				t.Errorf("the plain server saw %q, want nothing", got)
+			}
+			if got, want := atlas.requests(), r.path+" Bearer "+harvestToken; len(got) != 1 || got[0] != want {
+				t.Errorf("the Atlas saw %q, want %q alone", got, want)
+			}
+			if !errors.Is(err, errLeftHTTPS) {
+				t.Fatalf("the request answered %v, want the client's own refusal", err)
+			}
+			for _, srv := range []*authRecorder{atlas, plain} {
+				if host := srv.Listener.Addr().String(); strings.Contains(err.Error(), host) {
+					t.Errorf("the error names %s: %v", host, err)
+				}
+			}
+		})
+	}
+}
+
+// TestAHarvestRedirectThatStaysOnHTTPSIsFollowed: an Atlas may move a request
+// on, to another path of its own or to another host. Each one is followed to
+// its answer, with the token on the Atlas's own host and without it on
+// another, which is net/http's rule.
+func TestAHarvestRedirectThatStaysOnHTTPSIsFollowed(t *testing.T) {
+	for _, to := range []struct {
+		name, base, token string // base is "" for the Atlas's own
+	}{
+		{"the same host", "", "Bearer " + harvestToken},
+		// A test server's client sends example.com to that server.
+		{"another host", "https://example.com", ""},
+	} {
+		for _, r := range harvestRequests {
+			t.Run(to.name+", "+r.name, func(t *testing.T) {
+				atlas := newAuthRecorder(t, true, func(w http.ResponseWriter, r *http.Request) {
+					if strings.HasPrefix(r.URL.Path, "/moved/") {
+						answerEmpty(w, r)
+						return
+					}
+					redirectTo(to.base+"/moved"+r.URL.Path)(w, r)
+				})
+				c, _, _ := everyLegDue(t, atlas.URL, atlas.Client())
+
+				if err := r.run(context.Background(), c, c.State.Snapshot()); err != nil {
+					t.Errorf("the request failed: %v", err)
+				}
+				got := atlas.requests()
+				if len(got) != 2 || got[0] != r.path+" Bearer "+harvestToken || got[1] != "/moved"+r.path+" "+to.token {
+					t.Errorf("the servers saw %q, want the request and then its move with the authorization %q", got, to.token)
+				}
+			})
+		}
+	}
+}
+
+// TestTheDefaultHarvestClientDropsTheTokenLeavingHTTPS asks the production
+// client's own redirect policy, which the tests above do not reach (it would
+// not trust a test server's certificate). A hop that is not https is refused,
+// and has lost its token by then; one that stays on https keeps the token; and
+// a chain ends with its tenth request.
 func TestTheDefaultHarvestClientDropsTheTokenLeavingHTTPS(t *testing.T) {
 	check := defaultHarvestHTTPClient.CheckRedirect
 	if check == nil {
-		t.Fatal("the default harvest client has no redirect policy: net/http copies the token onto a cleartext hop")
+		t.Fatal("the default harvest client has no redirect policy of its own")
 	}
 	if defaultHarvestHTTPClient.Timeout != 0 {
-		t.Fatalf("the guard gave the default client a Timeout (%v); it must stay 0", defaultHarvestHTTPClient.Timeout)
+		t.Fatalf("the default client has a Timeout (%v); it must stay 0", defaultHarvestHTTPClient.Timeout)
 	}
-	first := httptest.NewRequest(http.MethodGet, "https://atlas.example/v1/atlas/harvest/results", nil)
-	first.Header.Set("Authorization", "Bearer bh-secret-token")
+	request := func(url string) *http.Request {
+		r := httptest.NewRequest(http.MethodGet, url, nil)
+		r.Header.Set("Authorization", "Bearer "+harvestToken)
+		return r
+	}
+	first := request("https://atlas.example/v1/atlas/harvest/results")
 	for _, tc := range []struct {
-		hop  string
-		keep bool
+		name, hop string
+		via       int
+		refusal   string
+		keep      bool
 	}{
-		{"http://atlas.example/moved", false},
-		{"https://atlas.example/moved", true},
+		{"away from https", "http://atlas.example/moved", 1, errLeftHTTPS.Error(), false},
+		{"on https", "https://atlas.example/moved", 1, "", true},
+		{"the tenth request", "https://atlas.example/moved", 9, "", true},
+		{"the eleventh request", "https://atlas.example/moved", 10, "stopped after 10 redirects", true},
 	} {
-		hop := httptest.NewRequest(http.MethodGet, tc.hop, nil)
-		hop.Header.Set("Authorization", "Bearer bh-secret-token")
-		if err := check(hop, []*http.Request{first}); err != nil {
-			t.Fatalf("%s: the policy refused the hop: %v", tc.hop, err)
-		}
-		if got := hop.Header.Get("Authorization") != ""; got != tc.keep {
-			t.Errorf("%s: Authorization kept = %v, want %v", tc.hop, got, tc.keep)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			var via []*http.Request
+			for range tc.via {
+				via = append(via, first)
+			}
+			hop := request(tc.hop)
+			refusal := ""
+			if err := check(hop, via); err != nil {
+				refusal = err.Error()
+			}
+			if refusal != tc.refusal {
+				t.Errorf("the policy answered %q, want %q", refusal, tc.refusal)
+			}
+			if got := hop.Header.Get("Authorization") != ""; got != tc.keep {
+				t.Errorf("Authorization kept = %v, want %v", got, tc.keep)
+			}
+		})
 	}
 }

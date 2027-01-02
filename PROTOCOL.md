@@ -2565,7 +2565,7 @@ A code the bridge issues is the unpadded base64url encoding of 32 random bytes: 
 - **`400 bad_request`** — the body is not `{"code": "..."}`, or the code is not shaped like one the bridge issues: exactly 43 unpadded base64url characters that decode to 32 bytes. A 43-character string whose last character carries stray low bits is refused too.
 - **`410 pairing_code_invalid`** — the code is unknown, already redeemed or expired, or its token has since been revoked or has expired. One answer for all of them, so the endpoint reveals nothing about which codes exist. The client shows it (the fix is a new QR) and does NOT fall back to the link's `token`: if a copy of the link was redeemed first, that token no longer works, and a device that paired with it anyway would hold the weaker secret this exchange exists to replace.
 - **`404 pairing_code_not_supported`** — a bridge that issues no codes. Such a bridge never puts `code` in a link.
-- **`429 rate_limited`** with `Retry-After` — the per-IP pairing limiter `POST /v1/pairing/requests` uses.
+- **`429 rate_limited`** with `Retry-After` — the route has a per-IP allowance of its own, which only refusals use up. Once it is used up, every refusal is this answer instead of the `400` or the `410`; a code that is good is never refused for it. (Where the bridge then can't store the new token, the answer is a `500`, and the code is used up: the fix is a new QR.)
 
 `ProtocolVersion` stays `1`: the route and the link's `code` are additive, and a client that predates them ignores `code` and pairs with `token` as before.
 

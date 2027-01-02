@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -1423,10 +1424,10 @@ func TestRenderPage_PublicModeSecurityChrome(t *testing.T) {
 }
 
 // TestRenderPage_LoopbackModeSecurityChromeUnchanged is the loopback-side
-// regression guard: the default deployment sends neither the
-// frame-ancestors headers (a full CSP is documented future work) nor
-// the sign-out button (no session to end), and keeps the owner-visible
-// copy on /data. Without this, a flipped IsPublic gate would pass the
+// regression guard: the default deployment sends the same two framing
+// headers as a public one (a full CSP is documented future work) and no
+// sign-out button (no session to end), and keeps the owner-visible copy
+// on /data. Without this, a flipped IsPublic gate would pass the
 // public-mode test alone.
 func TestRenderPage_LoopbackModeSecurityChromeUnchanged(t *testing.T) {
 	srv, _, _ := newTestServer(t)
@@ -1435,12 +1436,7 @@ func TestRenderPage_LoopbackModeSecurityChromeUnchanged(t *testing.T) {
 	if rw.Code != 200 {
 		t.Fatalf("status = %d; want 200", rw.Code)
 	}
-	if got := rw.Header().Get("Content-Security-Policy"); got != "" {
-		t.Errorf("loopback mode MUST NOT send Content-Security-Policy, got %q", got)
-	}
-	if got := rw.Header().Get("X-Frame-Options"); got != "" {
-		t.Errorf("loopback mode MUST NOT send X-Frame-Options, got %q", got)
-	}
+	requireFraming(t, "loopback mode", rw.Result().Header, framedByTheConsole)
 	if strings.Contains(rw.Body.String(), `id="logout-btn"`) {
 		t.Error("loopback mode MUST NOT render the sign-out button (no session to end)")
 	}
@@ -1469,9 +1465,9 @@ func TestRenderPage_LoopbackModeSecurityChromeUnchanged(t *testing.T) {
 
 // TestPageLogin_FrameAncestorsNoneBothModes pins the login page's
 // stricter framing guard (gemini security-medium on PR #546): unlike
-// renderPage's public-mode-only 'self', the login page refuses framing
-// by ANY origin in BOTH modes — XFO DENY has always been unconditional
-// here, and the CSP frame-ancestors 'none' twin matches it.
+// renderPage's 'self', the login page refuses framing by ANY origin,
+// in BOTH modes — XFO DENY has always been unconditional here, and the
+// CSP frame-ancestors 'none' twin matches it.
 func TestPageLogin_FrameAncestorsNoneBothModes(t *testing.T) {
 	for _, public := range []bool{false, true} {
 		srv, cfg, _ := newTestServer(t)
@@ -1486,12 +1482,7 @@ func TestPageLogin_FrameAncestorsNoneBothModes(t *testing.T) {
 		if rw.Code != 200 {
 			t.Fatalf("public=%v: status = %d; want 200", public, rw.Code)
 		}
-		if got, want := rw.Header().Get("Content-Security-Policy"), "frame-ancestors 'none'"; got != want {
-			t.Errorf("public=%v: Content-Security-Policy = %q, want %q", public, got, want)
-		}
-		if got := rw.Header().Get("X-Frame-Options"); got != "DENY" {
-			t.Errorf("public=%v: X-Frame-Options = %q, want DENY", public, got)
-		}
+		requireFraming(t, fmt.Sprintf("public=%v", public), rw.Result().Header, framedByNobody)
 	}
 }
 

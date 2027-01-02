@@ -128,7 +128,8 @@ type Server struct {
 	updater                UpdaterStatus
 	sessions               SessionTracker
 	pairing                *pairing.Store
-	pairingRateLimiter     *pairingRateLimiter
+	pairingRateLimiter     *pairingRateLimiter          // POST /v1/pairing/requests: every request draws from it
+	redeemRateLimiter      *pairingRateLimiter          // POST /v1/pairing/redeem: only its refusals do
 	pairingCodes           PairingCodeTaker             // nil unless WithPairingCodes wired; POST /v1/pairing/redeem 404s without it
 	certNotAfter           time.Time                    // zero when not wired (test harnesses)
 	leCertNotAfterProvider func() time.Time             // public-mode autocert; nil unless WithLECertExpiry wired
@@ -138,6 +139,7 @@ type Server struct {
 	directMedia            *directmedia.Guard           // nil unless WithDirectMedia wired it: direct media on at serve's start
 	mediaResolver          *directmedia.Resolver        // nil unless the resolver was on at serve's start: POST /v1/media-url, directMediaV1
 	afterResolve           func()                       // a test's: run between serveFile's and mediaURL's resolution and what follows it
+	pairingStreamStep      atomic.Pointer[func(string)] // a test's: run before pairingEvents' "subscription" and before its "second look"
 	upnpRouting            UPnPRoutingLookup            // nil unless WithUPnPRouting wired (UPnP upstream feature)
 	upnpHostResolver       UPnPServerHostResolver       // nil unless WithUPnPHostResolver wired (UPnP upstream feature)
 	upnpProxy              *upnpproxy.Proxy             // cached after both halves are wired; nil otherwise. See refreshUPnPProxy.
@@ -561,6 +563,7 @@ func New(cfg *config.Config, store *auth.Store, mp ManifestProvider, fingerprint
 		resolver:            bridgefs.New(cfg.LibraryRoots),
 		manifest:            mp,
 		pairingRateLimiter:  newPairingRateLimiter(),
+		redeemRateLimiter:   newPairingRateLimiter(),
 		manifestRateLimiter: newTokenRateLimiter(cfg.Limits.Manifest.EffectiveRPM(), cfg.Limits.Manifest.EffectiveBurst()),
 		writeRateLimiter:    newTokenRateLimiter(cfg.Limits.Write.EffectiveRPM(), cfg.Limits.Write.EffectiveBurst()),
 		searchRateLimiter:   newTokenRateLimiter(cfg.Limits.Search.EffectiveRPM(), cfg.Limits.Search.EffectiveBurst()),
@@ -1082,23 +1085,22 @@ func (s *Server) WithUpscaleEnqueuer(e UpscaleEnqueuer) *Server {
 	return s
 }
 
-// StartPairingRateLimitGC kicks off the per-IP rate-limiter's
-// background sweep on a hidden goroutine. Called once from
+// StartPairingRateLimitGC kicks off the background sweep of the two
+// per-IP pairing limiters, each on a hidden goroutine. Called once from
 // `cmd/bridge` after `apiSrv := api.New(...).WithPairing(...)`. The
-// returned func, called on shutdown, signals the goroutine to exit
-// cleanly. Tests don't need to call this — the GC interval is hours,
-// so leaving it idle is harmless, and table-driven tests construct
-// fresh limiters via `New` anyway.
+// returned func, called on shutdown, signals both goroutines to exit
+// cleanly and waits for them. Tests don't need to call this — the GC
+// interval is hours, so leaving it idle is harmless, and table-driven
+// tests construct fresh limiters via `New` anyway.
 func (s *Server) StartPairingRateLimitGC() (stopFn func()) {
 	stop := make(chan struct{})
-	done := make(chan struct{})
-	go func() {
-		s.pairingRateLimiter.runGC(stop)
-		close(done)
-	}()
+	var sweeps sync.WaitGroup
+	for _, l := range []*pairingRateLimiter{s.pairingRateLimiter, s.redeemRateLimiter} {
+		sweeps.Go(func() { l.runGC(stop) })
+	}
 	return func() {
 		close(stop)
-		<-done
+		sweeps.Wait()
 	}
 }
 

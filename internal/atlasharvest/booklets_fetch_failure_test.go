@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -118,6 +119,7 @@ func TestBookletOversizedPDFRecordsAFetchFailure(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "application/pdf")
 		chunk := make([]byte, 1<<20)
+		copy(chunk, "%PDF-") // so that the cap is what refuses it
 		for total := 0; total <= maxBookletBytes+1; total += len(chunk) {
 			if _, err := w.Write(chunk); err != nil {
 				return
@@ -130,9 +132,13 @@ func TestBookletOversizedPDFRecordsAFetchFailure(t *testing.T) {
 	sink.toFetch = []BookletFetchItem{{ReleaseMBID: rel, Etag: "e"}}
 	files := newFakeBookletFiles()
 	c := bookletTestClient(t, srv, sink, files)
+	logs := captureLogs(c)
 
 	c.tick(context.Background())
 
+	if want := fmt.Sprintf("exceeds %d byte cap", maxBookletBytes); !strings.Contains(logs.String(), want) {
+		t.Errorf("the failed fetch does not say %q:\n%s", want, logs.String())
+	}
 	if len(sink.failed) != 1 || sink.failed[0] != rel {
 		t.Fatalf("fetch-failure marks = %v, want [%s] for an over-cap PDF", sink.failed, rel)
 	}
@@ -143,7 +149,7 @@ func TestBookletOversizedPDFRecordsAFetchFailure(t *testing.T) {
 	_, present := files.files[rel]
 	files.mu.Unlock()
 	if present {
-		t.Error("oversized PDF left a partial file, want removed — a truncated PDF is corrupt")
+		t.Error("oversized PDF left a partial file, want none — a truncated PDF is corrupt")
 	}
 }
 
