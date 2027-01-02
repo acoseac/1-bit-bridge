@@ -64,7 +64,8 @@ func TestTheSettingsFormTakesWhatTheBridgeTakes(t *testing.T) {
 	}
 }
 
-// settingsInputs is the named inputs of a rendered Settings page's form.
+// settingsInputs is the named boxes of a rendered Settings page's form, its
+// inputs and its text area.
 func settingsInputs(t *testing.T, page string) []*html.Node {
 	t.Helper()
 	doc, err := html.Parse(strings.NewReader(page))
@@ -75,7 +76,9 @@ func settingsInputs(t *testing.T, page string) []*html.Node {
 	if form == nil {
 		t.Fatal("the page has no settings form")
 	}
-	return railFindAll(form, func(n *html.Node) bool { return n.Data == "input" && railAttr(n, "name") != "" })
+	return railFindAll(form, func(n *html.Node) bool {
+		return (n.Data == "input" || n.Data == "textarea") && railAttr(n, "name") != ""
+	})
 }
 
 // brokenConstraint is the attribute of an input that refuses the value the
@@ -119,12 +122,12 @@ func labelOf(in *html.Node) string {
 }
 
 // settingsFormRun is a rendered form's inputs under the submit handler of
-// initSettings. An input holds what was typed, else its value attribute, which
-// is defaultValue. A control that is not here is one the page did not offer.
-// The steps begin once the page has hidden what the bridge says is managed: the
-// .field around an input, by its number, the one ancestor an input has here.
-// Each save's PATCH goes to the bridge, and what the page hears of it waits for
-// the step that settles that save.
+// initSettings. An input holds what was typed, else defaultValue: its value
+// attribute, or a text area's text. A control that is not here is one the page
+// did not offer. The steps begin once the page has hidden what the bridge says
+// is managed: the .field around an input, by its number, the one ancestor an
+// input has here. Each save's PATCH goes to the bridge, and what the page hears
+// of it waits for the step that settles that save.
 const settingsFormRun = `
 const input = JSON.parse(await (await import("node:fs/promises")).readFile(process.argv[2], "utf8"));
 const fields = input.controls.map(() => ({ hidden: false }));
@@ -248,6 +251,9 @@ func settingsFormSaves(t *testing.T, srv *Server, steps string) ([]settingsFormS
 			"placeholder": railAttr(in, "placeholder"), "disabled": htmlHasAttr(in, "disabled"), "checked": htmlHasAttr(in, "checked")}
 		if c["type"] == "checkbox" {
 			c["defaultValue"] = "on"
+		}
+		if in.Data == "textarea" && in.FirstChild != nil {
+			c["defaultValue"] = in.FirstChild.Data
 		}
 		if field := fieldOf(in); field != nil {
 			if _, seen := fields[field]; !seen {

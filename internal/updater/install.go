@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 	"github.com/acoseac/1-bit-bridge/internal/version"
 )
 
@@ -32,8 +34,10 @@ const verifyTimeout = 2 * time.Minute
 type InstallOptions struct {
 	// DataDir is the bridge's working data directory; the install
 	// path creates a per-attempt scratch dir directly under it
-	// (os.MkdirTemp "install-*") and writes update-state.json here
-	// for boot-time rollback bookkeeping.
+	// (os.MkdirTemp "install-*"), or beside the binary where root
+	// installs and DataDir is not root's alone (makeScratch), and
+	// writes update-state.json here for boot-time rollback
+	// bookkeeping.
 	DataDir string
 
 	// BinaryPath is the absolute path of the running bridge binary
@@ -125,6 +129,11 @@ type InstallOptions struct {
 	// off saved by the console must not land in (backlog B761's round 3):
 	// a test's hold on an install there.
 	holdAfterReread func()
+
+	// holdAfterDownload, nil in production, runs in Install once the archive
+	// at archivePath has its checksum and before it is unpacked: a test's
+	// hold on an install there.
+	holdAfterDownload func(archivePath string)
 }
 
 // Install downloads, verifies, swaps, and arms the rollback marker
@@ -397,29 +406,9 @@ func (u *Updater) install(ctx context.Context, a *admission, opts InstallOptions
 		}
 	}
 
-	// Scratch dir directly under dataDir keeps temp files inside the
-	// bridge's writable area (avoids /tmp permissions surprises on
-	// macOS) and makes cleanup obvious. Each attempt gets its own
-	// MkdirTemp directory — deliberately NO persistent shared parent
-	// (the earlier <DataDir>/updates/ root): unique names mean a
-	// root-run CLI's leftovers (root-owned, 0o700) never block later
-	// attempts by the unprivileged service user, and no cleanup —
-	// including one from a concurrent caller in ANOTHER process (the
-	// CLI can't share the in-process try-lock) — can delete this
-	// attempt's files mid-swap. DataDir itself is MkdirAll'd first to
-	// preserve the old implicit create-if-missing behaviour; its
-	// ownership is already correct for the running user.
-	if err := os.MkdirAll(opts.DataDir, 0o700); err != nil {
-		return status, fmt.Errorf("create scratch: %w", err)
-	}
-	// Opportunistic sweep of dirs abandoned by a killed attempt — see
-	// ReapScratchDirs. Runs here rather than at startup so it also
-	// covers the long-lived-process case, and costs one ReadDir per
-	// install.
-	ReapScratchDirs(opts.DataDir, time.Now())
-	scratch, err := os.MkdirTemp(opts.DataDir, scratchDirPrefix)
+	scratch, err := makeScratch(opts)
 	if err != nil {
-		return status, fmt.Errorf("create scratch: %w", err)
+		return status, err
 	}
 	defer cleanScratch(scratch)
 
@@ -439,10 +428,18 @@ func (u *Updater) install(ctx context.Context, a *admission, opts InstallOptions
 	// connection is bounded by this per-phase deadline instead.
 	dlCtx, cancelDL := context.WithTimeout(ctx, downloadTimeout)
 	defer cancelDL()
-	if _, err := downloadVerified(dlCtx, u.client.downloadClient(),
+	verified, err := downloadVerified(dlCtx, u.client.downloadClient(),
 		archive.BrowserDownloadURL, safeName,
-		checksums.BrowserDownloadURL, archivePath); err != nil {
+		checksums.BrowserDownloadURL, archivePath)
+	if err != nil {
 		return status, fmt.Errorf("download: %w", err)
+	}
+	// Before the scratch dir goes, on every way out: Windows deletes no
+	// open file. The close that counts is the one right after the
+	// unpacking.
+	defer func() { _ = verified.Close() }()
+	if opts.holdAfterDownload != nil {
+		opts.holdAfterDownload(archivePath)
 	}
 
 	binaryName := "bridge"
@@ -450,7 +447,10 @@ func (u *Updater) install(ctx context.Context, a *admission, opts InstallOptions
 		binaryName = "bridge.exe"
 	}
 	extracted := filepath.Join(scratch, binaryName)
-	if err := extractBridgeBinary(archivePath, extracted); err != nil {
+	err = extractBridgeBinary(verified, extracted)
+	// Closed before the verifier and the settings check run anything here.
+	_ = verified.Close()
+	if err != nil {
 		return status, fmt.Errorf("extract: %w", err)
 	}
 
@@ -1147,6 +1147,72 @@ func preflightWritable(binaryPath string) error {
 	return fmt.Errorf("%w (path=%s, cannot delete scratch file: %v)", ErrPathNotWritable, dir, rmErr)
 }
 
+// makeScratch makes the dir one attempt downloads and unpacks in, 0o700, and
+// returns its path. Its caller removes it on every way out (cleanScratch).
+//
+// It is made directly under DataDir, which keeps temp files inside the
+// bridge's writable area (avoids /tmp permissions surprises on macOS) and
+// makes cleanup obvious. Each attempt gets its own MkdirTemp directory —
+// deliberately NO persistent shared parent (the earlier <DataDir>/updates/
+// root): unique names mean a root-run CLI's leftovers (root-owned, 0o700)
+// never block later attempts by the unprivileged service user, and no cleanup
+// — including one from a concurrent caller in ANOTHER process (the CLI can't
+// share the in-process try-lock) — can delete this attempt's files mid-swap.
+// DataDir itself is MkdirAll'd first to preserve the old implicit
+// create-if-missing behaviour; its ownership is already correct for the
+// running user.
+//
+// Where root installs and DataDir is not root's alone (fsutil.DirForRoot),
+// which is how `sudo bridge update` finds a service's, it is made beside the
+// program instead (makeScratchBeside), and nothing is swept in DataDir either.
+func makeScratch(opts InstallOptions) (string, error) {
+	if err := os.MkdirAll(opts.DataDir, 0o700); err != nil {
+		return "", fmt.Errorf("create scratch: %w", err)
+	}
+	dir, ok := fsutil.DirForRoot(opts.DataDir)
+	if !ok {
+		return makeScratchBeside(opts.BinaryPath)
+	}
+	// Opportunistic sweep of dirs abandoned by a killed attempt — see
+	// ReapScratchDirs. Runs here rather than at startup so it also
+	// covers the long-lived-process case, and costs one ReadDir per
+	// install.
+	ReapScratchDirs(dir, time.Now())
+	scratch, err := os.MkdirTemp(dir, scratchDirPrefix)
+	if err != nil {
+		return "", fmt.Errorf("create scratch: %w", err)
+	}
+	return scratch, nil
+}
+
+// makeScratchBeside makes the scratch dir in the directory the program at
+// binaryPath is in, its links followed: where stageForCheck and the swap put
+// the new program too, and where preflightWritable has just made a file.
+// Where it cannot be made there, the install ends, before its download: there
+// is no other place for it. A directory that is somebody else's as well, a
+// program in the service user's own folder, is taken as it is: the update is no
+// worse off there than it was in DataDir.
+//
+// Nothing there is ever swept, since a name does not show whose a dir is. Only
+// an update that was killed, or one that could not remove it, leaves one,
+// `.bridge-install-` and a number, which can be deleted by hand.
+func makeScratchBeside(binaryPath string) (string, error) {
+	dir, err := filepath.EvalSymlinks(filepath.Dir(binaryPath))
+	if err == nil {
+		var scratch string
+		if scratch, err = os.MkdirTemp(dir, besideScratchPrefix); err == nil {
+			return scratch, nil
+		}
+	}
+	// The cause alone: the path in it ends in a number nobody chose.
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		err = pe.Err
+	}
+	return "", fmt.Errorf("the update could not make its working folder beside the program, in %s: %w; nothing was downloaded or installed",
+		filepath.Dir(binaryPath), err)
+}
+
 // cleanScratch wipes one attempt's scratch dir so disk doesn't
 // accumulate failed-download leftovers. Each attempt removes only its
 // own MkdirTemp directory so a concurrent attempt's files survive a
@@ -1158,6 +1224,10 @@ func cleanScratch(scratch string) {
 // scratchDirPrefix is the MkdirTemp prefix for a per-attempt scratch
 // dir. Shared by the creator and the reaper so the two can't drift.
 const scratchDirPrefix = "install-"
+
+// besideScratchPrefix is scratchDirPrefix for a dir made beside the program,
+// which no reaper looks for.
+const besideScratchPrefix = ".bridge-install-"
 
 // scratchReapAge is how long an `install-*` dir must have gone
 // untouched before ReapScratchDirs treats it as abandoned. Generous:

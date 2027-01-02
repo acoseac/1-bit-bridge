@@ -328,6 +328,7 @@ saved, and the variable sets the setting again at the next start.
 | `BRIDGE_DISABLE_HTTP3` | `disableHttp3` | Set to `true` to bypass UDP listeners. |
 | `BRIDGE_LIBRARY_ROOTS` | `libraryRoots` | Colon-separated list. Example: `/library:/library2`. |
 | `BRIDGE_UPSCALE_ENABLED` | `upscale.enabled` | `true`/`false`. Enables offline PCM upscaling + CarPlay-optimize. Uses the bundled audio toolchain — see [Audio features](#audio-features-upscale--analysis). |
+| `BRIDGE_UPSCALE_MIN_FREE_BYTES` | `upscale.minFreeBytes` | How many bytes every conversion leaves free on the disk of the copies and on the one of its temporary files (`/tmp`, unless `upscale.tempDir` names another folder), 1073741824 (1 GiB) when unset. One that would leave less is refused. |
 | `BRIDGE_ANALYSIS_ENABLED` | `analysis.enabled` | `true`/`false`. Enables waveform / loudness / key-tempo analysis. Same toolchain. |
 | `BRIDGE_FINGERPRINT_ENABLED` | `fingerprint.enabled` | `true`/`false`. Enables the acoustic-fingerprinting fallback for tracks whose tags are too poor to match on text. Needs the two AcoustID keys below as well. |
 | `ACOUSTID_API_KEY` | `fingerprint.apiKey` | AcoustID application key, which names the program that asks. Free, from [acoustid.org/new-application](https://acoustid.org/new-application). Secret — keep it out of version control. |
@@ -595,7 +596,10 @@ useful complementary throttle on top.
 > Optional hygiene: `/tmp` can be a `tmpfs`, but conversions may need more
 > room than it has. While sox writes a copy under `variantsDir`, it also
 > keeps a scratch file in `/tmp`: about 460 MB for five minutes of stereo
-> at 192 kHz, twice that at 384 kHz, for each worker. `upscale.tempDir`
+> at 192 kHz, twice that at 384 kHz, for each worker. 1 GiB has to stay free
+> there beside it (`upscale.minFreeBytes`), or the conversion is refused. A
+> `tmpfs` with no size of its own holds at most half of the host's memory, so
+> on a host with 2 GB nearly every conversion is refused. `upscale.tempDir`
 > moves these files to another folder, which belongs on a local disk.
 > Analysis keeps none: its decodes stream over stdout pipes.
 

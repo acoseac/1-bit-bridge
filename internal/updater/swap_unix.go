@@ -33,8 +33,8 @@ var linkFunc = os.Link
 // dentry but not in journal).
 //
 // Cross-device caveat: the new binary is extracted into a per-attempt
-// scratch dir under DataDir, which is NOT guaranteed to share a
-// filesystem with the install path — a
+// scratch dir under DataDir (or beside dst, makeScratch), which is NOT
+// guaranteed to share a filesystem with the install path — a
 // common production layout puts dataDir under /home or /var and the binary
 // under /usr (e.g. bridge.ars.md installs to /usr/local/bin/bridge). When
 // they differ, os.Rename(newBinary, dst) fails with EXDEV. placeNewBinary

@@ -143,6 +143,9 @@ type Coordinator struct {
 	// A test that injects a different free figure for each directory sets
 	// this false: those directories are two volumes by the test's word.
 	sameVolume func(a, b string) (bool, error)
+	// minFree is what a batch leaves free on each volume it writes to
+	// (upscale.minFreeBytes), asked anew by each pre-flight. Nil is 0.
+	minFree func() int64
 
 	mu sync.Mutex
 	// liveBatches is the in-memory mirror of pending+running rows so
@@ -292,6 +295,20 @@ func (c *Coordinator) WithRenderTempDir(dir string) *Coordinator {
 	return c
 }
 
+// WithMinFree wires what a batch leaves free on each volume it writes to
+// (Upscale.EffectiveMinFreeBytes), read at every pre-flight.
+func (c *Coordinator) WithMinFree(fn func() int64) *Coordinator {
+	c.minFree = fn
+	return c
+}
+
+func (c *Coordinator) minFreeBytes() int64 {
+	if c.minFree == nil {
+		return 0
+	}
+	return c.minFree()
+}
+
 // dsdCaps is the ONE capability snapshot a candidate walk takes — hoisted
 // out of the per-track loop for the same consistency reason as
 // soxSnapshot, and the zero value (grants nothing) when unwired.
@@ -350,7 +367,18 @@ func NewCoordinator(
 		c.logger.Info("boot recovery: interrupted batches",
 			"rowsAffected", rows)
 	}
+	pool.setBatchLive(c.batchIsLive)
 	return c, nil
+}
+
+// batchIsLive reports whether the batch still tracks its jobs: it has not
+// ended, and was not cancelled. The pool asks it of a job that waits for
+// room on its disk.
+func (c *Coordinator) batchIsLive(batchID uuid.UUID) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, live := c.liveBatches[batchID]
+	return live
 }
 
 // SubmitResult is returned by Submit on success. The caller (the
@@ -373,8 +401,8 @@ type SubmitResult struct {
 }
 
 // diskPreflight grades the volume the variants will actually be
-// WRITTEN to and returns its free bytes, refusing the batch if
-// projected + the safety margin wouldn't fit.
+// WRITTEN to and returns its free bytes, refusing the batch where less
+// than RequiredFreeBytes is free there.
 //
 // outputDir is the sidecar destination; it may live on a different
 // volume than the bridge data dir (field case: bridge.ars.md's
@@ -396,21 +424,12 @@ func (c *Coordinator) diskPreflight(outputDir string, projected int64, op, role 
 		if err != nil {
 			return 0, fmt.Errorf("%s: disk probe: %w", op, err)
 		}
-		if projected > 0 {
-			required := RequiredBytesWithMargin(projected, DefaultDiskSafetyMargin)
-			if required > available {
-				return 0, &InsufficientDiskSpaceError{
-					ProjectedBytes: projected,
-					RequiredBytes:  required,
-					AvailableBytes: available,
-					Dir:            checkDir,
-					Role:           role,
-				}
-			}
+		if err := CheckRoom(available, projected, c.minFreeBytes(), checkDir, role); err != nil {
+			return 0, err
 		}
 		return available, nil
 	}
-	_, available, err = DiskHasHeadroom(checkDir, projected, DefaultDiskSafetyMargin, role)
+	_, available, err = DiskHasHeadroom(checkDir, projected, c.minFreeBytes(), role)
 	if err != nil {
 		var dskErr *InsufficientDiskSpaceError
 		if errors.As(err, &dskErr) {
@@ -698,8 +717,8 @@ func (c *Coordinator) buildUpscaleCandidates(batchPath string, projections []man
 		if g := (JobSpec{SourceChannels: t.Channels, SourceDurationSec: t.DurationSec, TargetSampleRate: targetRate}).GuardTempBytes(); g > out.maxGuardTemp {
 			out.maxGuardTemp = g
 		}
-		out.totalProjected += ProjectedSize(t.Size, t.SampleRate, t.BitsPerSample,
-			targetRate, targetBits, compressionFct)
+		out.totalProjected = SaturatingSum(out.totalProjected, ProjectedSize(t.Size, t.SampleRate, t.BitsPerSample,
+			targetRate, targetBits, compressionFct))
 	}
 	c.logWalkSkips("submit", batchPath, resolveErrors, changed)
 	return out
@@ -1181,8 +1200,8 @@ func (o *optimizeCandidates) add(t manifest.TrackProjection, absPath string, tar
 		channels:    t.Channels,
 		durationSec: t.DurationSec,
 	})
-	o.totalProjected += ProjectedSize(t.Size, t.SampleRate, t.BitsPerSample,
-		targetRate, targetBits, compressionFct)
+	o.totalProjected = SaturatingSum(o.totalProjected, ProjectedSize(t.Size, t.SampleRate, t.BitsPerSample,
+		targetRate, targetBits, compressionFct))
 	scratch := (JobSpec{SourceIsDSD: t.IsDSD, SourceSize: t.Size, SourceSampleRate: t.SampleRate,
 		SourceChannels: t.Channels, SourceDurationSec: t.DurationSec,
 		TargetSampleRate: targetRate}).RenderScratchBytes()
@@ -1664,6 +1683,8 @@ func (c *Coordinator) SetPublish(publish CoordinatorPublishFunc) {
 //     (the variant lands on disk + in `track_variants`)
 //   - any job still on the pool's pending channel runs when picked
 //     up (variant also lands)
+//   - a job a worker holds while it waits for room on its disk
+//     (disk_room.go) ends there, without having started
 //   - the batch row is marked `cancelled` so the admin Jobs page
 //     stops surfacing it as live
 //
@@ -1671,7 +1692,10 @@ func (c *Coordinator) SetPublish(publish CoordinatorPublishFunc) {
 // than "kill in-flight." A future enhancement can add per-batch
 // dequeue if operators need a harder stop.
 func (c *Coordinator) Cancel(batchID uuid.UUID) error {
-	return c.transitionStatus(batchID, "cancelled", "", c.clock())
+	err := c.transitionStatus(batchID, "cancelled", "", c.clock())
+	// Whatever the store answered, the batch tracks its jobs no more.
+	c.pool.recheckRoom()
+	return err
 }
 
 // transitionStatus writes the new status + (optionally) the error

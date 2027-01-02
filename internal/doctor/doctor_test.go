@@ -35,7 +35,7 @@ func TestConfigDirCheck_Writable(t *testing.T) {
 }
 
 func TestConfigDirCheck_ReadOnlyFails(t *testing.T) {
-	// Create a dir, then chmod it so WriteFile probe fails. Skip on
+	// Create a dir, then chmod it so the write probe fails. Skip on
 	// Windows since chmod 0o500 doesn't block writes there (ACLs, not
 	// mode bits).
 	if runtime.GOOS == "windows" {
@@ -55,8 +55,8 @@ func TestConfigDirCheck_ReadOnlyFails(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(ro, 0o700) })
 	c := checkConfigDir(t.Context(), Deps{ConfigDir: ro})
-	if c.Status != Fail {
-		t.Errorf("read-only dir should fail, got %v", c.Status)
+	if want := "not writable: " + syscall.EACCES.Error(); c.Status != Fail || c.Hint != want {
+		t.Errorf("read-only dir: got %v (hint %q), want fail (hint %q)", c.Status, c.Hint, want)
 	}
 }
 

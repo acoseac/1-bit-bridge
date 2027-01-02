@@ -434,9 +434,9 @@ func BytesForLanes(hold int64, lanes int) int64 {
 // on top of both scratches.
 func RenditionHoldOnOneVolume(projected, oneScratch, temp int64) int64 {
 	if oneScratch <= 0 {
-		return saturatingSum(projected, temp)
+		return SaturatingSum(projected, temp)
 	}
-	stageC := saturatingSum(oneScratch, projected)
+	stageC := SaturatingSum(oneScratch, projected)
 	if stageC > temp {
 		return stageC
 	}
@@ -464,14 +464,17 @@ func SharedVolumeHold(totalProjected, maxScratch, maxGuard int64, lanes int) int
 	if maxGuard > beside {
 		beside = maxGuard
 	}
-	stageC := saturatingSum(totalProjected, BytesForLanes(beside, lanes))
+	stageC := SaturatingSum(totalProjected, BytesForLanes(beside, lanes))
 	if stageC > survey {
 		return stageC
 	}
 	return survey
 }
 
-func saturatingSum(a, b int64) int64 {
+// SaturatingSum is a plus b, each counted as 0 where it is negative, and
+// MaxInt64 where the sum passes it: a wrapped sum is negative, and a
+// negative size is what the disk check reads as no work.
+func SaturatingSum(a, b int64) int64 {
 	if a < 0 {
 		a = 0
 	}

@@ -113,9 +113,10 @@ func TestServesOwnPoolWritesNothingIntoAVariantsVolumeThatIsAway(t *testing.T) {
 	autoOptimizeSettleDelay = time.Millisecond
 	t.Cleanup(func() { autoOptimizeSettleDelay = prev })
 	rec := loggingtest.Record(t)
-	// minFreeBytes 1: the sweep's free-space floor must not be what keeps it
-	// from queueing on a small CI volume.
-	b := startConsoleBridge(t, "upscale:\n  enabled: true\n  variantsDir: "+variantsDir+
+	// minFreeBytes 1, twice: on a small CI volume the sweep's floor must not
+	// keep it from queueing, nor what a conversion leaves free keep the pool
+	// from asking its guard.
+	b := startConsoleBridge(t, "upscale:\n  enabled: true\n  minFreeBytes: 1\n  variantsDir: "+variantsDir+
 		"\n  autoOptimize:\n    enabled: true\n    minFreeBytes: 1\n", fill, withUsableSox)
 
 	before := b.autoOptimizeSweeps.Load()

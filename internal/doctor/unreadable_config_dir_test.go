@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -24,7 +25,7 @@ type configDirShape struct {
 // configDirShapes are the three answers config-dir's probes can give.
 var configDirShapes = []configDirShape{
 	{"the create fails", fileWhereTheDirectoryShouldBe, Fail, "can't create: "},
-	{"the write fails", directoryWhereTheProbeShouldBe, Fail, "not writable: "},
+	{"the write fails", directoryThatTakesNoFile, Fail, "not writable: "},
 	{"both pass", func(t *testing.T) string { return t.TempDir() }, OK, ""},
 }
 
@@ -38,14 +39,13 @@ func fileWhereTheDirectoryShouldBe(t *testing.T) string {
 	return p
 }
 
-// directoryWhereTheProbeShouldBe returns a directory holding a directory
-// with the probe file's name, which the write refuses.
-func directoryWhereTheProbeShouldBe(t *testing.T) string {
-	dir := t.TempDir()
-	if err := os.Mkdir(filepath.Join(dir, ".doctor-probe"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	return dir
+// directoryThatTakesNoFile returns a directory, and has the probe told for
+// the rest of the test that no file can be made in it, as one without write
+// permission tells a user the mode bits deny. Root is told so too.
+// TestConfigDirCheck_ReadOnlyFails has a real one, and skips as root.
+func directoryThatTakesNoFile(t *testing.T) string {
+	standInForProbeFile(t, syscall.EACCES, nil, nil)
+	return t.TempDir()
 }
 
 // TestConfigDirIsNotCheckedForAUserWhoCannotReadTheConfig pins config-dir's

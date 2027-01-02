@@ -190,8 +190,9 @@ type browseResponse struct {
 // browseProjectionResponse is the JSON envelope returned by
 // GET /api/library/browse-projection. Numbers are bytes;
 // `wouldFit` carries the verdict against the free space of the
-// volume holding the effective variants dir (the write target)
-// using `transcode.DefaultDiskSafetyMargin`.
+// volume holding the effective variants dir (the write target),
+// which has to hold `requiredBytesWithMargin`: the conversions, their
+// margin and `upscale.minFreeBytes` (`transcode.RequiredFreeBytes`).
 type browseProjectionResponse struct {
 	Path string `json:"path"`
 	// Kind echoes the resolved variant kind ("upscale" / "optimize")
@@ -818,7 +819,7 @@ func (s *Server) apiLibraryBrowseProjection(w http.ResponseWriter, r *http.Reque
 			if size <= 0 {
 				continue
 			}
-			totalProjected += size
+			totalProjected = transcode.SaturatingSum(totalProjected, size)
 			projectedFiles++
 			continue
 		}
@@ -899,7 +900,7 @@ func (s *Server) apiLibraryBrowseProjection(w http.ResponseWriter, r *http.Reque
 		if size <= 0 {
 			continue
 		}
-		totalProjected += size
+		totalProjected = transcode.SaturatingSum(totalProjected, size)
 		projectedFiles++
 	}
 
@@ -916,15 +917,16 @@ func (s *Server) apiLibraryBrowseProjection(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusInternalServerError, "disk-probe", err.Error())
 		return
 	}
-	// Required bytes, from the SAME helper Coordinator.Submit's
-	// pre-flight uses. This endpoint's entire contract is predicting
+	// Required bytes, and below whether they are there, from the SAME
+	// helpers Coordinator.Submit's pre-flight uses, upscale.minFreeBytes
+	// counted in. This endpoint's entire contract is predicting
 	// what Submit will refuse, so it can't restate the arithmetic —
-	// a local copy drifts the moment DefaultDiskSafetyMargin moves and
+	// a local copy drifts the moment the margin or the floor moves and
 	// the operator gets a green panel followed by a 507. The helper
 	// carries the overflow guard (saturate to MaxInt64, never wrap
 	// negative — the hazard the earlier hand-rolled integer form was
 	// avoiding).
-	required := transcode.RequiredBytesWithMargin(totalProjected, transcode.DefaultDiskSafetyMargin)
+	required := transcode.RequiredFreeBytes(totalProjected, cfg.Upscale.EffectiveMinFreeBytes())
 	// For kind=optimize, surface TargetBits=16 (always) but
 	// TargetRate=0 to signal "per-track family-preserved" — the UI
 	// renders "Target: 16-bit / 44.1k or 48k (family-preserved)"
@@ -948,7 +950,7 @@ func (s *Server) apiLibraryBrowseProjection(w http.ResponseWriter, r *http.Reque
 		AlreadyCoveredFiles:     coveredFiles,
 		ProjectedSizeBytes:      totalProjected,
 		AvailableBytes:          free,
-		WouldFit:                required <= free,
+		WouldFit:                transcode.RoomFor(required, free),
 		TargetRate:              respTargetRate,
 		TargetBits:              respTargetBits,
 		UnknownFormatFiles:      unknownFormat,

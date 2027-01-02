@@ -283,7 +283,7 @@
 - **…and config-dir does not probe as a user who cannot read the config**
   (#1023). config-dir vouches that the BRIDGE can create and write the
   directory beside its config, and its two probes, a MkdirAll and a write
-  of `.doctor-probe`, answer for whoever runs doctor. A user config-file
+  of a file of its own, answer for whoever runs doctor. A user config-file
   reports as unable to read the config is not the one the bridge runs
   as, since the bridge reads it at every start. Yet beside #1022's "not
   checked" port lines, config-dir FAILed "not writable" against the 0700
@@ -319,6 +319,25 @@
   install was not graded. The same consult proposed rewording the footer
   for every run with warns, which changes every report. That was not taken
   here.
+
+- **`bridge doctor`'s write probes make a file of their own,
+  `.doctor-probe-*`, and remove exactly that one (`writeProbe`)**
+  (2027-01-02). Two checks ask whether a directory takes a file: config-dir's,
+  and the one of Windows's Startup folder (`probeWritable`). Both made and
+  removed a file of one fixed name. `os.CreateTemp` takes a new name each time
+  and refuses one that is taken, so whatever stands in the directory stays as
+  it is, and the probe's file goes after an error too. config-dir still writes
+  five bytes and counts a failed write or close as "not writable";
+  `probeWritable` writes nothing, as before.
+  **The random name is in no message.** It differs at every run and names
+  nothing that is left to look at. `withoutProbeName` hands on the cause
+  alone, and the check names the directory. A doctor that is killed in between
+  leaves one `.doctor-probe-<number>`, which can be deleted.
+  (`TestTheWriteProbesLeaveWhatStandsInTheDirectory`,
+  `TestTheWriteProbesWaitOnNoNamedPipe`,
+  `TestAWriteProbeThatFailsSaysSoAndLeavesNoFile`,
+  `TestTheConfigDirProbeWritesItsFiveBytes`.) The record is
+  `ops/engineering-log/2027-01/2027-01-02-root-runs-and-limits--fix-root-runs-and-limits.md`.
 
 - **…and over a config that is there and does not load, init recognises
   the bridge it replaces by the pid file in the data dir it WRITES, and

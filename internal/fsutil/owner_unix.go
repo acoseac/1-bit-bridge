@@ -138,6 +138,25 @@ func giveStaged(s *ownerSeams, staged *os.File, dst string, want fileOwner) erro
 	return nil
 }
 
+// dirForRoot is DirForRoot. The path it asks the owner of leads through no
+// link any more, so target, which follows none, answers the directory's own.
+func dirForRoot(dir string) (string, bool) {
+	s := currentOwnerSeams()
+	if s.euid() != 0 {
+		return dir, true
+	}
+	path, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return dir, false
+	}
+	info, err := os.Lstat(path)
+	if err != nil || !info.IsDir() || info.Mode().Perm()&0o022 != 0 {
+		return path, false
+	}
+	owner, err := s.target(path)
+	return path, err == nil && owner.uid == 0
+}
+
 // targetOwner answers whose file dst is: the owner of the entry at dst when
 // there is one, and otherwise the owner of the directory the file will be
 // created in.
@@ -385,9 +404,9 @@ func precreate(path string, perm os.FileMode, dst string) error {
 	return nil
 }
 
-// SimulateRootForTest makes KeepOwner, Precreate and the directory helpers
-// act as a process running as root that finds uid:gid as the owner of every
-// destination and every new directory, and records each change it would
+// SimulateRootForTest makes KeepOwner, Precreate, DirForRoot and the directory
+// helpers act as a process running as root that finds uid:gid as the owner of
+// every destination and every new directory, and records each change it would
 // make instead of making it. It returns the changes recorded so far and a
 // function that restores the real behaviour. Tests only: it lets a test
 // that does not run as root check that a writer gives what it creates away.

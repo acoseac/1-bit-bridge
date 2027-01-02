@@ -95,12 +95,15 @@ var maxArchiveDownloadBytes int64 = 1 << 30
 // cached) so the checksum file is the immediate sibling of the
 // asset, not a stale cache.
 //
-// Returns the verified archive's hex SHA-256 on success — used by
-// install bookkeeping for diagnostic logging.
+// Returns the archive it verified, still open and at its start, so that
+// the bytes that were checked are the bytes that are unpacked
+// (extractBridgeBinary), whatever dst names by then. The caller closes it,
+// before it runs or removes anything in dst's folder: Windows renames and
+// deletes no open file. On an error it is closed here.
 func downloadVerified(ctx context.Context, hc *http.Client,
 	archiveURL, archiveName, checksumsURL string,
 	dst string,
-) (string, error) {
+) (*os.File, error) {
 	// Both URLs come from the GitHub API JSON, so validate them against
 	// the https + allowlist policy before either is requested — the
 	// client's CheckRedirect guard only fires on a 3xx and would never
@@ -108,36 +111,41 @@ func downloadVerified(ctx context.Context, hc *http.Client,
 	// bad archive URL can't be discovered only after the checksum
 	// round trip.
 	if err := validateAssetURL(archiveURL); err != nil {
-		return "", err
+		return nil, err
 	}
 	if err := validateAssetURL(checksumsURL); err != nil {
-		return "", err
+		return nil, err
 	}
 
 	// Fetch checksums.txt first so we know the expected hash before
 	// committing disk to the archive download.
 	expected, err := fetchChecksum(ctx, hc, checksumsURL, archiveName)
 	if err != nil {
-		return "", fmt.Errorf("read checksum for %s: %w", archiveName, err)
+		return nil, fmt.Errorf("read checksum for %s: %w", archiveName, err)
 	}
 
 	out, err := os.Create(dst)
 	if err != nil {
-		return "", fmt.Errorf("create archive dst: %w", err)
+		return nil, fmt.Errorf("create archive dst: %w", err)
 	}
-	defer out.Close()
+	verified := false
+	defer func() {
+		if !verified {
+			_ = out.Close()
+		}
+	}()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, archiveURL, nil)
 	if err != nil {
-		return "", fmt.Errorf("build archive request: %w", err)
+		return nil, fmt.Errorf("build archive request: %w", err)
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("fetch archive: %w", err)
+		return nil, fmt.Errorf("fetch archive: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
-		return "", fmt.Errorf("archive fetch status %d", resp.StatusCode)
+		return nil, fmt.Errorf("archive fetch status %d", resp.StatusCode)
 	}
 
 	h := sha256.New()
@@ -150,17 +158,21 @@ func downloadVerified(ctx context.Context, hc *http.Client,
 	tee := io.TeeReader(io.LimitReader(resp.Body, maxArchiveDownloadBytes+1), h)
 	n, err := io.Copy(out, tee)
 	if err != nil {
-		return "", fmt.Errorf("write archive: %w", err)
+		return nil, fmt.Errorf("write archive: %w", err)
 	}
 	if n > maxArchiveDownloadBytes {
-		return "", fmt.Errorf("archive exceeds size limit of %d bytes", maxArchiveDownloadBytes)
+		return nil, fmt.Errorf("archive exceeds size limit of %d bytes", maxArchiveDownloadBytes)
 	}
 	got := hex.EncodeToString(h.Sum(nil))
 	if got != expected {
-		return "", fmt.Errorf("archive checksum mismatch: got %s, want %s",
+		return nil, fmt.Errorf("archive checksum mismatch: got %s, want %s",
 			got, expected)
 	}
-	return got, nil
+	if _, err := out.Seek(0, io.SeekStart); err != nil {
+		return nil, fmt.Errorf("go back to the archive's start: %w", err)
+	}
+	verified = true
+	return out, nil
 }
 
 // fetchChecksum pulls checksums.txt and returns the SHA-256 hex for
@@ -212,25 +224,24 @@ func fetchChecksum(ctx context.Context, hc *http.Client, url, archiveName string
 // isn't the bare binary name and refuse any entry whose name
 // includes a directory separator pointing outside.
 //
-// archivePath must already have been verified by downloadVerified.
-func extractBridgeBinary(archivePath, dst string) error {
+// archive is the open file downloadVerified returned, at its start. It is
+// read through that file alone, never opened by its name again, and stays
+// open: the caller closes it.
+func extractBridgeBinary(archive *os.File, dst string) error {
 	binaryName := "bridge"
 	if runtime.GOOS == "windows" {
 		binaryName = "bridge.exe"
 	}
-	if strings.HasSuffix(archivePath, ".zip") {
-		return extractZipBinary(archivePath, binaryName, dst)
+	if strings.HasSuffix(archive.Name(), ".zip") {
+		return unpackZip(archive, binaryName, dst)
 	}
-	return extractTarGzBinary(archivePath, binaryName, dst)
+	return unpackTarGz(archive, binaryName, dst)
 }
 
-func extractTarGzBinary(archivePath, binaryName, dst string) error {
-	f, err := os.Open(archivePath)
-	if err != nil {
-		return fmt.Errorf("open archive: %w", err)
-	}
-	defer f.Close()
-	gz, err := gzip.NewReader(f)
+// unpackTarGz copies the entry named binaryName of archive, an open tar.gz at
+// its start, into dst.
+func unpackTarGz(archive *os.File, binaryName, dst string) error {
+	gz, err := gzip.NewReader(archive)
 	if err != nil {
 		return fmt.Errorf("gzip open: %w", err)
 	}
@@ -256,15 +267,20 @@ func extractTarGzBinary(archivePath, binaryName, dst string) error {
 		}
 		return writeExecutable(dst, tr, hdr.Size)
 	}
-	return fmt.Errorf("archive %s: %s not found", filepath.Base(archivePath), binaryName)
+	return fmt.Errorf("archive %s: %s not found", filepath.Base(archive.Name()), binaryName)
 }
 
-func extractZipBinary(archivePath, binaryName, dst string) error {
-	zr, err := zip.OpenReader(archivePath)
+// unpackZip is unpackTarGz for an open zip, which is read from its end: hence
+// its size.
+func unpackZip(archive *os.File, binaryName, dst string) error {
+	info, err := archive.Stat()
+	if err != nil {
+		return fmt.Errorf("zip size: %w", err)
+	}
+	zr, err := zip.NewReader(archive, info.Size())
 	if err != nil {
 		return fmt.Errorf("zip open: %w", err)
 	}
-	defer zr.Close()
 	for _, zf := range zr.File {
 		if !isBinaryEntry(zf.Name, binaryName) {
 			continue
@@ -282,7 +298,7 @@ func extractZipBinary(archivePath, binaryName, dst string) error {
 		defer rc.Close()
 		return writeExecutable(dst, rc, int64(zf.UncompressedSize64))
 	}
-	return fmt.Errorf("archive %s: %s not found", filepath.Base(archivePath), binaryName)
+	return fmt.Errorf("archive %s: %s not found", filepath.Base(archive.Name()), binaryName)
 }
 
 // isBinaryEntry tolerates the few archive layouts goreleaser

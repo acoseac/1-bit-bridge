@@ -381,10 +381,10 @@ func TestApiLibraryBrowseProjection_HappyPath(t *testing.T) {
 	// Comparing against a re-statement of the arithmetic would pin
 	// nothing; the real import is load-bearing (same reasoning as
 	// eligibility_lockstep_test.go).
-	if want := transcode.RequiredBytesWithMargin(
-		resp.ProjectedSizeBytes, transcode.DefaultDiskSafetyMargin,
+	if want := transcode.RequiredFreeBytes(
+		resp.ProjectedSizeBytes, config.DefaultUpscaleMinFreeBytes,
 	); resp.RequiredBytesWithMargin != want {
-		t.Errorf("RequiredBytesWithMargin = %d, want %d — the endpoint's margin math "+
+		t.Errorf("RequiredBytesWithMargin = %d, want %d — the endpoint's math "+
 			"has drifted from transcode.DiskHasHeadroom's",
 			resp.RequiredBytesWithMargin, want)
 	}

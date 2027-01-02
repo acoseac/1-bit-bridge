@@ -5,10 +5,12 @@
 //     FLAC variant given the source's (rate, bits, size) and the
 //     target's (rate, bits) plus a format-dependent compression
 //     factor.
-//  2. DiskHasHeadroom — combines a per-platform AvailableDiskSpace
-//     probe (see projection_unix.go / projection_windows.go) with
-//     a safety margin so the admin Library Inspector can refuse a
-//     batch before the worker pool starts writing.
+//  2. RequiredFreeBytes — how much has to be free for that size to be
+//     written, the one sum every refusal uses; DiskHasHeadroom asks it
+//     of a per-platform AvailableDiskSpace probe (see
+//     projection_unix.go / projection_windows.go) so that a batch is
+//     refused before the worker pool starts writing. disk_room.go asks
+//     it again as each conversion starts.
 //
 // Both surfaces are exercised by the admin pre-flight (Phase 4) and
 // by the batch coordinator's Submit path (Phase 3). PR 1 ships the
@@ -30,10 +32,9 @@ import (
 // DefaultDiskSafetyMargin is the headroom fraction applied on top of
 // the projected variant size before comparing against AvailableDiskSpace.
 // 0.10 = refuse a batch when projected + 10% would consume the free
-// space — leaves the bridge dataDir's WAL, sox temp file, and any
-// concurrent enrichment writes some breathing room. Operators can
-// override per-batch via the Submit API; this is the admin Library
-// Inspector's pre-flight default.
+// space: the projection is an estimate. What stays free whatever is
+// written is a number of its own (upscale.minFreeBytes), which
+// RequiredFreeBytes adds.
 const DefaultDiskSafetyMargin = 0.10
 
 // Compression factors for ProjectedSize. Validated empirically against
@@ -240,10 +241,10 @@ func (e *probeError) Unwrap() error { return e.err }
 // device.
 var errNoDevice = errors.New("no device")
 
-// ErrInsufficientDiskSpace is returned by DiskHasHeadroom when the
-// projected size (after applying the safety margin) exceeds the free
-// space. The error embeds the numbers so the coordinator can surface
-// them in the operator-facing response without re-running the probe.
+// ErrInsufficientDiskSpace is returned by DiskHasHeadroom when less is
+// free than RequiredFreeBytes asks for the projected size. The error embeds
+// the numbers so the coordinator can surface them in the operator-facing
+// response without re-running the probe.
 var ErrInsufficientDiskSpace = errors.New("insufficient disk space")
 
 // InsufficientDiskSpaceError carries the projection details for
@@ -259,7 +260,9 @@ var ErrInsufficientDiskSpace = errors.New("insufficient disk space")
 // stays for a caller that compares the directory graded.
 type InsufficientDiskSpaceError struct {
 	ProjectedBytes int64
-	RequiredBytes  int64 // projected × (1 + safetyMargin)
+	// RequiredBytes is RequiredFreeBytes of the projection: the safety
+	// margin and what stays free are in it.
+	RequiredBytes  int64
 	AvailableBytes int64
 	Dir            string
 	// Role is the role of Dir (ProbeRole*), "" for one a caller did not
@@ -273,10 +276,9 @@ func (e *InsufficientDiskSpaceError) Error() string {
 		role = "directory"
 	}
 	return fmt.Sprintf(
-		"%s: needs %d bytes (%.2f safety margin) on the %s's volume, %d available",
+		"%s: needs %d bytes free on the %s's volume, what stays free there (upscale.minFreeBytes) counted in, %d available",
 		ErrInsufficientDiskSpace.Error(),
 		e.RequiredBytes,
-		float64(e.RequiredBytes)/float64(max(e.ProjectedBytes, 1)),
 		role,
 		e.AvailableBytes,
 	)
@@ -286,10 +288,10 @@ func (e *InsufficientDiskSpaceError) Unwrap() error { return ErrInsufficientDisk
 
 // DiskHasHeadroom probes the free space on the volume containing
 // `dir` and returns (ok, freeBytes, err). It refuses (`ok=false` with
-// an *InsufficientDiskSpaceError) if projectedBytes × (1 + safetyMargin)
-// > freeBytes. A negative or NaN safetyMargin is clamped to 0; a
-// zero or negative projectedBytes is treated as "no work to do" and
-// always returns ok=true.
+// an *InsufficientDiskSpaceError) where that is less than
+// RequiredFreeBytes(projectedBytes, minFree). A zero or negative
+// projectedBytes is treated as "no work to do" and always returns
+// ok=true.
 //
 // The probe routes through AvailableDiskSpaceNearest, so a `dir`
 // that doesn't exist yet (lazily-created variants dir) is graded by
@@ -297,47 +299,68 @@ func (e *InsufficientDiskSpaceError) Unwrap() error { return ErrInsufficientDisk
 // (Statfs failure on an existing path) surface as the returned
 // `err`; callers should treat those as "can't check, refuse the
 // batch" — silently proceeding risks a disk-full mid-batch.
-func DiskHasHeadroom(dir string, projectedBytes int64, safetyMargin float64, role string) (ok bool, freeBytes int64, err error) {
-	if projectedBytes <= 0 {
-		// No work projected — pair with a successful disk probe so
-		// callers always get a meaningful freeBytes value.
-		freeBytes, err = AvailableDiskSpaceNearest(dir, role)
-		if err != nil {
-			return false, 0, err
-		}
-		return true, freeBytes, nil
-	}
-	if safetyMargin < 0 || math.IsNaN(safetyMargin) {
-		safetyMargin = 0
-	}
+func DiskHasHeadroom(dir string, projectedBytes, minFree int64, role string) (ok bool, freeBytes int64, err error) {
+	// Probed for a projection of 0 too, so callers always get a
+	// meaningful freeBytes value.
 	freeBytes, err = AvailableDiskSpaceNearest(dir, role)
 	if err != nil {
 		return false, 0, err
 	}
-	required := RequiredBytesWithMargin(projectedBytes, safetyMargin)
-	if required > freeBytes {
-		return false, freeBytes, &InsufficientDiskSpaceError{
-			ProjectedBytes: projectedBytes,
-			RequiredBytes:  required,
-			AvailableBytes: freeBytes,
-			Dir:            dir,
-			Role:           role,
-		}
+	if err := CheckRoom(freeBytes, projectedBytes, minFree, dir, role); err != nil {
+		return false, freeBytes, err
 	}
 	return true, freeBytes, nil
 }
 
-// RequiredBytesWithMargin returns the free space a batch of
-// projectedBytes needs after applying safetyMargin — i.e.
-// ceil(projected × (1 + margin)).
+// CheckRoom answers whether free bytes, read of dir's volume, take a write
+// of projected bytes that leaves minFree there: nil, or the
+// *InsufficientDiskSpaceError with the numbers.
+func CheckRoom(free, projected, minFree int64, dir, role string) error {
+	required := RequiredFreeBytes(projected, minFree)
+	if RoomFor(required, free) {
+		return nil
+	}
+	return &InsufficientDiskSpaceError{
+		ProjectedBytes: projected,
+		RequiredBytes:  required,
+		AvailableBytes: free,
+		Dir:            dir,
+		Role:           role,
+	}
+}
+
+// RequiredFreeBytes is how much has to be free on a volume for
+// projectedBytes to be written to it: the projection with
+// DefaultDiskSafetyMargin on top, and minFree, which stays free whatever is
+// written (upscale.minFreeBytes; a negative one counts as 0). A projection
+// of 0 or less needs nothing, minFree included: there is nothing to write.
+// A sum past MaxInt64 stays there, and RoomFor finds room for it nowhere.
 //
-// This is THE definition of the margin, exported because the admin
-// Library Inspector's projection endpoint has to predict exactly what
-// Submit will refuse. Any surface that renders a "needs X, have Y"
-// verdict MUST route through here rather than restating the
-// arithmetic: a second copy drifts silently the moment
-// DefaultDiskSafetyMargin moves, and the operator gets a green panel
-// followed by a 507.
+// This is THE definition of what a conversion needs: the batch's
+// pre-flight, the single conversion's, the console's projection, which has
+// to predict exactly what Submit will refuse, and the look each conversion
+// takes as it starts (DiskRoom) all ask it. Any surface that renders a
+// "needs X, have Y" verdict MUST route through here rather than restating
+// the arithmetic: a second copy drifts silently, and the operator gets a
+// green panel followed by a 507.
+func RequiredFreeBytes(projectedBytes, minFree int64) int64 {
+	if projectedBytes <= 0 {
+		return 0
+	}
+	return SaturatingSum(RequiredBytesWithMargin(projectedBytes, DefaultDiskSafetyMargin), minFree)
+}
+
+// RoomFor reports whether free bytes cover required ones, as
+// RequiredFreeBytes counts them: 0 always. A required figure at MaxInt64 is
+// a sum that passed it, or a floor nothing can leave, and is never covered,
+// not even by a volume that reports as much.
+func RoomFor(required, free int64) bool {
+	return required <= 0 || (required < math.MaxInt64 && required <= free)
+}
+
+// RequiredBytesWithMargin returns projectedBytes after applying
+// safetyMargin — i.e. ceil(projected × (1 + margin)): the margin's half of
+// RequiredFreeBytes, which is what a verdict asks.
 //
 // A negative or NaN margin is clamped to 0; a non-positive projection
 // yields 0.

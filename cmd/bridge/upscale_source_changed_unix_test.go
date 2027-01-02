@@ -104,7 +104,7 @@ func TestTheCLIRendersNothingFromAFileThatChangedDuringItsRun(t *testing.T) {
 			close(jobs)
 			var stderr bytes.Buffer
 			var done, failed uint64
-			runUpscaleWorker(context.Background(), &stderr, store, jobs, &done, &failed)
+			runUpscaleWorker(context.Background(), &stderr, store, nil, jobs, &done, &failed)
 			row, err := store.GetVariant(context.Background(), rel, spec.VariantID())
 			if err != nil {
 				t.Fatal(err)

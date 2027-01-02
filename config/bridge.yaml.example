@@ -413,6 +413,25 @@ libraryName: "My Music Library"
 # artwork:
 #   cacheMaxBytes: 2147483648   # 2 GiB
 
+# upscale: the copies the bridge converts your songs into (higher rates,
+#   smaller ones for CarPlay, PCM from DSD).
+#   minFreeBytes is how much of a disk every conversion leaves free, in bytes:
+#   1 GiB unless set, and for 0 or a negative number too. It holds on the disk
+#   of the copies and on the one of the conversion's temporary files. One that
+#   would leave less is refused as it is asked for. As each one starts, the
+#   bridge looks again and counts what the conversions beside it may still
+#   write: one that doesn't fit then waits for one of those to end, or fails
+#   when none runs. What other programs write isn't counted, another bridge
+#   among them. Many systems keep the temporary folder in memory and give it
+#   half of that: where it is too small, name a folder on a local disk in
+#   upscale.tempDir, or set a lower number here. The console has no field for
+#   it. Read at start-up: a change takes a restart, and a command reads it when
+#   it starts. A release from before this key refuses a file that writes it:
+#   delete the key before rolling back to one. BRIDGE_UPSCALE_MIN_FREE_BYTES
+#   sets it too, and costs no rollback.
+# upscale:
+#   minFreeBytes: 10737418240   # 10 GiB
+
 # upload: where the console's uploads are prepared. By default the bridge
 #   writes each piece of a file, as it arrives, into a hidden folder inside the
 #   library folder (.bridge-upload), and at the end renames the finished file

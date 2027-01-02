@@ -1571,11 +1571,19 @@ func (d DeploymentConfig) SettingsImpliedByManagedControls() []string {
 // switch, B612): the control plane that decides whether the player runs
 // decides whether it is exposed. The other way round implies nothing, so a
 // control plane can own the exposure alone and leave the player's switch to
-// the operator. Derived here, beside managedControlSettings, for the reason
-// that map gives: the refusal comes from the declaration the control plane
-// wrote, not from a second program getting a list right.
+// the operator.
+//
+// customEndpoints, the addresses an operator adds to the bridge's own, owns
+// customEndpointsText, the same list as one text, an address a line, which is
+// the form the console's Settings page sends: one setting under two names, and
+// naming the list covers both. The other way round implies nothing either.
+//
+// Derived here, beside managedControlSettings, for the reason that map gives:
+// the refusal comes from the declaration the control plane wrote, not from a
+// second program getting a list right.
 var managedSettingImplies = map[string][]string{
-	"playerEnabled": {"playerOpenHome"},
+	"playerEnabled":   {"playerOpenHome"},
+	"customEndpoints": {"customEndpointsText"},
 }
 
 // SettingsImpliedByManagedSettings returns every settings field this
@@ -2323,6 +2331,38 @@ type UpscaleConfig struct {
 	// under a library root (validated like VariantsDir); the
 	// subdirectory itself is created on the first render.
 	TempDir string `yaml:"tempDir,omitempty"`
+
+	// MinFreeBytes is what a conversion leaves free on the disk of the
+	// converted copies and on that of its temporary files, once where the
+	// two are one disk. It holds for every conversion: one a device asks
+	// for, a batch, the automatic sweep's, and the upscale, optimize and
+	// render commands'. One that would leave less is refused as it is asked
+	// for; as each one starts the question is asked again, with what the
+	// conversions beside it may still write counted in, and one that does
+	// not fit then waits for one of those to end, or fails when none runs.
+	// What other programs write meanwhile is not counted, another bridge's
+	// conversions among them.
+	//
+	// Missing, 0 or negative is DefaultUpscaleMinFreeBytes (1 GiB). Where
+	// the system's temporary directory is a small disk and TempDir is not
+	// set, set TempDir, or a lower number here. The automatic sweep stops
+	// at a floor of its own as it queues (AutoOptimize.MinFreeBytes). Set
+	// here alone: the console has no field for it.
+	MinFreeBytes int64 `yaml:"minFreeBytes,omitempty"`
+}
+
+// DefaultUpscaleMinFreeBytes is 1 GiB, what a conversion leaves free where
+// upscale.minFreeBytes does not say.
+const DefaultUpscaleMinFreeBytes int64 = 1 << 30
+
+// EffectiveMinFreeBytes resolves what a conversion leaves free on each disk
+// it writes to. Zero and a negative number take the default, as the sweep's
+// own floor does: there is no spelling in the YAML for "fill the disk".
+func (u UpscaleConfig) EffectiveMinFreeBytes() int64 {
+	if u.MinFreeBytes > 0 {
+		return u.MinFreeBytes
+	}
+	return DefaultUpscaleMinFreeBytes
 }
 
 // DSDRenderConfig gates the DSD → PCM renditions. Its own struct rather
