@@ -7825,3 +7825,72 @@ The record is in
   `TestTheFirstPageOfFoldersIsReadyAfterAStart`,
   `TestServePreparesTheFirstPageOfFoldersAfterEveryFullScan` and
   `TestNothingIsPreparedOnceServeStops` pin it.)
+
+## The bridge is held to its TCP ports before it does anything else (2027-01-02)
+
+- **`main()` begins with `listenlock.Hold()`: where `BRIDGE_TCP_LISTEN_PORTS`
+  names the TCP ports the bridge may bind, the kernel holds the bridge and
+  everything it starts to them, or the bridge ends with one line and exit 1**
+  (2027-01-02). **Don't put a statement before that call, or an initialiser
+  that writes, listens or starts anything (what runs before it runs twice, and
+  isn't held the first time), let the bridge go on where the value can't be
+  read, a call fails or the lock isn't proven, name the program by
+  `/proc/self/exe` for its second execution, or leave the two names to what it
+  starts.** `TestMainBeginsWithTheListenLock`,
+  `TestABadListOfPortsStopsTheProgramBeforeItsSettings` and the tests of
+  `internal/listenlock` pin it.
+
+*Two rounds.* Landlock holds the thread that asks for it and whatever comes of
+that thread, and a Go program has several threads before `main` begins. So the
+first round locks its goroutine to its thread, has the kernel refuse that
+thread every other TCP port, and executes the program once more from it, as the
+same process. Every thread and every child of the second round comes of that
+one thread. The second round finds `BRIDGE_TCP_LISTEN_LOCKED=1` beside the
+ports, proves the lock, and takes both names out of its environment, so that
+nothing it starts inherits them. `/proc/<pid>/environ` keeps what the second
+execution was given, both names, for as long as the process lives: whoever
+checks from outside reads them there. With neither name set, `Hold` looks for
+the two and returns.
+
+*The mark is not the lock.* It is a word in the environment, and a bridge that
+believed it would go on unheld wherever somebody had written both names into a
+service's settings. So the second round asks the kernel for port 0 of
+127.0.0.1, which is any port at all, on a plain TCP socket and on an MPTCP one,
+and goes on only with the answers that a held program gets. Every other error,
+EMFILE for one, proves nothing and is no start. The proof shows that the
+process is held, not that the ports are these and no others: whoever sets a
+service's environment decides on its ports anyway.
+
+*MPTCP.* Go's own listeners take an MPTCP socket where the kernel offers one.
+Some kernels hold such a socket to Landlock's rule for TCP and others don't. On
+those a bridge would bind past the lock, so it doesn't start before MPTCP is
+off. `net.mptcp.enabled` belongs to the network namespace: a container with a
+network of its own has a switch of its own.
+
+*What the second execution must not lose.* The process id, every argument,
+`argv[0]`, the environment (one entry of each of the two names), standard input
+that nobody has read, every open descriptor, the limit on open files (Go raises
+it as it starts, and `syscall.Exec` puts it back first) and the name in `ps`.
+The kernel takes that name from the path it is given, so the bridge gives it
+`argv[0]` where that is a path to the file it runs, and the file's own path
+otherwise. `/proc/self/exe` would name every bridge `exe`. Started by a name
+alone, found through PATH, where that name is a link to a file of another name,
+the bridge is called after the file.
+
+*What nothing the bridge starts can do any more.* A program without privileges
+may take a Landlock rule only with no-new-privileges on, and that passes to
+every child. So none of them gains a right through a set-user-ID bit or a
+file's capabilities.
+
+*A listener whose port isn't named* gets EACCES and does what it does for any
+other bind that fails. The API and the console end serve with exit 1, which
+`bindRefusalIsTheHosts` counts as the host's trouble (but where the backup
+beside the program has file capabilities the program lacks), so a new version
+isn't rolled back for it. The DLNA server, the player's surface on the network,
+the track route for MPD and the console's home-network socket each leave serve
+running and say so in their own words, and `bridge doctor` finds such a port
+"not bindable". Nothing decides beforehand whether a listener is needed.
+
+Files, connections out, UDP (HTTP/3 with it) and unix sockets are as they were.
+The record is in
+`ops/engineering-log/2027-01/2027-01-02-listen-ports--feat-listen-ports.md`.
