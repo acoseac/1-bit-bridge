@@ -278,29 +278,50 @@ func (x *trialResult) numbers() (wrong []string) {
 }
 
 // names holds the files that the plan lists against those at home: each is in
-// one group, with its size, and none is missing.
+// one group, with its size, and none is missing or made up. Two files have one
+// name where they differ in how an accent is written.
 func (x *trialResult) names() (wrong []string) {
-	listed := map[string]trialListed{}
-	for _, g := range slices.Sorted(maps.Keys(x.groups)) {
-		for _, f := range x.groups[g] {
-			key := f.Source + "/" + f.Path
-			if _, twice := listed[key]; twice {
-				wrong = append(wrong, fmt.Sprintf("the plan has %q twice", key))
+	const noFile = -1 // in place of a size
+	listed, atHome := map[string][]int64{}, map[string][]int64{}
+	add := func(to map[string][]int64, key string, size int64) {
+		to[key] = append(to[key], size)
+		slices.Sort(to[key])
+	}
+	for group, files := range x.groups {
+		for _, f := range files {
+			switch key := f.Source + "/" + f.Path; group {
+			case "not-on-disk", "from-elsewhere", "not-in-library":
+			case "link":
+				add(listed, key, noFile)
+			default:
+				add(listed, key, f.Bytes)
 			}
-			listed[key] = f
 		}
 	}
 	for i, tree := range x.homeBefore {
 		for rel, f := range tree {
-			key := x.folders[i] + "/" + trialNamed(rel)
-			if f.kind.IsDir() || x.unplanned[x.folders[i]+"/"+rel] || len(x.versions[x.folders[i]+"/"+rel]) > 0 {
-				continue
+			switch key := x.folders[i] + "/" + trialNamed(rel); {
+			case f.kind.IsDir() || x.unplanned[x.folders[i]+"/"+rel]:
+			case f.kind != 0:
+				add(atHome, key, noFile)
+			default:
+				add(atHome, key, f.size)
 			}
-			if one, in := listed[key]; !in {
-				wrong = append(wrong, fmt.Sprintf("%q is at home, and the plan does not speak of it", key))
-			} else if f.kind == 0 && one.Bytes != f.size {
-				wrong = append(wrong, fmt.Sprintf("the plan has %q with %d bytes instead of %d", key, one.Bytes, f.size))
-			}
+		}
+	}
+	for key := range x.versions { // a trial changed these in the meantime
+		folder, rel, _ := strings.Cut(key, "/")
+		delete(listed, folder+"/"+trialNamed(rel))
+		delete(atHome, folder+"/"+trialNamed(rel))
+	}
+	for _, key := range slices.Sorted(maps.Keys(atHome)) {
+		if !slices.Equal(listed[key], atHome[key]) {
+			wrong = append(wrong, fmt.Sprintf("at home are %q with the sizes %v, and the plan speaks of %v", key, atHome[key], listed[key]))
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(listed)) {
+		if len(atHome[key]) == 0 {
+			wrong = append(wrong, fmt.Sprintf("the plan speaks of %q, which is not at home", key))
 		}
 	}
 	return wrong
@@ -519,25 +540,6 @@ func TestTheTrialsCheckerGoesRed(t *testing.T) {
 	again := func(t *testing.T, x *trialResult, home, library string) {
 		x.home, x.library = trialReadAll(t, []string{home}), trialReadAll(t, []string{library})[0]
 	}
-	spoil := func(t *testing.T, p string, keepTime bool) {
-		info, err := os.Stat(p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		raw, err := os.ReadFile(p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		raw[len(raw)/2] ^= 1
-		if err := os.WriteFile(p, raw, 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if keepTime {
-			if err := os.Chtimes(p, info.ModTime(), info.ModTime()); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
 	remove := func(t *testing.T, p string) {
 		if err := os.Remove(p); err != nil {
 			t.Fatal(err)
@@ -549,7 +551,7 @@ func TestTheTrialsCheckerGoesRed(t *testing.T) {
 	}{
 		{"nothing", "", func(*testing.T, *trialResult, string, string) {}},
 		{"one byte of a copied song", "the library has other bytes", func(t *testing.T, x *trialResult, _, library string) {
-			spoil(t, filepath.Join(library, "New/0.flac"), true)
+			trialSpoil(t, filepath.Join(library, "New/0.flac"), true)
 		}},
 		{"a copied song is missing", "is not in the library", func(t *testing.T, x *trialResult, _, library string) {
 			remove(t, filepath.Join(library, "New/2.m4a"))
@@ -574,7 +576,7 @@ func TestTheTrialsCheckerGoesRed(t *testing.T) {
 			x.copy.NotPartOfIt = nil
 		}},
 		{"a file the library had, its time kept", "has other bytes now", func(t *testing.T, x *trialResult, _, library string) {
-			spoil(t, filepath.Join(library, "Mine/own.flac"), true)
+			trialSpoil(t, filepath.Join(library, "Mine/own.flac"), true)
 		}},
 		{"a file the library had, written again", "was written anew", func(t *testing.T, x *trialResult, _, library string) {
 			if err := os.Chtimes(filepath.Join(library, "Mine/own.flac"), time.Now(), time.Now()); err != nil {
@@ -588,7 +590,7 @@ func TestTheTrialsCheckerGoesRed(t *testing.T) {
 			x.sent["Both/there.mp3"] = 1
 		}},
 		{"a byte at home", "changed at home", func(t *testing.T, x *trialResult, home, _ string) {
-			spoil(t, filepath.Join(home, "New/1.mp3"), true)
+			trialSpoil(t, filepath.Join(home, "New/1.mp3"), true)
 		}},
 		{"a time at home", "changed at home", func(t *testing.T, x *trialResult, home, _ string) {
 			if err := os.Chtimes(filepath.Join(home, "New/1.mp3"), time.Now(), time.Now()); err != nil {
@@ -599,9 +601,17 @@ func TestTheTrialsCheckerGoesRed(t *testing.T) {
 			(&trialRig{t: t}).put(home, "New/more.flac", []byte("more"))
 		}},
 		{"a number", "the copy speaks of", func(t *testing.T, x *trialResult, _, _ string) { x.copy.Left.Bytes++ }},
-		{"a file the plan left out", "does not speak of it", func(t *testing.T, x *trialResult, _, _ string) {
+		{"a file the plan left out", "and the plan speaks of []", func(t *testing.T, x *trialResult, _, _ string) {
 			x.groups["to-send"] = x.groups["to-send"][1:]
 			x.plan.Groups[0].Count--
+		}},
+		{"a file the plan made up", "which is not at home", func(t *testing.T, x *trialResult, _, _ string) {
+			made := x.groups["to-send"][0]
+			made.Path = "New/more.flac"
+			x.groups["to-send"] = append(slices.Clone(x.groups["to-send"]), made)
+		}},
+		{"a size in the plan", "and the plan speaks of", func(t *testing.T, x *trialResult, _, _ string) {
+			x.groups["to-send"][0].Bytes++
 		}},
 		{"a file that had other bytes when it was compared", "the library has other bytes", func(t *testing.T, x *trialResult, _, _ string) {
 			f := x.outcomes["copied"][0]

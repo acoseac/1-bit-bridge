@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"testing"
 	"time"
 
 	"golang.org/x/text/unicode/norm"
@@ -242,6 +243,47 @@ func (r *trialRig) put(root, rel string, data []byte) {
 	}
 }
 
+// retag puts other bytes in a file's place, as a program for tags does: it has
+// the time of the change.
+func (r *trialRig) retag(p string, data []byte) {
+	r.t.Helper()
+	if err := os.WriteFile(p, data, 0o644); err != nil {
+		r.t.Fatal(err)
+	}
+	now := time.Now().Add(-time.Minute)
+	if err := os.Chtimes(p, now, now); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// trialSpoil changes one byte in the middle of a file, which keeps its size and,
+// where it is to, its time.
+func trialSpoil(t *testing.T, p string, keepTime bool) {
+	t.Helper()
+	info, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(p, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	one := make([]byte, 1)
+	if _, err := f.ReadAt(one, info.Size()/2); err != nil {
+		t.Fatal(err)
+	}
+	one[0] ^= 1
+	if _, err := f.WriteAt(one, info.Size()/2); err != nil {
+		t.Fatal(err)
+	}
+	if keepTime {
+		if err := os.Chtimes(p, info.ModTime(), info.ModTime()); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // album writes an album of n songs into a library folder of Home's, one of each
 // kind in turn, each with size bytes of its own beside what the kind needs, and
 // returns their paths and tags as Library should have them.
@@ -259,5 +301,6 @@ func (r *trialRig) album(root, name string, n, size int, seed uint64) map[string
 }
 
 // trialNamed is the name that a file has in the library: its path below its
-// library folder, composed.
-func trialNamed(rel string) string { return norm.NFC.String(rel) }
+// library folder, composed. A byte that is no UTF-8 is what the console makes of
+// it; no library has such a file.
+func trialNamed(rel string) string { return string([]rune(norm.NFC.String(rel))) }

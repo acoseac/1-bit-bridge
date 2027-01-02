@@ -483,6 +483,31 @@ func (a *trialAsk) whole() []byte {
 	return raw
 }
 
+// spoilsDigest has a create name a digest for one of its files that is not that
+// of its bytes.
+func (a *trialAsk) spoilsDigest(name string) {
+	var all struct {
+		Files []map[string]any `json:"files"`
+	}
+	if err := json.Unmarshal(a.whole(), &all); err != nil {
+		a.l.r.finds("a create that is no JSON: %v", err)
+		return
+	}
+	spoiled := false
+	for _, one := range all.Files {
+		if digest, ok := one["digest"].(string); ok && one["path"] == name {
+			one["digest"] = digest[1:] + digest[:1]
+			spoiled = one["digest"] != digest
+		}
+	}
+	raw, err := json.Marshal(all)
+	if err != nil || !spoiled {
+		a.l.r.finds("the trial spoils no digest of %q: %v", name, err)
+		return
+	}
+	a.body = bytes.NewReader(raw)
+}
+
 // trialGate holds a request until the trial lets it go, or Home gives it up.
 type trialGate struct {
 	came, open chan struct{}

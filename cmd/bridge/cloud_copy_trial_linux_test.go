@@ -189,7 +189,9 @@ func newTrialRig(t *testing.T, program string, o trialOptions) *trialRig {
 	folders := []string{"Music", "Attic", "Cellar"}[:max(o.homeFolders, 1)]
 	r.home.env = append(r.home.env, "HTTPS_PROXY=http://"+r.line.address, "SSL_CERT_FILE="+r.line.authority, "SSL_CERT_DIR="+r.home.empty)
 	r.home.settle(folders, "libraryName: Home\n"+o.home)
-	r.library.settle([]string{"Library"}, "libraryName: Library\nupload:\n  receiver: true\n  minFreeBytes: 1\n"+o.upload+o.library)
+	// The checker asks for the list of songs more often than an app does.
+	r.library.settle([]string{"Library"}, "libraryName: Library\nlimits:\n  manifest:\n    requestsPerMinute: 0\n"+
+		"upload:\n  receiver: true\n  minFreeBytes: 1\n"+o.upload+o.library)
 	store, err := auth.OpenStore(filepath.Join(r.library.data, tokensFileName))
 	if err != nil {
 		t.Fatal(err)
@@ -337,10 +339,11 @@ func (b *trialBridge) settle(folders []string, more string) {
 	b.set(more)
 }
 
-// set writes the settings that the next start reads.
+// set writes the settings that the next start reads. {dir} in them is the
+// bridge's own folder.
 func (b *trialBridge) set(more string) {
 	b.r.t.Helper()
-	if err := os.WriteFile(b.config(), []byte(b.base+more), 0o600); err != nil {
+	if err := os.WriteFile(b.config(), []byte(b.base+strings.ReplaceAll(more, "{dir}", b.dir)), 0o600); err != nil {
 		b.r.t.Fatal(err)
 	}
 }
@@ -788,7 +791,11 @@ type (
 		Complete                                 *bool
 		Groups                                   []trialCount
 		MayNotBothFit                            *trialCount
-		Notes                                    []string
+		Room                                     *struct {
+			AvailableBytes, NeededBytes int64
+			Message                     string
+		}
+		Notes []string
 	}
 	trialCopy struct {
 		State, Reason, Folder, Message, Next, Kind, Cause string
