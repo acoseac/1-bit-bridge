@@ -145,24 +145,32 @@ func aDayStandsStill(t *testing.T) {
 
 // aFolderGoesMeanwhile: a copy that has waited asks anew whether its plan holds, before it asks
 // the library for anything. A library folder that somebody took out of the bridge meanwhile is
-// no more of its business.
+// no more of its business. Where it was out before the wait, the copy waits all the same: it is
+// not called stopped either while nobody can read the pairings.
 func aFolderGoesMeanwhile(t *testing.T) {
-	t.Parallel()
-	s, _, _ := copying(t)
-	h := s.home
-	h.Put("More/9.flac", "a song of another folder")
-	h.Stop()
-	mend := damaged(t, h.Rig, damages[0].does)
-	h.Again()
-	waiting(t, h)
-	s.was()
-	s.turn("More")
-	mend()
-	h.Rig.Look()
-	h.Stops("other-folders")
-	h.Leaves()
-	if asked := s.was(); !slices.Equal(asked, []string{"delete"}) {
-		t.Errorf("after the wait the library was asked %q, want the end of its session alone", asked)
+	for _, when := range []string{"during the wait", "before it"} {
+		t.Run(when, func(t *testing.T) {
+			t.Parallel()
+			s, _, _ := copying(t)
+			h := s.home
+			h.Put("More/9.flac", "a song of another folder")
+			h.Stop()
+			mend := damaged(t, h.Rig, damages[0].does)
+			if when == "before it" {
+				s.turn("More")
+			}
+			h.Again()
+			waiting(t, h)
+			s.was()
+			s.turn("More")
+			mend()
+			h.Rig.Look()
+			h.Stops("other-folders")
+			h.Leaves()
+			if asked := s.was(); !slices.Equal(asked, []string{"delete"}) {
+				t.Errorf("after the wait the library was asked %q, want the end of its session alone", asked)
+			}
+		})
 	}
 }
 
