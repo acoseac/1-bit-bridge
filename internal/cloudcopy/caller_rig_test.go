@@ -103,14 +103,25 @@ func (r *Rig) Hand(by Caller, grant string) {
 func (r *Rig) Look() {
 	r.t.Helper()
 	for taken := false; !taken; {
-		due, every := r.armed(nil)
-		if every != pairedEvery {
-			r.t.Fatalf("the next look at the pairings comes after %v, want %v", every, pairedEvery)
-		}
-		r.Hands.Move(every)
-		due <- r.Hands.Now()
+		taken = r.Looks()()
+	}
+}
+
+// Looks has the time come for the next look at the pairings, and does not wait for it. over
+// returns once the bridge waits for the one after that, and answers whether the time was taken:
+// or else a press came before it, whose look can have begun earlier.
+func (r *Rig) Looks() (over func() (taken bool)) {
+	r.t.Helper()
+	due, every := r.armed(nil)
+	if every != pairedEvery {
+		r.t.Fatalf("the next look at the pairings comes after %v, want %v", every, pairedEvery)
+	}
+	r.Hands.Move(every)
+	due <- r.Hands.Now()
+	return func() bool {
+		r.t.Helper()
 		r.armed(due)
-		taken = len(due) == 0 // or else a press came before it, whose look can have begun earlier
+		return len(due) == 0
 	}
 }
 
@@ -153,6 +164,9 @@ func (r *Rig) Sure() {
 		return !r.Job.rec.owned() || r.Job.looked == r.Job.doubts
 	})
 }
+
+// StillPaired is the wait of whatever is asked or sent for a phone, until its pairing is known.
+func (r *Rig) StillPaired(ctx context.Context) error { return r.Job.stillPaired(ctx, nil) }
 
 // Missing has wait stand between the two looks for a file of the paired devices that is not
 // there, in place of a few seconds, in this run of the bridge and in those after it.
