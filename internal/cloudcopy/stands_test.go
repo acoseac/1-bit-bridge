@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -27,21 +28,35 @@ func (w waiter) Done() <-chan struct{} {
 	return w.Context.Done()
 }
 
+// stood is what a call of Stands answers.
+type stood struct {
+	st  cloudcopy.Status
+	err error
+}
+
+// opens has by ask whether the permission stands, as the page does once somebody opens it, and
+// comes back when that call waits for its answer: for wait at the longest, which the test alone
+// ends.
+func opens(t *testing.T, r *cloudcopy.Rig, by cloudcopy.Caller) (answers <-chan stood, wait cloudcopy.Patience) {
+	t.Helper()
+	waits, heard := r.Hands.Patient(), make(chan stood, 1)
+	go func() {
+		st, err := r.As(by).Stands(t.Context())
+		heard <- stood{st, err}
+	}()
+	return heard, cloudcopy.Within(t, waits, "the wait for the answer")
+}
+
 // inVain has r's caller ask whether the permission stands, which question answers later than
-// anybody waits for it: what the bridge says after those ten seconds.
+// anybody waits for it, or which nobody asks yet where that is nil: what the bridge says after
+// those ten seconds.
 func inVain(t *testing.T, r *cloudcopy.Rig, question *cloudcopy.Held) cloudcopy.Status {
 	t.Helper()
-	type answer struct {
-		st  cloudcopy.Status
-		err error
+	answers, wait := opens(t, r, r.By)
+	if question != nil {
+		cloudcopy.Within(t, question.Here, "the question")
 	}
-	waits, answers := r.Hands.Patient(), make(chan answer, 1)
-	go func() {
-		st, err := r.As(r.By).Stands(t.Context())
-		answers <- answer{st, err}
-	}()
-	wait := cloudcopy.Within(t, waits, "the wait for the answer")
-	cloudcopy.Within(t, question.Here, "the question")
+	r.Sure()
 	if wait.Most != 10*time.Second || len(answers) != 0 {
 		t.Errorf("the answer is waited for %v at the longest, and there are %d before that", wait.Most, len(answers))
 	}
@@ -277,6 +292,84 @@ func TestStopThenOpen(t *testing.T) {
 	t.Run("no later than 10 seconds", anAnswerThatIsLate)
 	t.Run("nobody to ask about", nobodyToAskAbout)
 	t.Run("the page's reads", thePagesReads)
+	for _, who := range []string{"the console", phoneA} {
+		t.Run(who+"/a pairing that is gone", func(t *testing.T) { aPairingThatIsGone(t, who) })
+	}
+	t.Run("pairings that nobody can read", aQuestionWaitsForThePairings)
+	t.Run("the console's own, whose pairing nobody looks for", nobodyLooksForTheConsole)
+}
+
+// aPairingThatIsGone by the time who opens the page: another process ended it, and the clock's
+// next look is still to come. The bridge looks before it asks. So the account service hears of
+// the end alone, and whoever waits for the answer reads of that.
+func aPairingThatIsGone(t *testing.T, who string) {
+	t.Parallel()
+	r, here := cloudcopy.NewRig(t), emptyHere(t)
+	r.By, _ = r.Pair(phoneA)
+	r.ToActive()
+	removed(t, r)
+	told, by := r.Script.Hold(cloudcopy.PathRevoke, r.Script.Recorded("revoke")), cloudcopy.Console()
+	if who == phoneA {
+		by = r.By
+	}
+	answers, _ := opens(t, r, by)
+	got := cloudcopy.Within(t, answers, "what the page reads")
+	if got.err != nil || got.st.State != cloudcopy.StateEnding || got.st.Reason != unpaired || isOut(t, got.st) {
+		t.Errorf("the page reads %s, %v, want %q for %q", wire(t, got.st), got.err, cloudcopy.StateEnding, unpaired)
+	}
+	if asked := r.Script.Paths(); slices.Contains(asked, "ack") {
+		t.Fatalf("for a phone that is paired no more the account service was asked %q", asked)
+	}
+	cloudcopy.Within(t, told.Here, "the word to the account service")
+	close(told.Go)
+	frees(t, r)
+	r.Asks("revoke")
+	over(t, r, here, r.By)
+}
+
+// aQuestionWaitsForThePairings that nobody can read since the last look at them: it is out for
+// that long, and is asked once they can be read.
+func aQuestionWaitsForThePairings(t *testing.T) {
+	t.Parallel()
+	r := cloudcopy.NewRig(t)
+	r.By, _ = r.Pair(phoneA)
+	r.ToActive()
+	r.Sure()
+	mend := damaged(t, r, damages[0].does)
+	if st := inVain(t, r, nil); st.State != cloudcopy.StateSignedIn || st.Reason != unreadable || !isOut(t, st) {
+		t.Errorf("after ten seconds the bridge says %s, want %q for %q, and that the question is out", wire(t, st), cloudcopy.StateSignedIn, unreadable)
+	}
+	r.Asks()
+	r.Script.Answer("ack, again")
+	mend()
+	r.Look()
+	r.Rests()
+	r.Asks("ack")
+	if isOut(t, r.Is(cloudcopy.StateSignedIn, "")) {
+		t.Error("the question is out once it is answered")
+	}
+}
+
+// nobodyLooksForTheConsole, whose sign-in has no pairing behind it: its question waits for no
+// list of the paired devices, and nobody reads one for it.
+func nobodyLooksForTheConsole(t *testing.T) {
+	t.Parallel()
+	r := cloudcopy.NewRig(t)
+	r.Pair(phoneA)
+	r.ToActive()
+	r.Missing(func(context.Context) error { t.Error("somebody looked for a pairing"); return nil }) // as any look would find now
+	if err := os.Remove(r.Paired); err != nil {
+		t.Fatal(err)
+	}
+	r.Script.Answer("ack, again")
+	answers, _ := opens(t, r, r.By)
+	got := cloudcopy.Within(t, answers, "the answer to the question")
+	if got.err != nil || got.st.State != cloudcopy.StateSignedIn || got.st.Reason != "" || isOut(t, got.st) {
+		t.Errorf("the question is answered %s, %v", wire(t, got.st), got.err)
+	}
+	r.Rests()
+	r.Asks("ack")
+	r.LooksNever()
 }
 
 // anAnswerAfterAnotherSignIn: the answer to the question about one sign-in comes once another
@@ -289,11 +382,7 @@ func anAnswerAfterAnotherSignIn(t *testing.T) {
 	r.By = a
 	r.ToActive()
 	question := r.Script.Hold(cloudcopy.PathAck, r.Script.Recorded("ack, over"))
-	type answer struct {
-		st  cloudcopy.Status
-		err error
-	}
-	first := make(chan answer, 1)
+	first := make(chan stood, 1)
 	r.Back(func() { // the call itself answers only once the other sign-in is there
 		signsOut(t, r, r.As(cloudcopy.Console()))
 		r.By = b
@@ -309,7 +398,7 @@ func anAnswerAfterAnotherSignIn(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		go func() { <-end; cancel() }() // somebody closes the page
 		st, err := r.As(a).Stands(waiter{ctx, waits})
-		first <- answer{st, err}
+		first <- stood{st, err}
 	}()
 	cloudcopy.Within(t, waits, "a call that waits for the answer")
 	cloudcopy.Within(t, question.Here, "the question")

@@ -248,17 +248,20 @@ func tidyingWaits(t *testing.T) {
 	comes(t, "the end of the files of the plan that is over", func() bool { return maps.Equal(counts(t, h), map[string]int64{first: 2}) })
 }
 
+// removed has another process end the pairing of r's caller once every look that was asked for
+// is over. The clock stands still, and finds nothing out.
+func removed(t *testing.T, r *cloudcopy.Rig) {
+	t.Helper()
+	r.Sure()
+	if err := elsewhere(t, r).Revoke(r.By.ID()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // nobodyHasLookedSince another process ended the pairing when a press comes, or when a start
 // hands over what a copy needs. That has the pairing looked at before anything goes out for the
-// phone: the clock stands still here, and finds nothing out.
+// phone.
 func nobodyHasLookedSince(t *testing.T) {
-	removed := func(t *testing.T, r *cloudcopy.Rig) {
-		t.Helper()
-		r.Sure()
-		if err := elsewhere(t, r).Revoke(r.By.ID()); err != nil {
-			t.Fatal(err)
-		}
-	}
 	t.Run("a sign-in", func(t *testing.T) {
 		t.Parallel()
 		r, here := cloudcopy.NewRig(t), emptyHere(t)
