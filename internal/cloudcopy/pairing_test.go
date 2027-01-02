@@ -234,6 +234,14 @@ func TestPairingEndsTheSignIn(t *testing.T) {
 	t.Run("what ends nothing", whatEndsNothing)
 }
 
+// sameFolder answers whether two paths name one folder. On macOS the temporary folder has two
+// names, and the file that is being written carries the other one.
+func sameFolder(a, b string) bool {
+	one, err := os.Stat(a)
+	other, otherErr := os.Stat(b)
+	return err == nil && otherErr == nil && os.SameFile(one, other)
+}
+
 // aDiskThatRefusesTheEnding: the sign-in is over for this bridge all the same, and the account
 // service hears of it. A bridge that stops before the disk has it finds the sign-in whole, and
 // its pairing gone.
@@ -243,7 +251,7 @@ func aDiskThatRefusesTheEnding(t *testing.T, again bool) {
 	b, _ := r.Pair(phoneB)
 	var broken atomic.Bool
 	t.Cleanup(atomicwrite.SetSyncFileForTest(func(f *os.File) error {
-		if broken.Load() && filepath.Dir(f.Name()) == r.Dir {
+		if broken.Load() && sameFolder(filepath.Dir(f.Name()), r.Dir) {
 			return errors.New("the test's disk is full")
 		}
 		return nil
